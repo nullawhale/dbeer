@@ -4,9 +4,43 @@ import (
 	"errors"
 	"slices"
 
+	"dbeer/helper/internal/adapter"
 	sc "dbeer/helper/internal/schemacompare"
 	"dbeer/helper/internal/tableedit"
+	wire "github.com/go-mysql-org/go-mysql/mysql"
 )
+
+func mariaDBDropColumnSQL(b tableedit.Baseline, name string) string {
+	target := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	return mariaDBDDLPrefix + "ALTER TABLE " + target + " DROP COLUMN " + QuoteIdentifier(name) + ", ALGORITHM=INSTANT, LOCK=NONE;"
+}
+
+func (s *Session) acquireMariaDBDropColumnLock(b tableedit.Baseline) error {
+	controls, err := s.work.client.Execute("SELECT @@SESSION.innodb_table_locks,@@GLOBAL.wsrep_provider")
+	if err != nil {
+		return err
+	}
+	defer controls.Close()
+	if controls.RowNumber() != 1 || controls.ColumnNumber() != 2 {
+		return tableedit.ErrUnsupported
+	}
+	locking, lockErr := controls.GetString(0, 0)
+	provider, providerErr := controls.GetString(0, 1)
+	if lockErr != nil || providerErr != nil || locking != "1" || provider != "none" {
+		return &adapter.ConnectionError{Category: "validation", Message: "Column removal requires active InnoDB table locking on standalone MariaDB."}
+	}
+	target := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	result, err := s.work.client.Execute("LOCK TABLES " + target + " WRITE WAIT 5")
+	if result != nil {
+		result.Close()
+	}
+	var rejection *wire.MyError
+	if err != nil && !errors.As(err, &rejection) {
+		// Retiring the owner releases a lock whose successful reply was lost.
+		s.Close()
+	}
+	return err
+}
 
 func mariaDBCheckDropColumn(b tableedit.Baseline, name string) error {
 	if b.Target.Create || b.Facts == nil || !b.Facts.Proof || b.Advanced != nil ||

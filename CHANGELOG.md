@@ -9,6 +9,7 @@
 - Review independent column removal and selected same-schema foreign-key
   repair around a column rename in MariaDB. Retain acknowledgements and stop
   before subsequent statements when observed metadata differs from the plan.
+  Recheck column dependencies and retained values under an exclusive table lock.
 - Append a nullable integer column to eligible MariaDB RANGE-partitioned InnoDB
   tables with `ALGORITHM=INSTANT, LOCK=NONE` and retained per-partition row checks.
 - Review one empty tail partition on eligible MariaDB RANGE tables using

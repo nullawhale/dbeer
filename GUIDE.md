@@ -80,8 +80,11 @@ independent index and complete evidence that no foreign key or dependent object
 needs it.
 
 Structure Preview supports removing one independent ordinary column from an
-InnoDB table with complete catalog visibility. Apply permanently removes the
-column with `ALGORITHM=INSTANT, LOCK=NONE`. The Migration Composer can review
+InnoDB table with complete catalog visibility. Apply requires a standalone
+server and `LOCK TABLES` permission. It checks dependencies and retained values
+under an exclusive table lock (up to 100,000 rows and 32 MiB of retained values)
+before and after removing the column with `ALGORITHM=INSTANT, LOCK=NONE`.
+The Migration Composer can review
 selected same-schema foreign-key repairs around a column rename on existing
 ordinary InnoDB tables. It requires retained supporting indexes. MariaDB commits
 each statement independently. The composer retains acknowledgements and stops

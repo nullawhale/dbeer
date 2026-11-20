@@ -2,6 +2,7 @@ package mariadb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"dbeer/helper/internal/tableedit"
+	wire "github.com/go-mysql-org/go-mysql/mysql"
 )
 
 func TestMariaDBDropIndependentColumnLive(t *testing.T) {
@@ -26,6 +28,12 @@ func TestMariaDBDropIndependentColumnLive(t *testing.T) {
 	}
 	s := owner.(*Session)
 	defer s.Close()
+	observerOwner, err := Open(ctx, settings)
+	if err != nil {
+		t.Fatal("cannot open the independent DDL fixture owner")
+	}
+	observer := observerOwner.(*Session)
+	defer observer.Close()
 	target := tableedit.Target{Schema: settings.Database, Table: fmt.Sprintf("g1_drop_column_%d", time.Now().UnixNano())}
 	name := QuoteIdentifier(target.Schema) + "." + QuoteIdentifier(target.Table)
 	dataRun(t, s, "CREATE TABLE "+name+" (id INT PRIMARY KEY AUTO_INCREMENT, victim VARCHAR(20), amount DECIMAL(65,38), note VARBINARY(20), INDEX victim_key(victim)) ENGINE=InnoDB AUTO_INCREMENT=40")
@@ -86,10 +94,42 @@ func TestMariaDBDropIndependentColumnLive(t *testing.T) {
 		t.Fatalf("stale review dispatched a native drop: %v", err)
 	}
 	p = planForDrop()
+	view := QuoteIdentifier(target.Schema) + "." + QuoteIdentifier(target.Table+"_late_view")
+	defer dataRun(t, observer, "DROP VIEW IF EXISTS "+view)
+	s.structureExecuteOverride = func(run func() error) error {
+		dataRun(t, observer, "CREATE VIEW "+view+" AS SELECT victim FROM "+name)
+		return run()
+	}
+	stale, err = apply(p)
+	s.structureExecuteOverride = nil
+	if err != nil || stale.Outcome == nil || len(stale.Outcome.Steps) != 1 || stale.Outcome.Steps[0].State != "notStarted" {
+		t.Fatalf("late concurrent view creation dispatched the reviewed column drop: %v, %+v", err, stale.Outcome)
+	}
+	dataRun(t, observer, "SELECT victim FROM "+view)
+	dataRun(t, observer, "DROP VIEW "+view)
+	p = planForDrop()
+	var lockExcludedView bool
+	s.structureExecuteOverride = func(run func() error) error {
+		if err := run(); err != nil {
+			return err
+		}
+		result, err := observer.work.client.Execute("SET STATEMENT lock_wait_timeout=1 FOR CREATE VIEW " + view + " AS SELECT id FROM " + name)
+		if result != nil {
+			result.Close()
+		}
+		var native *wire.MyError
+		lockExcludedView = errors.As(err, &native) && native.Code == 1205
+		return nil
+	}
 	result, err := apply(p)
+	s.structureExecuteOverride = nil
 	if err != nil || result.Outcome == nil || result.Outcome.State != "applied" || result.Outcome.Observed == nil || len(result.Outcome.Steps) != 1 || result.Outcome.Steps[0].Message != "" {
 		t.Fatalf("native drop did not verify preservation: %v", err)
 	}
+	if !lockExcludedView {
+		t.Fatal("the original owner did not retain native DDL exclusion after acknowledgement")
+	}
+	dataRun(t, observer, "CREATE VIEW "+view+" AS SELECT id FROM "+name)
 	if _, ok := tableedit.FindColumn(*result.Outcome.Observed, "victim"); ok || !reflect.DeepEqual(retained, rows()) {
 		t.Fatal("acknowledged drop did not remove just the selected column or changed retained values")
 	}

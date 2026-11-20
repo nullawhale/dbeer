@@ -217,8 +217,8 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 			}
 			sql = mariaDBAppendColumnSQL(q, v, *op.Column)
 		case "dropColumn":
-			sql = "ALTER TABLE " + q + " DROP COLUMN " + QuoteIdentifier(op.Change.Name) + ", ALGORITHM=INSTANT, LOCK=NONE;"
-			out.Risks = append(out.Risks, "ALGORITHM=INSTANT prohibits a table rebuild and has no fallback. The server may still need brief metadata locks. Old bytes can remain in the tablespace; the operation does not erase them.")
+			sql = strings.TrimPrefix(mariaDBDropColumnSQL(b, op.Change.Name), mariaDBDDLPrefix)
+			out.Risks = append(out.Risks, "Apply takes a bounded exclusive table lock, rechecks native dependencies and compares retained values (up to 100,000 rows and 32 MiB). The lock requires a compatible standalone InnoDB server and LOCK TABLES privilege. ALGORITHM=INSTANT prohibits a rebuild and has no fallback. Old bytes can remain in the tablespace.")
 			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "dataLoss", Object: b.Target.Table + "." + op.Change.Name, Message: "The selected column and its existing values become unavailable to SQL after native acknowledgement."})
 		case "dropTable":
 			sql = "DROP TABLE " + q + ";"
@@ -368,6 +368,16 @@ func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Bas
 	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, nil, nil, conditions...)
 }
 func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, backfill *mariaDBBackfillProof, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
+	var drop *tableedit.ColumnChange
+	if len(conditions) == 1 && conditions[0].Operation.Kind == "dropColumn" {
+		ctxWithDeadline, cancel := context.WithTimeout(ctx, ExecuteTimeout)
+		defer cancel()
+		ctx = ctxWithDeadline
+		drop = conditions[0].Operation.Change
+		if drop == nil || !drop.Drop || len(sql) != 1 || sql[0] != mariaDBDropColumnSQL(b, drop.Name) {
+			return tableedit.Execution{State: "notStarted", Message: "The retained MariaDB column removal is invalid."}
+		}
+	}
 	dispatched, applied := false, false
 	proofMessage := ""
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.apply"}, func(_ *collector, _ *wire.Result) error {
@@ -443,6 +453,21 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before native DDL dispatch."}
 		}
 		execute := func() error {
+			if drop != nil {
+				if err := s.acquireMariaDBDropColumnLock(b); err != nil {
+					return err
+				}
+				locked = true
+				fresh, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
+				if err != nil || fresh.Fingerprint != b.Fingerprint || mariaDBCheckDropColumn(fresh, drop.Name) != nil {
+					return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
+				}
+				excluded = append(excluded, drop.Name)
+				retained, err = s.captureMariaDBStructureRows(fresh, excluded...)
+				if err != nil {
+					return err
+				}
+			}
 			if backfill != nil {
 				if err := s.acquireMariaDBBackfillWriteLock(b); err != nil {
 					// If a successful lock reply was lost, closing the owner releases it.
@@ -466,10 +491,13 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before the locked backfill phase was sent."}
 				}
 			}
-			dispatched = true
 			if progress != nil {
 				progress("running")
 			}
+			if ctx.Err() != nil {
+				return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before native DDL dispatch."}
+			}
+			dispatched = true
 			r, e := s.work.client.Execute(sql[0])
 			if r != nil {
 				r.Close()
@@ -488,6 +516,13 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		applied = true
 		if progress != nil {
 			progress("acknowledged")
+		}
+		if drop != nil {
+			observed, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
+			if err != nil || !tableedit.ValidBaseline(observed) || !mariaDBTypedStructurePreserved(b, observed, conditions[0]) || !mariaDBNativeStructurePreserved(b, observed, conditions[0]) {
+				proofMessage = "MariaDB acknowledged the column removal, but complete native metadata preservation could not be verified under the table lock. Reconcile before further work."
+				return err
+			}
 		}
 		if retained != nil {
 			after, e := s.captureMariaDBStructureRows(b, excluded...)
