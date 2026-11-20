@@ -182,6 +182,30 @@ struct TableStructureReconstructionFormatTests {
     private let target = StructureTarget(schema: "public", table: "synthetic", create: false)
     private var draft: StructureDraft { .init(columns: [.init(name: "required", type: .init(kind: "text"), nullable: false, default: .init(kind: "none"))], allowDestructive: true, authoringVersion: 5,
         backfills: [.init(column: "required", expression: "'NULL' || 'é'")], columnOrder: ["required", "é", "é"], reconstruct: true) }
+    @Test func mariaDBBackfillPlanRequiresExactStatementsAndEvidence() {
+        var narrow = StructureDraft(columns: [.init(name: "required", type: .init(kind: "bigint"), nullable: false, default: .init(kind: "none"))],
+            allowDestructive: true, authoringVersion: 5, backfills: [.init(column: "required", expression: "`id` + 1")])
+        let prefix = "SET STATEMENT lock_wait_timeout=5 FOR\n"
+        let plan = StructurePlan(id: "plan", baselineId: "baseline", digest: String(repeating: "a", count: 64), target: target,
+            sql: [
+                "\(prefix)ALTER TABLE `public`.`synthetic` ADD COLUMN `required` BIGINT, ALGORITHM=NOCOPY;",
+                "\(prefix)UPDATE `public`.`synthetic` SET `required` = (`id` + 1) WHERE `required` IS NULL;",
+                "\(prefix)ALTER TABLE `public`.`synthetic` MODIFY COLUMN `required` BIGINT NOT NULL, ALGORITHM=INPLACE, LOCK=EXCLUSIVE;"
+            ], risks: [], destructive: true,
+            consequences: [.init(kind: "locking", object: "public.synthetic", message: "Exclusive final step."), .init(kind: "backfill", object: "required", message: "Reviewed expression.")],
+            validationChecks: [.init(id: "check", summary: "Apply performs this write.", risks: [], unavailableReason: "No preview evaluation.")])
+        #expect(narrow.hasMariaDBRequiredBackfillShape && plan.isMariaDBRequiredBackfillPlan(for: narrow, target: target))
+        var changed = plan
+        changed.sql[1] = changed.sql[1].replacingOccurrences(of: "`id` + 1", with: "`id` + 2")
+        #expect(!changed.isMariaDBRequiredBackfillPlan(for: narrow, target: target))
+        #expect(!plan.isMariaDBRequiredBackfillPlan(for: narrow, target: .init(schema: target.schema, table: "other", create: false)))
+        var executable = plan
+        executable.validationChecks[0].sql = "SELECT 1"
+        executable.validationChecks[0].unavailableReason = nil
+        #expect(!executable.isMariaDBRequiredBackfillPlan(for: narrow, target: target))
+        narrow.columnOrder = ["id", "required"]
+        #expect(!narrow.hasMariaDBRequiredBackfillShape && !plan.isMariaDBRequiredBackfillPlan(for: narrow, target: target))
+    }
     @Test func versionFivePortableDraftPreservesExactIntentAndRejectsOldHeaders() throws {
         let document = StructureDraftDocument(engine: .postgresql, target: target, draft: draft)
         let text = try StructureDraftStore.text(document)

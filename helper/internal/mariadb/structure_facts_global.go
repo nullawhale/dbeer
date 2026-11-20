@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -121,6 +122,13 @@ func (r *mariaSchemaCapture) globalFacts(target tableedit.Target, facts *tableed
 				return tableedit.ErrUnsupported
 			}
 			facts.EngineContext = append(facts.EngineContext, sc.Option{Name: "ownedTriggerRowsDigest", Value: digest})
+			count := 0
+			for _, row := range rows {
+				if mariaText(row, spec.ownerSchema) == target.Schema && mariaText(row, spec.ownerTable) == target.Table {
+					count++
+				}
+			}
+			facts.EngineContext = append(facts.EngineContext, sc.Option{Name: "ownedTriggerCount", Value: strconv.Itoa(count)})
 		}
 		for _, row := range rows {
 			if len(row) <= spec.mode || row[spec.schema] == nil || row[spec.name] == nil {

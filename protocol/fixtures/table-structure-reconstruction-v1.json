@@ -9,6 +9,23 @@
         "baselineId": "baseline",
         "draft": {
           "authoringVersion": 5,
+          "allowDestructive": true,
+          "columns": [
+            { "name": "required", "type": { "kind": "bigint" }, "nullable": false, "default": { "kind": "none" } }
+          ],
+          "backfills": [ { "column": "required", "expression": "`id` + 1" } ]
+        }
+      }
+    },
+    {
+      "type": "structure.preview",
+      "requestId": "request",
+      "sessionId": "session",
+      "queryId": "query",
+      "structure": {
+        "baselineId": "baseline",
+        "draft": {
+          "authoringVersion": 5,
           "columns": [],
           "allowDestructive": true,
           "reconstruct": true

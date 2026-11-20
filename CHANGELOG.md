@@ -11,6 +11,8 @@
   before subsequent statements when observed metadata differs from the plan.
 - Append a nullable integer column to eligible MariaDB RANGE-partitioned InnoDB
   tables with `ALGORITHM=INSTANT, LOCK=NONE` and retained per-partition row checks.
+- Review required `INT` and `BIGINT` backfills for eligible MariaDB InnoDB
+  tables with phase-specific locks and exact retained-row checks.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

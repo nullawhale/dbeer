@@ -85,7 +85,7 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		}
 	}
 	if d.NeedsAuthoringV5() {
-		return out, errors.New("Backfill and physical reordering/reconstruction are deferred for MariaDB in this partial implementation; use separately reviewed native SQL.")
+		return s.prepareMariaDBRequiredBackfill(ctx, b, d)
 	}
 	identityKey, err := mariaDBCreateIdentityKey(b.Target.Create, d)
 	if err != nil {
@@ -365,9 +365,9 @@ func (s *Session) StructureApply(ctx context.Context, b tableedit.Baseline, sql 
 	return s.applyMariaDBStructureStep(ctx, b, sql, nil)
 }
 func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, conditions ...tableedit.Condition) tableedit.Execution {
-	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, false, nil, conditions...)
+	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, nil, nil, conditions...)
 }
-func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, preserve bool, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
+func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, backfill *mariaDBBackfillProof, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
 	dispatched, applied := false, false
 	proofMessage := ""
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.apply"}, func(_ *collector, _ *wire.Result) error {
@@ -405,6 +405,22 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
 			}
 		}
+		locked := false
+		defer func() {
+			if !locked || s.closed.Load() {
+				return
+			}
+			res, err := s.work.client.Execute("UNLOCK TABLES")
+			if res != nil {
+				res.Close()
+			}
+			if err != nil {
+				s.Close()
+				if applied {
+					proofMessage = "The native phase was acknowledged, but release of its table lock could not be verified. The owner was closed. Reconcile before further work."
+				}
+			}
+		}()
 		excluded := []string{}
 		if len(conditions) == 1 && conditions[0].Operation.Kind == "backfill" {
 			if conditions[0].Operation.Name == nil {
@@ -416,7 +432,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		if generation && conditions[0].Operation.Change.Generated != nil && conditions[0].Operation.Change.Generated.Storage != "none" {
 			excluded = append(excluded, conditions[0].Operation.Change.Name)
 		}
-		if preserve || generation || len(conditions) == 1 && conditions[0].Operation.Kind == "reorder" {
+		if backfill == nil && (generation || len(conditions) == 1 && conditions[0].Operation.Kind == "reorder") {
 			var e error
 			retained, e = s.captureMariaDBStructureRows(b, excluded...)
 			if e != nil {
@@ -426,11 +442,34 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		if ctx.Err() != nil {
 			return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before native DDL dispatch."}
 		}
-		dispatched = true
-		if progress != nil {
-			progress("running")
-		}
 		execute := func() error {
+			if backfill != nil {
+				if err := s.acquireMariaDBBackfillWriteLock(b); err != nil {
+					// If a successful lock reply was lost, closing the owner releases it.
+					var rejection *wire.MyError
+					var validation *adapter.ConnectionError
+					if !errors.As(err, &rejection) && !errors.As(err, &validation) {
+						s.Close()
+					}
+					return err
+				}
+				locked = true
+				if err := s.verifyLockedMariaDBBackfillTarget(ctx, b); err != nil {
+					return err
+				}
+				var err error
+				retained, err = s.captureMariaDBBackfillBefore(b, backfill, excluded)
+				if err != nil {
+					return err
+				}
+				if ctx.Err() != nil {
+					return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before the locked backfill phase was sent."}
+				}
+			}
+			dispatched = true
+			if progress != nil {
+				progress("running")
+			}
 			r, e := s.work.client.Execute(sql[0])
 			if r != nil {
 				r.Close()
@@ -468,6 +507,26 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				}
 			}
 		}
+		if len(excluded) == 1 && conditions[0].Operation.Kind == "backfill" {
+			q := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+			result, err := s.work.client.Execute("SELECT 1 FROM " + q + " WHERE " + QuoteIdentifier(excluded[0]) + " IS NULL LIMIT 1")
+			if err != nil {
+				proofMessage = "The backfill write was acknowledged, but remaining NULL values could not be checked. Reconcile before enforcing NOT NULL."
+				return err
+			}
+			defer result.Close()
+			if result.RowNumber() != 0 {
+				proofMessage = "The backfill write was acknowledged and NULL values remain. Reconcile before enforcing NOT NULL."
+				return nil
+			}
+			if backfill != nil && proofMessage == "" {
+				backfill.updated, err = s.captureMariaDBStructureRows(b)
+				if err != nil {
+					proofMessage = "The backfill write was acknowledged, but the exact backfilled rows could not be verified. Reconcile before enforcing NOT NULL."
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if applied {
@@ -492,17 +551,23 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 	current := b
 	refs := append([]tableedit.Baseline(nil), p.References...)
 	out := []tableedit.Execution{}
+	var backfill *mariaDBBackfillProof
+	if p.Reconstruction != nil && p.Reconstruction.Method == "mariadb-native-backfill" {
+		if len(p.Conditions) != 3 || p.Conditions[1].Operation.Kind != "backfill" || p.Conditions[1].Operation.Name == nil {
+			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB backfill conditions are invalid."}}
+		}
+		backfill = &mariaDBBackfillProof{}
+	}
 	for i, sql := range p.SQL {
 		if ctx.Err() != nil {
 			return append(out, tableedit.Execution{State: "notStarted", Message: "Cancelled before the next native DDL unit."})
 		}
-		preserve := p.Reconstruction != nil && p.Reconstruction.Method == "mariadb-native-backfill"
 		var stepProgress func(string)
 		if progress != nil {
 			progress(i, "metadataRecheck")
 			stepProgress = func(phase string) { progress(i, phase) }
 		}
-		x := s.applyMariaDBStructureUnit(ctx, current, []string{sql}, refs, preserve, stepProgress, p.Conditions[i])
+		x := s.applyMariaDBStructureUnit(ctx, current, []string{sql}, refs, backfill, stepProgress, p.Conditions[i])
 		out = append(out, x)
 		if x.State != "applied" || x.Message != "" {
 			break

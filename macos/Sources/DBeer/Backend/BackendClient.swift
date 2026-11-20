@@ -140,7 +140,7 @@ actor BackendClient {
     private var migrationsSupported = false
     private var advancedKindsSupported = false
     private var mariaDBRangeAppendSupported = false
-    private var mariaDBRangeAppendBaselines: [String: StructureBaseline] = [:]
+    private var mariaDBStructureBaselines: [String: StructureBaseline] = [:]
     private var physicalStructureSupported = false
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -268,7 +268,25 @@ actor BackendClient {
               sessionCapabilities[session]?.contains(structureMariaDBDropColumnCapability) == true else { return false }
         return command.structure?.draft?.isMariaDBSingleColumnDrop == true
     }
-    private func supportsReconstruction(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+    private func supportsMariaDBBackfill(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+        guard let sessionId else { return false }
+        if retainedStatus { return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBRequiredBackfillCapability) == true }
+        return sessionEngines[sessionId] == .mariadb && sessionCapabilities[sessionId]?.contains(structureMariaDBRequiredBackfillCapability) == true
+    }
+    private func supportsReconstruction(_ command: BackendCommand) -> Bool {
+        let retainedStatus = command.type == "structure.status"
+        if supportsFullReconstruction(sessionId: command.sessionId, retainedStatus: retainedStatus) { return true }
+        guard supportsMariaDBBackfill(sessionId: command.sessionId, retainedStatus: retainedStatus) else { return false }
+        switch command.type {
+        case "structure.preview":
+            guard let baseline = command.sessionId.flatMap({ mariaDBStructureBaselines[$0] }),
+                  command.structure?.baselineId == baseline.id, !baseline.target.create, baseline.advanced == nil else { return false }
+            return command.structure?.draft?.hasMariaDBRequiredBackfillShape == true
+        case "structure.apply", "structure.status": return command.sessionId.flatMap { reconstructionSessions[$0] } == true
+        default: return false
+        }
+    }
+    private func supportsFullReconstruction(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         reconstructionSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains("tableStructureReconstructionV1") == true
     }
     private func reconstructionOwnerIsKnown(_ sessionId: String?) -> Bool {
@@ -455,7 +473,8 @@ actor BackendClient {
                       operation.tableImport == nil, operation.nativeCommand == nil, operation.queryId == nil else { throw BackendRequestError.invalidCommand }
             } else if operation.structure != nil {
                 guard !reconstructionSupported || reconstructionOwnerIsKnown(command.sessionId),
-                      command.sessionId.flatMap({ reconstructionSessions[$0] }) != true || supportsReconstruction(sessionId: command.sessionId) else {
+                      command.sessionId.flatMap({ reconstructionSessions[$0] }) != true || supportsFullReconstruction(sessionId: command.sessionId) ||
+                          operation.type == "structure.apply" && supportsMariaDBBackfill(sessionId: command.sessionId) else {
                     throw BackendRequestError.invalidCommand
                 }
             }
@@ -515,7 +534,8 @@ actor BackendClient {
                   command.insert == nil, command.sshTrust == nil else { throw BackendRequestError.invalidCommand }
         } else if command.explain != nil { throw BackendRequestError.invalidCommand }
         if command.type.hasPrefix("structure.") {
-            if command.type == "structure.preview", let session = command.sessionId, let baseline = mariaDBRangeAppendBaselines[session] {
+            if command.type == "structure.preview", let session = command.sessionId, let baseline = mariaDBStructureBaselines[session],
+               baseline.admitsMariaDBRangeAppend {
                 guard command.structure?.baselineId == baseline.id,
                       command.structure?.draft?.isMariaDBRangeAppend == true else { throw BackendRequestError.invalidCommand }
             }
@@ -526,7 +546,7 @@ actor BackendClient {
                 guard supportsMigrations(sessionId: command.sessionId, retainedStatus: ["structure.migration.status", "structure.migration.close"].contains(command.type)) else { throw BackendRequestError.invalidCommand }
             }
             guard !reconstructionSupported || reconstructionOwnerIsKnown(command.sessionId) else { throw BackendRequestError.invalidCommand }
-            if requiresReconstruction(command), !supportsReconstruction(sessionId: command.sessionId, retainedStatus: command.type == "structure.status") {
+            if requiresReconstruction(command), !supportsReconstruction(command) {
                 throw BackendRequestError.invalidCommand
             }
             if command.structure?.draft?.requiresIndexAuthoring == true || command.structure?.draft?.authoringVersion == 3,
@@ -750,7 +770,7 @@ actor BackendClient {
         let destructiveStructureAdmitted = supportsDestructiveStructure(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
         let indexAuthoringAdmitted = supportsIndexAuthoring(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
         let reconstructionRequired = requiresReconstruction(command)
-        let reconstructionAdmitted = supportsReconstruction(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
+        let reconstructionAdmitted = supportsReconstruction(command)
         guard (command.sessionId == nil || command.sessionId == reply.sessionId),
               (command.queryId == nil || command.queryId == reply.queryId) else {
             fail(BackendTransportError(.invalidMessage))
@@ -952,7 +972,10 @@ actor BackendClient {
                  capabilities: Set(reply.capabilities ?? []), helperSupports: explainOptionsSupported) {
                 sessionExplainOptionSupport[session] = support
             } else { sessionExplainOptionSupport.removeValue(forKey: session) }
-            let structureCapabilities = Set(reply.capabilities ?? []).intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
+            var structureCapabilities = Set(reply.capabilities ?? []).intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
+            if reply.engine == .mariadb && reply.capabilities?.contains(structureMariaDBRequiredBackfillCapability) == true {
+                structureCapabilities.insert(structureMariaDBRequiredBackfillCapability)
+            }
             if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
             else { retainedStructureCapabilities.removeValue(forKey: session) }
             if reply.transactionStatus == .unsupported, let support = reply.explainSupport, support.engine.hasEngineDiagnostics {
@@ -960,7 +983,7 @@ actor BackendClient {
             } else { sessionDiagnosticSupport.removeValue(forKey: session) }
         }
         if reply.type == "disconnect.ack", let session = reply.sessionId {
-            mariaDBRangeAppendBaselines.removeValue(forKey: session)
+            mariaDBStructureBaselines.removeValue(forKey: session)
             retainedStructureCapabilities.removeValue(forKey: session)
             reconstructionSessions.removeValue(forKey: session)
         }
@@ -1045,8 +1068,8 @@ actor BackendClient {
                         guard advancedKindsSupported, ownerCapabilities.contains("tableStructureAdvancedKindsV1") else { throw BackendTransportError(.invalidMessage) }
                     }
                 }
-                if reply.type == "structure.preview.result", let session = command.sessionId, let baseline = mariaDBRangeAppendBaselines[session],
-                   let draft = command.structure?.draft {
+                if reply.type == "structure.preview.result", let session = command.sessionId, let baseline = mariaDBStructureBaselines[session],
+                   baseline.admitsMariaDBRangeAppend, let draft = command.structure?.draft {
                     guard reply.structure?.plan?.matchesMariaDBRangeAppend(draft, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
                 }
                 if reply.structure?.baseline?.requiresIndexAuthoring == true || reply.structure?.outcome?.observed?.requiresIndexAuthoring == true {
@@ -1057,6 +1080,10 @@ actor BackendClient {
                 }
                 if admitsMariaDBColumnDrop(command), let draft = command.structure?.draft {
                     guard reply.structure?.plan?.matchesMariaDBColumnDrop(draft) == true else { throw BackendTransportError(.invalidMessage) }
+                } else if command.type == "structure.preview", let draft = command.structure?.draft, draft.hasMariaDBRequiredBackfillShape,
+                   supportsMariaDBBackfill(sessionId: command.sessionId) {
+                    guard let baseline = command.sessionId.flatMap({ mariaDBStructureBaselines[$0] }),
+                          reply.structure?.plan?.isMariaDBRequiredBackfillPlan(for: draft, target: baseline.target) == true else { throw BackendTransportError(.invalidMessage) }
                 } else if reply.structure?.plan?.requiresDestructiveAuthoring == true {
                     guard destructiveStructureAdmitted else { throw BackendTransportError(.invalidMessage) }
                 }
@@ -1084,7 +1111,7 @@ actor BackendClient {
         }
         if let session = command.sessionId, reply.type == "structure.load.result" || reply.type == "structure.close.result" {
             let baseline = reply.structure?.baseline
-            mariaDBRangeAppendBaselines[session] = baseline?.admitsMariaDBRangeAppend == true ? baseline : nil
+            mariaDBStructureBaselines[session] = baseline?.engine == "mariadb" ? baseline : nil
         }
         pending.removeValue(forKey: reply.requestId)
         if terminal.type == "error" {
@@ -1281,7 +1308,7 @@ actor BackendClient {
     private func outputEnded() {
         retainedStructureCapabilities.removeAll()
         reconstructionSessions.removeAll()
-        mariaDBRangeAppendBaselines.removeAll()
+        mariaDBStructureBaselines.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()
@@ -1310,7 +1337,7 @@ actor BackendClient {
         ready = false
         retainedStructureCapabilities.removeAll()
         reconstructionSessions.removeAll()
-        mariaDBRangeAppendBaselines.removeAll()
+        mariaDBStructureBaselines.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()

@@ -30,6 +30,10 @@ import Testing
         try await exercise(basicStructureWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperRequiredBackfillRetainsScopeAndStatus() async throws {
+        try await exercise(backfillWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperMigrationRepairsOnlySelectedForeignKey() async throws {
         try await exercise(migrationWorkflow: true)
     }
@@ -42,7 +46,7 @@ import Testing
         try await exercise(dropColumnWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -119,6 +123,9 @@ import Testing
             } else if basicStructureWorkflow {
                 try await basicStructure(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_basic", setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if backfillWorkflow {
+                try await backfill(workspace, target: sql, profile: profile, schema: settings.database,
+                    table: table + "_fill", setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if migrationWorkflow {
                 try await repairForeignKey(workspace, target: sql, observer: other, profile: profile, schema: settings.database, table: table,
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
@@ -342,6 +349,49 @@ import Testing
         await workspace.run(target, sql: "SELECT * FROM \(table)")
         #expect(target.runtime?.transactionStatus == .transaction && target.grid == nil)
         await workspace.run(target, sql: "ROLLBACK")
+    }
+
+    private func backfill(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
+                          setAcceptance: (Bool) -> Void, confirmations: () -> [OperationConfirmation]) async throws {
+        do {
+            await workspace.run(target, sql: "CREATE TABLE \(table)(id BIGINT, payload BLOB) ENGINE=InnoDB")
+            try #require(target.runtime?.queryFailure == nil && target.localError == nil)
+            await workspace.run(target, sql: "INSERT INTO \(table) VALUES (4,X'00FF'),(4,X'00FF')")
+            try #require(target.runtime?.queryFailure == nil)
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table"), create: false)
+            let model = try #require(workspace.structureEditor)
+            try #require(model.mariaDBRequiredBackfillAvailable && !model.reconstructionAvailable && !model.destructiveAvailable)
+            model.draft = .init(columns: [], allowDestructive: true, columnOrder: ["payload", "id"], reconstruct: true)
+            #expect(!model.canPreview)
+            model.draft = .init(columns: [.init(name: "required", type: .init(kind: "bigint"), nullable: false, default: .init(kind: "none"))],
+                                allowDestructive: true, backfills: [.init(column: "required", expression: "`id` + 1")])
+            let originalCount = confirmations().count
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            try #require(plan.sql.count == 3 && plan.sql[1].contains("SET `required` = (`id` + 1)") && !model.canValidateData)
+            #expect(confirmations().count == originalCount && plan.validationChecks.first?.unavailableReason != nil)
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.preview == plan && model.outcome == nil && confirmations().count == originalCount + 1)
+            await workspace.run(target, sql: "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(table)' AND COLUMN_NAME='required'")
+            #expect(target.runtime?.result?.rows == [["0"]])
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcomeReview?.outcome)
+            try #require(outcome.state == "applied" && outcome.steps.count == 3 && outcome.steps.allSatisfy { $0.state == "applied" && $0.message?.isEmpty != false })
+            await model.checkExecutionStatus()
+            #expect(model.outcome?.executionId == outcome.executionId && model.preview == nil)
+            await workspace.run(target, sql: "SELECT id,HEX(payload),required FROM \(table)")
+            #expect(target.runtime?.result?.rows == [["4", "00FF", "5"], ["4", "00FF", "5"]])
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE \(table)")
+            try #require(target.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
     }
 
     private func basicStructure(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID,

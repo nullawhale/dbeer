@@ -77,6 +77,8 @@ extension ApplicationWorkspace {
                 service?.capabilities.contains(structureMariaDBAutoIncrementCreateCapability) == true
             }, mariaDBDropColumnSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBDropColumnCapability) == true
+            }, mariaDBRequiredBackfillSupported: { [weak service] in
+                service?.capabilities.contains(structureMariaDBRequiredBackfillCapability) == true
             }, confirmPlan: { [weak self] plan, _ in
                 guard let self, current() else { return false }
                 let consequences = plan.consequences.map { $0.object + ": " + $0.message }

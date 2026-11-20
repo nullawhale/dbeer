@@ -3,6 +3,7 @@ import Foundation
 let structureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 let structureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 let structureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
+let structureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 let structureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 
 // Exact typed table edits and immutable helper plan identities.
@@ -1135,6 +1136,11 @@ extension StructureBackfill {
 extension StructureDraft {
     var hasReconstructionIntent: Bool { !(backfills ?? []).isEmpty || !(columnOrder ?? []).isEmpty || reconstruct == true }
     var requiresReconstructionAuthoring: Bool { authoringVersion == 5 || backfills != nil || columnOrder != nil || reconstruct != nil }
+    var hasMariaDBRequiredBackfillShape: Bool {
+        authoringVersion == 5 && allowDestructive == true && columnOrder == nil && reconstruct != true &&
+            columns.count == 1 && ["integer", "bigint"].contains(columns[0].type.kind) && backfills?.count == 1 &&
+            valid(for: .mariadb)
+    }
     private var reconstructionIntentValid: Bool {
         guard !requiresReconstructionAuthoring || authoringVersion == 5 else { return false }
         guard hasReconstructionIntent else { return true }
@@ -1149,6 +1155,26 @@ extension StructureDraft {
             !column.nullable && column.default.kind == "none" && column.type.reference == nil && column.generated == nil && column.identity == nil &&
             fills.contains { StructureTarget.sameIdentifier($0.column, column.name) }
         }
+    }
+}
+
+extension StructurePlan {
+    func isMariaDBRequiredBackfillPlan(for draft: StructureDraft, target reviewedTarget: StructureTarget) -> Bool {
+        guard draft.hasMariaDBRequiredBackfillShape, let column = draft.columns.first, let fill = draft.backfills?.first,
+              target == reviewedTarget, !target.create, !droppedTarget, resultTarget == nil, destructive == true,
+              consequences.map(\.kind) == ["locking", "backfill"], StructureTarget.sameIdentifier(consequences[1].object, column.name),
+              validationChecks.count == 1, validationChecks[0].sql == nil, validationChecks[0].unavailableReason != nil else { return false }
+        let quote = { (identifier: String) in "`" + identifier.replacingOccurrences(of: "`", with: "``", options: .literal) + "`" }
+        let table = quote(reviewedTarget.schema) + "." + quote(reviewedTarget.table)
+        let name = quote(column.name)
+        let type = column.type.kind == "integer" ? "INT" : "BIGINT"
+        let prefix = "SET STATEMENT lock_wait_timeout=5 FOR\n"
+        let expected = [
+            "\(prefix)ALTER TABLE \(table) ADD COLUMN \(name) \(type), ALGORITHM=NOCOPY;",
+            "\(prefix)UPDATE \(table) SET \(name) = (\(fill.expression)) WHERE \(name) IS NULL;",
+            "\(prefix)ALTER TABLE \(table) MODIFY COLUMN \(name) \(type) NOT NULL, ALGORITHM=INPLACE, LOCK=EXCLUSIVE;"
+        ]
+        return sql.map { Data($0.utf8) } == expected.map { Data($0.utf8) }
     }
 }
 

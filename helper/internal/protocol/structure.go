@@ -15,6 +15,7 @@ const StructureDestructiveCapability = tableedit.DestructiveCapability
 const StructureReconstructionCapability = tableedit.ReconstructionCapability
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
+const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 

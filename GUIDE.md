@@ -94,8 +94,22 @@ requires `ALGORITHM=INSTANT, LOCK=NONE` and checks the retained values in each
 partition. The row proof is limited to 8,192 rows and 2 MiB per partition.
 MariaDB can use a tablespace format that older servers cannot import.
 
+Required-column backfill supports one new signed `INT` or `BIGINT` column on
+an ordinary InnoDB table. The reviewed expression uses integer literals, exact
+quoted column names, parentheses, and `+`, `-` or `*`. The workflow requires
+strict SQL mode, complete dependency visibility, stable direct global `TRIGGER`
+privilege and permission to `LOCK TABLES` on the target. Active Galera servers
+and tables with triggers, CHECK expressions, generated or identity columns, or
+automatic `ON UPDATE` behavior are outside this workflow.
+
+Apply reviews a nullable append, an update, and final `NOT NULL` enforcement
+as independent statements. Each phase holds its own native write lock and
+validates retained values. The update requires the new column to still contain
+only SQL NULL. Final enforcement can rebuild the table. A later refusal retains
+earlier acknowledgements for reconciliation.
+
 Stored generation on existing tables, changes to existing generated or
-AUTO_INCREMENT columns, required-value backfill, physical reordering or
+AUTO_INCREMENT columns, physical reordering or
 reconstruction, table removal, general type or encoding conversion, advanced
 MyISAM/Aria/history authoring, and other partition and physical operations remain
 outside the native review workflow.
