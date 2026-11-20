@@ -80,7 +80,7 @@ func pgPhysicalLegacyForeignTrigger(row, constraint map[string]any, child pgPhys
 func pgPhysicalLegacyUserTrigger(parentRow, childRow map[string]any, parent, child pgPhysicalRelation, mapping map[int]int, indexMap, constraintMap map[string]any) bool {
 	expectedParent := pgPhysicalCopy(parentRow)
 	expectedParent["tgisinternal"] = true
-	if fmt.Sprint(parentRow["tgconstraint"]) == "0" && parentRow["tgname"] != childRow["tgname"] {
+	if pgCatalogIntegerText(parentRow["tgconstraint"]) == "0" && parentRow["tgname"] != childRow["tgname"] {
 		return false
 	}
 	return pgPhysicalTriggerClone(expectedParent, childRow, parent, child, mapping, indexMap, constraintMap)

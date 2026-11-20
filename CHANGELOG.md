@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve large PostgreSQL catalog OIDs in physical operations and advanced
+  table structure reviews.
+
 ## 0.5.0 — build 14 — 2026-11-14
 
 This release targets the native macOS client and bundled Go helper. MariaDB

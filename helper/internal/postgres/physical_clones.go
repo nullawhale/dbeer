@@ -4,6 +4,7 @@ import (
 	"dbeer/helper/internal/tableedit"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -20,12 +21,23 @@ func pgPhysicalCopy(value map[string]any) map[string]any {
 	out, _ := pgPhysicalMap(raw)
 	return out
 }
+func pgCatalogIntegerText(value any) string {
+	if n, ok := value.(float64); ok {
+		// JSON catalog rows decode to float64. Only use integers with exact neighbors.
+		if math.Trunc(n) != n || n <= -(1<<53) || n >= 1<<53 {
+			return ""
+		}
+		return strconv.FormatInt(int64(n), 10)
+	}
+	return fmt.Sprint(value)
+}
+
 func pgPhysicalNumber(value any) (int, bool) {
-	n, e := strconv.Atoi(fmt.Sprint(value))
+	n, e := strconv.Atoi(pgCatalogIntegerText(value))
 	return n, e == nil
 }
 func pgPhysicalOID(value any) string {
-	n, e := strconv.ParseUint(fmt.Sprint(value), 10, 32)
+	n, e := strconv.ParseUint(pgCatalogIntegerText(value), 10, 32)
 	if e != nil || n == 0 {
 		return ""
 	}
@@ -267,7 +279,7 @@ func pgPhysicalConstraintClone(parentRow, childRow map[string]any, parent, child
 		if childRow["contype"] == "c" && childRow["conname"] != parentRow["conname"] {
 			return false
 		}
-		if childRow["contype"] != "c" && childRow["contype"] != "n" || fmt.Sprint(childRow["conparentid"]) != "0" {
+		if childRow["contype"] != "c" && childRow["contype"] != "n" || pgCatalogIntegerText(childRow["conparentid"]) != "0" {
 			return false
 		}
 		expected["conparentid"] = childRow["conparentid"]

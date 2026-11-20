@@ -86,7 +86,7 @@ func pgPhysicalRead(ctx context.Context, q structureReader, t tableedit.Target) 
 	if e != nil || !owned || strings.HasPrefix(t.Schema, "pg_") || t.Schema == "information_schema" || json.Unmarshal([]byte(raw), &r.Class) != nil {
 		return r, tableedit.ErrUnsupported
 	}
-	if r.Class["relpersistence"] != "p" || (r.Class["relkind"] != "r" && r.Class["relkind"] != "p") || r.Class["relrowsecurity"] == true || r.Class["relforcerowsecurity"] == true || fmt.Sprint(r.Class["reloftype"]) != "0" {
+	if r.Class["relpersistence"] != "p" || (r.Class["relkind"] != "r" && r.Class["relkind"] != "p") || r.Class["relrowsecurity"] == true || r.Class["relforcerowsecurity"] == true || pgCatalogIntegerText(r.Class["reloftype"]) != "0" {
 		return r, errors.New("Physical authoring requires an owned permanent ordinary or declaratively partitioned table without RLS or a typed-table binding.")
 	}
 	for _, k := range []string{"relpages", "reltuples", "relallvisible", "relallfrozen", "relfrozenxid", "relminmxid", "relhasindex"} {
@@ -898,7 +898,7 @@ func pgPhysicalMembersPreserved(old, next pgPhysicalRelation, kind string) bool 
 		}
 		for _, raw := range a {
 			name, m := decode(raw)
-			if category == "trigger" && (kind == "detachPartition" || kind == "finalizePartition") && fmt.Sprint(m["tgparentid"]) != "0" {
+			if category == "trigger" && (kind == "detachPartition" || kind == "finalizePartition") && pgCatalogIntegerText(m["tgparentid"]) != "0" {
 				continue
 			}
 			if !reflect.DeepEqual(m, rows[name]) {
@@ -934,7 +934,7 @@ func (s *Session) pgPhysicalNewConstraints(ctx context.Context, before, after pg
 		if json.Unmarshal(raw, &c) != nil {
 			return false
 		}
-		oldIDs[fmt.Sprint(c["oid"])] = true
+		oldIDs[pgCatalogIntegerText(c["oid"])] = true
 	}
 	parentIDs := map[string]map[string]any{}
 	for _, raw := range before.Relations[0].Constraints {
@@ -942,7 +942,7 @@ func (s *Session) pgPhysicalNewConstraints(ctx context.Context, before, after pg
 		if json.Unmarshal(raw, &c) != nil {
 			return false
 		}
-		parentIDs[fmt.Sprint(c["oid"])] = c
+		parentIDs[pgCatalogIntegerText(c["oid"])] = c
 	}
 	checks := 0
 	for _, raw := range next.Constraints {
@@ -950,17 +950,17 @@ func (s *Session) pgPhysicalNewConstraints(ctx context.Context, before, after pg
 		if json.Unmarshal(raw, &c) != nil {
 			return false
 		}
-		if oldIDs[fmt.Sprint(c["oid"])] {
+		if oldIDs[pgCatalogIntegerText(c["oid"])] {
 			continue
 		}
 		if x.Kind == "attachPartition" {
-			parent, ok := parentIDs[fmt.Sprint(c["conparentid"])]
+			parent, ok := parentIDs[pgCatalogIntegerText(c["conparentid"])]
 			if !ok || c["contype"] != parent["contype"] {
 				return false
 			}
 			continue
 		}
-		if before.DetachCheck == "" || c["contype"] != "c" || c["convalidated"] != true || fmt.Sprint(c["conrelid"]) != strconv.FormatUint(uint64(next.OID), 10) {
+		if before.DetachCheck == "" || c["contype"] != "c" || c["convalidated"] != true || pgCatalogIntegerText(c["conrelid"]) != strconv.FormatUint(uint64(next.OID), 10) {
 			return false
 		}
 		node, ok := c["conbin"].(string)
@@ -974,7 +974,7 @@ func (s *Session) pgPhysicalNewConstraints(ctx context.Context, before, after pg
 			}
 		}
 		var expression string
-		if s.conn.QueryRow(ctx, `SELECT pg_catalog.pg_get_expr(conbin,conrelid) FROM pg_catalog.pg_constraint WHERE oid=$1::pg_catalog.oid AND conrelid=$2`, fmt.Sprint(c["oid"]), next.OID).Scan(&expression) != nil || expression != before.DetachCheck {
+		if s.conn.QueryRow(ctx, `SELECT pg_catalog.pg_get_expr(conbin,conrelid) FROM pg_catalog.pg_constraint WHERE oid=$1::pg_catalog.oid AND conrelid=$2`, pgCatalogIntegerText(c["oid"]), next.OID).Scan(&expression) != nil || expression != before.DetachCheck {
 			return false
 		}
 		checks++

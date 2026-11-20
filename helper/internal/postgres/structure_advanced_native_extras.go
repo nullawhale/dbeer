@@ -28,7 +28,7 @@ func pgAdvancedNativeExtras(ctx context.Context, q structureReader, b *tableedit
 			continue
 		}
 		id, err := strconv.ParseUint(strings.TrimSuffix(key, "/class"), 10, 32)
-		if err != nil || id == 0 || len(rows) != 1 || fmt.Sprint(rows[0]["oid"]) != fmt.Sprint(id) {
+		if err != nil || id == 0 || len(rows) != 1 || pgCatalogIntegerText(rows[0]["oid"]) != fmt.Sprint(id) {
 			return tableedit.ErrUnsupported
 		}
 		ids = append(ids, uint32(id))

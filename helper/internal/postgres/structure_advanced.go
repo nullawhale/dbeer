@@ -33,7 +33,7 @@ func pgAdvancedKind(class map[string]any, parents, children bool) []string {
 	if class["relrowsecurity"] == true || class["relforcerowsecurity"] == true {
 		kinds = append(kinds, "rowSecurity")
 	}
-	if fmt.Sprint(class["reloftype"]) != "0" {
+	if pgCatalogIntegerText(class["reloftype"]) != "0" {
 		kinds = append(kinds, "typed")
 	}
 	return kinds
@@ -209,7 +209,7 @@ func pgAdvancedCapture(ctx context.Context, q structureReader, oid uint32, class
 		reasons["dropColumn"] = "PostgreSQL does not permit dropping an inherited partition column directly."
 		reasons["type"] = "PostgreSQL requires an attached partition's column types to match its declaring parent; review the parent hierarchy."
 	}
-	if fmt.Sprint(class["reloftype"]) != "0" {
+	if pgCatalogIntegerText(class["reloftype"]) != "0" {
 		for _, kind := range []string{"addColumn", "dropColumn", "renameColumn", "type"} {
 			reasons[kind] = "PostgreSQL typed-table column names and types belong to the composite type. ALTER TYPE would affect other bound tables and is never generated implicitly."
 		}
@@ -270,7 +270,7 @@ func pgAdvancedPrepare(b tableedit.Baseline, d tableedit.Draft) error {
 		if change.Type != nil || change.Drop {
 			num := b.Attributes[change.Name]["attnum"]
 			for _, row := range b.AdvancedEvidence.Rows[b.Identity+"/dependencies"] {
-				if fmt.Sprint(row["classid"]) == "3256" && fmt.Sprint(row["refobjid"]) == b.Identity && row["refobjsubid"] == num {
+				if pgCatalogIntegerText(row["classid"]) == "3256" && pgCatalogIntegerText(row["refobjid"]) == b.Identity && row["refobjsubid"] == num {
 					return errors.New("PostgreSQL policy dependencies prevent this column type/removal change. Policy removal or rewriting is never implicit.")
 				}
 			}
@@ -311,7 +311,7 @@ func pgAdvancedPrepare(b tableedit.Baseline, d tableedit.Draft) error {
 						}
 						name := ""
 						for _, attr := range attrs {
-							if fmt.Sprint(attr["attnum"]) == number {
+							if pgCatalogIntegerText(attr["attnum"]) == number {
 								name, _ = attr["attname"].(string)
 							}
 						}
@@ -376,7 +376,7 @@ func pgAdvancedLocalPreservationError(before, after tableedit.Baseline, c tablee
 		for _, e := range []*tableedit.AdvancedEvidence{a, b} {
 			stripObject(e, "defaults", func(r map[string]any) bool {
 				if r["adnum"] == num {
-					removed[fmt.Sprint(r["oid"])] = true
+					removed[pgCatalogIntegerText(r["oid"])] = true
 					return true
 				}
 				return false
@@ -393,7 +393,7 @@ func pgAdvancedLocalPreservationError(before, after tableedit.Baseline, c tablee
 			r["relname"] = *op.Name
 		}
 		for _, r := range a.Rows[prefix+"types"] {
-			if fmt.Sprint(r["typrelid"]) == before.Identity {
+			if pgCatalogIntegerText(r["typrelid"]) == before.Identity {
 				r["typname"] = *op.Name
 			}
 			if r["typelem"] != float64(0) && r["typname"] == "_"+before.Target.Table {
@@ -543,7 +543,7 @@ func pgAdvancedLocalPreservationError(before, after tableedit.Baseline, c tablee
 	if affectedNumber != nil {
 		for _, e := range []*tableedit.AdvancedEvidence{a, b} {
 			stripObject(e, "dependencies", func(row map[string]any) bool {
-				return fmt.Sprint(row["classid"]) == "1259" && fmt.Sprint(row["objid"]) == before.Identity && row["objsubid"] == affectedNumber
+				return pgCatalogIntegerText(row["classid"]) == "1259" && pgCatalogIntegerText(row["objid"]) == before.Identity && row["objsubid"] == affectedNumber
 			})
 		}
 	}
@@ -552,7 +552,7 @@ func pgAdvancedLocalPreservationError(before, after tableedit.Baseline, c tablee
 		for _, e := range []*tableedit.AdvancedEvidence{a, b} {
 			for _, category := range []string{"comments", "labels"} {
 				stripObject(e, category, func(row map[string]any) bool {
-					return fmt.Sprint(row["classoid"]) == "1259" && fmt.Sprint(row["objoid"]) == before.Identity && row["objsubid"] == num
+					return pgCatalogIntegerText(row["classoid"]) == "1259" && pgCatalogIntegerText(row["objoid"]) == before.Identity && row["objsubid"] == num
 				})
 			}
 		}
@@ -561,7 +561,7 @@ func pgAdvancedLocalPreservationError(before, after tableedit.Baseline, c tablee
 	// dependency edges of the target attribute remain compared for all other edits.
 	for _, e := range []*tableedit.AdvancedEvidence{a, b} {
 		stripObject(e, "dependencies", func(r map[string]any) bool {
-			return fmt.Sprint(r["classid"]) == "2604" && removed[fmt.Sprint(r["objid"])]
+			return pgCatalogIntegerText(r["classid"]) == "2604" && removed[pgCatalogIntegerText(r["objid"])]
 		})
 	}
 	sortEvidence := func(e *tableedit.AdvancedEvidence) {
@@ -637,7 +637,7 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 		parent string
 	}
 	affected := map[string]member{}
-	rootID := fmt.Sprint(root["index"].(map[string]any)["indexrelid"])
+	rootID := pgCatalogIntegerText(root["index"].(map[string]any)["indexrelid"])
 	affected[rootID] = member{prefix: prefix, row: root}
 	for changed := true; changed; {
 		changed = false
@@ -648,13 +648,13 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 			p := strings.TrimSuffix(key, "indexes")
 			for _, r := range rows {
 				idx := r["index"].(map[string]any)
-				id := fmt.Sprint(idx["indexrelid"])
+				id := pgCatalogIntegerText(idx["indexrelid"])
 				if _, ok := affected[id]; ok {
 					continue
 				}
 				for _, link := range selected.Rows[p+"inherits"] {
-					parent := fmt.Sprint(link["inhparent"])
-					if fmt.Sprint(link["inhrelid"]) == id {
+					parent := pgCatalogIntegerText(link["inhparent"])
+					if pgCatalogIntegerText(link["inhrelid"]) == id {
 						if _, ok := affected[parent]; ok {
 							affected[id] = member{prefix: p, row: r, parent: parent}
 							changed = true
@@ -675,7 +675,7 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 					continue
 				}
 				for _, link := range rows {
-					p, ch := fmt.Sprint(link["inhparent"]), fmt.Sprint(link["inhrelid"])
+					p, ch := pgCatalogIntegerText(link["inhparent"]), pgCatalogIntegerText(link["inhrelid"])
 					if descendants[p] && !descendants[ch] {
 						for _, r := range b.Rows[ch+"/class"] {
 							if r["relkind"] == "r" || r["relkind"] == "p" {
@@ -703,7 +703,7 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 			}
 			tableLinked := false
 			for _, link := range b.Rows[m.prefix+"inherits"] {
-				if fmt.Sprint(link["inhparent"]) == strings.TrimSuffix(parent.prefix, "/") && fmt.Sprint(link["inhrelid"]) == relationID {
+				if pgCatalogIntegerText(link["inhparent"]) == strings.TrimSuffix(parent.prefix, "/") && pgCatalogIntegerText(link["inhrelid"]) == relationID {
 					tableLinked = true
 				}
 			}
@@ -735,7 +735,7 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 		if constraint != "" {
 			var own map[string]any
 			for _, row := range selected.Rows[m.prefix+"constraints"] {
-				if fmt.Sprint(row["conindid"]) == id && fmt.Sprint(row["conrelid"]) == strings.TrimSuffix(m.prefix, "/") {
+				if pgCatalogIntegerText(row["conindid"]) == id && pgCatalogIntegerText(row["conrelid"]) == strings.TrimSuffix(m.prefix, "/") {
 					if own != nil {
 						return errors.New("Native index hierarchy proof stage 6 did not match.")
 					}
@@ -745,16 +745,16 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 			if own == nil || (own["contype"] != "p" && own["contype"] != "u") || own["convalidated"] != true {
 				return errors.New("Native index hierarchy proof stage 7 did not match.")
 			}
-			constraintIDs[fmt.Sprint(own["oid"])] = true
+			constraintIDs[pgCatalogIntegerText(own["oid"])] = true
 			if m.parent != "" {
 				parent := affected[m.parent]
 				var parentConstraint map[string]any
 				for _, row := range selected.Rows[parent.prefix+"constraints"] {
-					if fmt.Sprint(row["conindid"]) == m.parent {
+					if pgCatalogIntegerText(row["conindid"]) == m.parent {
 						parentConstraint = row
 					}
 				}
-				if parentConstraint == nil || fmt.Sprint(own["conparentid"]) != fmt.Sprint(parentConstraint["oid"]) || own["contype"] != parentConstraint["contype"] || own["condeferrable"] != parentConstraint["condeferrable"] || own["condeferred"] != parentConstraint["condeferred"] || own["conislocal"] != false {
+				if parentConstraint == nil || pgCatalogIntegerText(own["conparentid"]) != pgCatalogIntegerText(parentConstraint["oid"]) || own["contype"] != parentConstraint["contype"] || own["condeferrable"] != parentConstraint["condeferrable"] || own["condeferred"] != parentConstraint["condeferred"] || own["conislocal"] != false {
 					return errors.New("Native index hierarchy proof stage 8 did not match.")
 				}
 				parentRelation := pgAdvancedRelation(parent.prefix, b)
@@ -768,7 +768,7 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 		}
 		if constraint != "" {
 			for _, oldConstraint := range a.Rows[m.prefix+"constraints"] {
-				if constraintIDs[fmt.Sprint(oldConstraint["oid"])] {
+				if constraintIDs[pgCatalogIntegerText(oldConstraint["oid"])] {
 					for _, nextConstraint := range b.Rows[m.prefix+"constraints"] {
 						if oldConstraint["oid"] == nextConstraint["oid"] {
 							oldCopy := pgPhysicalCopy(oldConstraint)
@@ -785,7 +785,7 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 		}
 		var old map[string]any
 		for _, row := range a.Rows[m.prefix+"indexes"] {
-			if fmt.Sprint(row["index"].(map[string]any)["indexrelid"]) == id {
+			if pgCatalogIntegerText(row["index"].(map[string]any)["indexrelid"]) == id {
 				old = row
 			}
 		}
@@ -812,7 +812,7 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 			// New objects cannot silently inherit unreviewed comments/security labels.
 			for _, category := range []string{"comments", "labels"} {
 				for _, row := range b.Rows[m.prefix+category] {
-					if fmt.Sprint(row["classoid"]) == "1259" && fmt.Sprint(row["objoid"]) == id {
+					if pgCatalogIntegerText(row["classoid"]) == "1259" && pgCatalogIntegerText(row["objoid"]) == id {
 						return errors.New("Native index hierarchy proof stage 11 did not match.")
 					}
 				}
@@ -837,16 +837,16 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 				remove := false
 				switch {
 				case strings.HasSuffix(key, "indexes"):
-					remove = indexIDs[fmt.Sprint(row["index"].(map[string]any)["indexrelid"])]
+					remove = indexIDs[pgCatalogIntegerText(row["index"].(map[string]any)["indexrelid"])]
 				case strings.HasSuffix(key, "constraints"):
-					remove = constraintIDs[fmt.Sprint(row["oid"])]
+					remove = constraintIDs[pgCatalogIntegerText(row["oid"])]
 				case strings.HasSuffix(key, "/indexAttributes"):
-					id := fmt.Sprint(row["attrelid"])
+					id := pgCatalogIntegerText(row["attrelid"])
 					if indexIDs[id] {
 						m := affected[id]
 						existed := false
 						for _, previous := range before.AdvancedEvidence.Rows[m.prefix+"indexes"] {
-							existed = existed || fmt.Sprint(previous["class"].(map[string]any)["oid"]) == id
+							existed = existed || pgCatalogIntegerText(previous["class"].(map[string]any)["oid"]) == id
 						}
 						// Existing attached indexes retain every exact attribute. Only
 						// newly proved/default attributes or explicitly removed objects
@@ -855,9 +855,9 @@ func pgAdvancedIndexHierarchyError(before, after tableedit.Baseline, c tableedit
 					}
 
 				case strings.HasSuffix(key, "inherits"):
-					remove = indexIDs[fmt.Sprint(row["inhrelid"])] || indexIDs[fmt.Sprint(row["inhparent"])]
+					remove = indexIDs[pgCatalogIntegerText(row["inhrelid"])] || indexIDs[pgCatalogIntegerText(row["inhparent"])]
 				case strings.HasSuffix(key, "dependencies"):
-					remove = fmt.Sprint(row["classid"]) == "1259" && indexIDs[fmt.Sprint(row["objid"])] || fmt.Sprint(row["refclassid"]) == "1259" && indexIDs[fmt.Sprint(row["refobjid"])] || fmt.Sprint(row["classid"]) == "2606" && constraintIDs[fmt.Sprint(row["objid"])] || fmt.Sprint(row["refclassid"]) == "2606" && constraintIDs[fmt.Sprint(row["refobjid"])]
+					remove = pgCatalogIntegerText(row["classid"]) == "1259" && indexIDs[pgCatalogIntegerText(row["objid"])] || pgCatalogIntegerText(row["refclassid"]) == "1259" && indexIDs[pgCatalogIntegerText(row["refobjid"])] || pgCatalogIntegerText(row["classid"]) == "2606" && constraintIDs[pgCatalogIntegerText(row["objid"])] || pgCatalogIntegerText(row["refclassid"]) == "2606" && constraintIDs[pgCatalogIntegerText(row["refobjid"])]
 				}
 				if !remove {
 					out = append(out, row)
@@ -901,7 +901,7 @@ func pgAdvancedConstraintColumns(c map[string]any, attrs []map[string]any, names
 }
 func pgAdvancedCloneIndexError(parent, child map[string]any, parentAttrs, childAttrs []map[string]any, parentClass, childClass map[string]any) error {
 	relation := func(class map[string]any, attrs []map[string]any) pgPhysicalRelation {
-		id, _ := strconv.ParseUint(fmt.Sprint(class["oid"]), 10, 32)
+		id, _ := strconv.ParseUint(pgCatalogIntegerText(class["oid"]), 10, 32)
 		return pgPhysicalRelation{OID: uint32(id), Class: class, Columns: attrs}
 	}
 	p, c := relation(parentClass, parentAttrs), relation(childClass, childAttrs)
@@ -1027,7 +1027,7 @@ func pgAdvancedReview(b tableedit.Baseline, d tableedit.Draft, out *tableedit.Pr
 				continue
 			}
 			for _, link := range rows {
-				p, ch := fmt.Sprint(link["inhparent"]), fmt.Sprint(link["inhrelid"])
+				p, ch := pgCatalogIntegerText(link["inhparent"]), pgCatalogIntegerText(link["inhrelid"])
 				if descendants[p] && !descendants[ch] && len(b.AdvancedEvidence.Rows[ch+"/class"]) == 1 {
 					descendants[ch] = true
 					changed = true
@@ -1062,7 +1062,7 @@ func pgAdvancedNormalizeTypes(a, b *tableedit.AdvancedEvidence, prefix string, b
 		if attrs == nil {
 			return
 		}
-		id := fmt.Sprint(attrs["atttypid"])
+		id := pgCatalogIntegerText(attrs["atttypid"])
 		n, e := strconv.ParseUint(id, 10, 32)
 		if e == nil && n > 0 && n < 16384 {
 			allowed[id] = true
@@ -1077,10 +1077,10 @@ func pgAdvancedNormalizeTypes(a, b *tableedit.AdvancedEvidence, prefix string, b
 	}
 	left, right := map[string]map[string]any{}, map[string]map[string]any{}
 	for _, row := range a.Rows[prefix+"types"] {
-		left[fmt.Sprint(row["oid"])] = row
+		left[pgCatalogIntegerText(row["oid"])] = row
 	}
 	for _, row := range b.Rows[prefix+"types"] {
-		right[fmt.Sprint(row["oid"])] = row
+		right[pgCatalogIntegerText(row["oid"])] = row
 	}
 	for id, row := range left {
 		if next, ok := right[id]; ok {
@@ -1099,7 +1099,7 @@ func pgAdvancedNormalizeTypes(a, b *tableedit.AdvancedEvidence, prefix string, b
 	for _, e := range []*tableedit.AdvancedEvidence{a, b} {
 		out := []map[string]any{}
 		for _, row := range e.Rows[prefix+"types"] {
-			id := fmt.Sprint(row["oid"])
+			id := pgCatalogIntegerText(row["oid"])
 			if left[id] != nil && right[id] != nil {
 				out = append(out, row)
 			}
@@ -1114,7 +1114,7 @@ func pgAdvancedRelation(prefix string, e *tableedit.AdvancedEvidence) pgPhysical
 	if len(rows) != 1 {
 		return pgPhysicalRelation{}
 	}
-	id, _ := strconv.ParseUint(fmt.Sprint(rows[0]["oid"]), 10, 32)
+	id, _ := strconv.ParseUint(pgCatalogIntegerText(rows[0]["oid"]), 10, 32)
 	relation := pgPhysicalRelation{OID: uint32(id), Class: rows[0], Columns: e.Rows[prefix+"attributes"]}
 	for _, row := range e.Rows[prefix+"inherits"] {
 		raw, err := json.Marshal(row)
@@ -1205,7 +1205,7 @@ func pgAdvancedRemovalReview(b tableedit.Baseline, d tableedit.Draft, out *table
 		}
 		for category, outkey := range map[string]string{"comments": "comments", "labels": "securityLabels"} {
 			for _, entry := range b.AdvancedEvidence.Rows[prefix+category] {
-				if fmt.Sprint(entry["classoid"]) == "1259" && pgPhysicalOID(entry["objoid"]) == id || fmt.Sprint(entry["classoid"]) == "2606" && constraints[pgPhysicalOID(entry["objoid"])] {
+				if pgCatalogIntegerText(entry["classoid"]) == "1259" && pgPhysicalOID(entry["objoid"]) == id || pgCatalogIntegerText(entry["classoid"]) == "2606" && constraints[pgPhysicalOID(entry["objoid"])] {
 					properties[outkey] = append(properties[outkey].([]map[string]any), entry)
 				}
 			}
@@ -1219,7 +1219,7 @@ func pgAdvancedRemovalReview(b tableedit.Baseline, d tableedit.Draft, out *table
 			if len(message) > 4096 {
 				return errors.New("The complete native index-column removal description exceeds its review bound.")
 			}
-			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "nativeRemoval", Object: fmt.Sprint(row["class"].(map[string]any)["relname"]) + " column " + fmt.Sprint(attr["attnum"]), Message: message})
+			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "nativeRemoval", Object: fmt.Sprint(row["class"].(map[string]any)["relname"]) + " column " + pgCatalogIntegerText(attr["attnum"]), Message: message})
 		}
 		raw, _ := json.Marshal(properties)
 		message := "This explicitly reviewed parent/local removal permanently removes this exact index and any listed owned constraints, including origin-linked native descendants. No unrelated index, constraint or foreign key is removed; RESTRICT remains active. Exact affected native properties: " + string(raw)

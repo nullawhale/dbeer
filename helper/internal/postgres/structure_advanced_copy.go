@@ -79,7 +79,7 @@ func pgAdvancedCopyReadDefinitions(ctx context.Context, q structureReader, b tab
 	}
 	roles := map[string]string{"0": "PUBLIC"}
 	for _, role := range b.AdvancedEvidence.Rows["global/roles"] {
-		id, name := fmt.Sprint(role["oid"]), fmt.Sprint(role["rolname"])
+		id, name := pgCatalogIntegerText(role["oid"]), fmt.Sprint(role["rolname"])
 		if !tableedit.Identifier(name) || roles[id] != "" {
 			return out, tableedit.ErrUnsupported
 		}
@@ -108,7 +108,7 @@ func pgAdvancedCopyReadDefinitions(ctx context.Context, q structureReader, b tab
 		}
 		out.Tablespaces[id] = path
 		if cl["relkind"] == "r" {
-			if q.QueryRow(ctx, `SELECT a.amname FROM pg_catalog.pg_am a WHERE a.oid=$1::pg_catalog.oid AND a.amtype='t'`, fmt.Sprint(cl["relam"])).Scan(&path) != nil || !tableedit.Identifier(path) {
+			if q.QueryRow(ctx, `SELECT a.amname FROM pg_catalog.pg_am a WHERE a.oid=$1::pg_catalog.oid AND a.amtype='t'`, pgCatalogIntegerText(cl["relam"])).Scan(&path) != nil || !tableedit.Identifier(path) {
 				return out, tableedit.ErrUnsupported
 			}
 			out.AccessMethods[id] = path
@@ -130,17 +130,17 @@ func pgAdvancedCopyReadDefinitions(ctx context.Context, q structureReader, b tab
 			}
 		}
 		for _, row := range b.AdvancedEvidence.Rows[id+"/constraints"] {
-			if fmt.Sprint(row["conrelid"]) != id {
+			if pgCatalogIntegerText(row["conrelid"]) != id {
 				continue
 			}
 			if !pgAdvancedCopySafeNode(ctx, q, row["conbin"]) {
 				return out, errors.New("A retained constraint requires untrusted type output; Preview stopped before native deparse.")
 			}
 			var definition string
-			if q.QueryRow(ctx, `SELECT pg_catalog.pg_get_constraintdef(c.oid,false) FROM pg_catalog.pg_constraint c WHERE c.oid=$1::pg_catalog.oid AND c.conrelid=$2::pg_catalog.oid`, fmt.Sprint(row["oid"]), id).Scan(&definition) != nil || definition == "" {
+			if q.QueryRow(ctx, `SELECT pg_catalog.pg_get_constraintdef(c.oid,false) FROM pg_catalog.pg_constraint c WHERE c.oid=$1::pg_catalog.oid AND c.conrelid=$2::pg_catalog.oid`, pgCatalogIntegerText(row["oid"]), id).Scan(&definition) != nil || definition == "" {
 				return out, tableedit.ErrUnsupported
 			}
-			out.Constraints[id][fmt.Sprint(row["oid"])] = definition
+			out.Constraints[id][pgCatalogIntegerText(row["oid"])] = definition
 		}
 		for _, row := range b.AdvancedEvidence.Rows[id+"/indexes"] {
 			index, ok := row["index"].(map[string]any)
@@ -151,14 +151,14 @@ func pgAdvancedCopyReadDefinitions(ctx context.Context, q structureReader, b tab
 			if !pgAdvancedCopySafeNode(ctx, q, index["indexprs"]) || !pgAdvancedCopySafeNode(ctx, q, index["indpred"]) {
 				return out, errors.New("A retained index expression requires untrusted type output; Preview stopped before native deparse.")
 			}
-			if q.QueryRow(ctx, `SELECT pg_catalog.pg_get_indexdef($1::pg_catalog.oid)`, fmt.Sprint(class["oid"])).Scan(&path) != nil || path == "" {
+			if q.QueryRow(ctx, `SELECT pg_catalog.pg_get_indexdef($1::pg_catalog.oid)`, pgCatalogIntegerText(class["oid"])).Scan(&path) != nil || path == "" {
 				return out, tableedit.ErrUnsupported
 			}
-			out.Indexes[id][fmt.Sprint(class["oid"])] = path + ";"
-			if q.QueryRow(ctx, `SELECT t.spcname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_tablespace t ON t.oid=CASE WHEN c.reltablespace=0 THEN (SELECT d.dattablespace FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()) ELSE c.reltablespace END WHERE c.oid=$1::pg_catalog.oid AND (t.oid=(SELECT d.dattablespace FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()) OR pg_catalog.has_tablespace_privilege(t.oid,'CREATE'))`, fmt.Sprint(class["oid"])).Scan(&path) != nil || !tableedit.Identifier(path) {
+			out.Indexes[id][pgCatalogIntegerText(class["oid"])] = path + ";"
+			if q.QueryRow(ctx, `SELECT t.spcname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_tablespace t ON t.oid=CASE WHEN c.reltablespace=0 THEN (SELECT d.dattablespace FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()) ELSE c.reltablespace END WHERE c.oid=$1::pg_catalog.oid AND (t.oid=(SELECT d.dattablespace FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()) OR pg_catalog.has_tablespace_privilege(t.oid,'CREATE'))`, pgCatalogIntegerText(class["oid"])).Scan(&path) != nil || !tableedit.Identifier(path) {
 				return out, errors.New("The exact retained index tablespace and current CREATE authority are required.")
 			}
-			out.Tablespaces[fmt.Sprint(class["oid"])] = path
+			out.Tablespaces[pgCatalogIntegerText(class["oid"])] = path
 		}
 		for _, row := range b.AdvancedEvidence.Rows[id+"/policies"] {
 			if !pgAdvancedCopySafeNode(ctx, q, row["polqual"]) || !pgAdvancedCopySafeNode(ctx, q, row["polwithcheck"]) {
@@ -179,20 +179,20 @@ func pgAdvancedCopyReadDefinitions(ctx context.Context, q structureReader, b tab
 				}
 				policy.Roles = append(policy.Roles, role)
 			}
-			if q.QueryRow(ctx, `SELECT COALESCE(pg_catalog.pg_get_expr(p.polqual,p.polrelid,false),''),COALESCE(pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid,false),'') FROM pg_catalog.pg_policy p WHERE p.oid=$1::pg_catalog.oid AND p.polrelid=$2::pg_catalog.oid`, fmt.Sprint(row["oid"]), id).Scan(&policy.Using, &policy.Check) != nil {
+			if q.QueryRow(ctx, `SELECT COALESCE(pg_catalog.pg_get_expr(p.polqual,p.polrelid,false),''),COALESCE(pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid,false),'') FROM pg_catalog.pg_policy p WHERE p.oid=$1::pg_catalog.oid AND p.polrelid=$2::pg_catalog.oid`, pgCatalogIntegerText(row["oid"]), id).Scan(&policy.Using, &policy.Check) != nil {
 				return out, tableedit.ErrUnsupported
 			}
 			out.Policies[id] = append(out.Policies[id], policy)
 		}
 		for _, row := range b.AdvancedEvidence.Rows[id+"/triggers"] {
-			if fmt.Sprint(row["tgparentid"]) != "0" || row["tgisinternal"] == true {
+			if pgCatalogIntegerText(row["tgparentid"]) != "0" || row["tgisinternal"] == true {
 				continue // Native attachment recreates exact proven parent clones/RI.
 			}
 			if !pgAdvancedCopySafeNode(ctx, q, row["tgqual"]) {
 				return out, errors.New("A trigger condition requires untrusted type output support; Preview stopped before native trigger deparse.")
 			}
 			var definition string
-			if q.QueryRow(ctx, `SELECT pg_catalog.pg_get_triggerdef(t.oid,false) FROM pg_catalog.pg_trigger t WHERE t.oid=$1::pg_catalog.oid AND t.tgrelid=$2::pg_catalog.oid`, fmt.Sprint(row["oid"]), id).Scan(&definition) != nil || definition == "" {
+			if q.QueryRow(ctx, `SELECT pg_catalog.pg_get_triggerdef(t.oid,false) FROM pg_catalog.pg_trigger t WHERE t.oid=$1::pg_catalog.oid AND t.tgrelid=$2::pg_catalog.oid`, pgCatalogIntegerText(row["oid"]), id).Scan(&definition) != nil || definition == "" {
 				return out, tableedit.ErrUnsupported
 			}
 			out.Triggers[id] = append(out.Triggers[id], definition+";")
@@ -233,7 +233,7 @@ func pgAdvancedCopyColumnSQL(ctx context.Context, facts *tableedit.Facts, column
 func pgAdvancedCopyRoles(b tableedit.Baseline) (map[string]string, error) {
 	out := map[string]string{"0": "PUBLIC"}
 	for _, row := range b.AdvancedEvidence.Rows["global/roles"] {
-		id, name := fmt.Sprint(row["oid"]), fmt.Sprint(row["rolname"])
+		id, name := pgCatalogIntegerText(row["oid"]), fmt.Sprint(row["rolname"])
 		if !tableedit.Identifier(name) || out[id] != "" {
 			return nil, tableedit.ErrUnsupported
 		}
@@ -474,7 +474,7 @@ func pgAdvancedCopyGraph(b tableedit.Baseline, requested []string, nameSeed ...s
 		}
 		parents := []parent{}
 		for _, edge := range proof.Rows[id+"/inherits"] {
-			if fmt.Sprint(edge["inhrelid"]) != id || len(proof.Rows[fmt.Sprint(edge["inhparent"])+"/class"]) != 1 {
+			if pgCatalogIntegerText(edge["inhrelid"]) != id || len(proof.Rows[pgCatalogIntegerText(edge["inhparent"])+"/class"]) != 1 {
 				continue
 			}
 			if edge["inhdetachpending"] == true {
@@ -484,7 +484,7 @@ func pgAdvancedCopyGraph(b tableedit.Baseline, requested []string, nameSeed ...s
 			if !ok || n < 1 {
 				return nil, tableedit.ErrUnsupported
 			}
-			parents = append(parents, parent{id: fmt.Sprint(edge["inhparent"]), order: n})
+			parents = append(parents, parent{id: pgCatalogIntegerText(edge["inhparent"]), order: n})
 		}
 		sort.Slice(parents, func(i, j int) bool { return parents[i].order < parents[j].order })
 		for i, parent := range parents {
@@ -530,7 +530,7 @@ func pgAdvancedCopyGraph(b tableedit.Baseline, requested []string, nameSeed ...s
 	for id := range l.Replaced {
 		remaining[id] = true
 		cl := proof.Rows[id+"/class"][0]
-		if fmt.Sprint(cl["reloftype"]) != "0" {
+		if pgCatalogIntegerText(cl["reloftype"]) != "0" {
 			return nil, errors.New("A PostgreSQL typed table takes its physical column shape from its bound composite type. Reordering that binding requires an explicitly reviewed ALTER TYPE operation affecting every bound table; this table operation does not detach its native type binding.")
 		}
 	}
@@ -647,7 +647,7 @@ func pgAdvancedCopyMetadata(ctx context.Context, q structureReader, b *tableedit
 			if !ok {
 				return tableedit.ErrUnsupported
 			}
-			privileges, err := pgAdvancedRows(ctx, q, `SELECT pg_catalog.json_build_object('column','','grantor',x.grantor::pg_catalog.text,'grantee',x.grantee::pg_catalog.text,'privilege',x.privilege_type,'grantable',x.is_grantable)::pg_catalog.text FROM pg_catalog.pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('s',c.relowner))) x WHERE c.oid=$1::pg_catalog.oid AND c.relkind='S' ORDER BY x.grantor,x.grantee,x.privilege_type COLLATE pg_catalog."C",x.is_grantable LIMIT 2049`, fmt.Sprint(cl["oid"]))
+			privileges, err := pgAdvancedRows(ctx, q, `SELECT pg_catalog.json_build_object('column','','grantor',x.grantor::pg_catalog.text,'grantee',x.grantee::pg_catalog.text,'privilege',x.privilege_type,'grantable',x.is_grantable)::pg_catalog.text FROM pg_catalog.pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('s',c.relowner))) x WHERE c.oid=$1::pg_catalog.oid AND c.relkind='S' ORDER BY x.grantor,x.grantee,x.privilege_type COLLATE pg_catalog."C",x.is_grantable LIMIT 2049`, pgCatalogIntegerText(cl["oid"]))
 			if err != nil || len(privileges) > 2048 {
 				return errors.New("Complete effective sequence privileges are required before identity recreation.")
 			}
@@ -742,8 +742,8 @@ func pgAdvancedCopyNamedAttribute(rows []map[string]any, name string) map[string
 // Object addresses are rendered from their captured catalog and native names;
 // neither object-name text nor an unqualified OID is an authority to rewrite SQL.
 func pgAdvancedCopyObjectClause(b tableedit.Baseline, id string, row map[string]any, target tableedit.Target) (string, error) {
-	class, object := fmt.Sprint(row["classoid"]), fmt.Sprint(row["objoid"])
-	sub, err := strconv.Atoi(fmt.Sprint(row["objsubid"]))
+	class, object := pgCatalogIntegerText(row["classoid"]), pgCatalogIntegerText(row["objoid"])
+	sub, err := strconv.Atoi(pgCatalogIntegerText(row["objsubid"]))
 	if err != nil {
 		return "", tableedit.ErrUnsupported
 	}
@@ -752,7 +752,7 @@ func pgAdvancedCopyObjectClause(b tableedit.Baseline, id string, row map[string]
 			return "TABLE " + pgPhysicalName(target), nil
 		}
 		for _, a := range b.AdvancedEvidence.Rows[id+"/attributes"] {
-			if fmt.Sprint(a["attnum"]) == fmt.Sprint(sub) {
+			if pgCatalogIntegerText(a["attnum"]) == fmt.Sprint(sub) {
 				return "COLUMN " + pgPhysicalName(target) + "." + pgx.Identifier{fmt.Sprint(a["attname"])}.Sanitize(), nil
 			}
 		}
@@ -762,10 +762,10 @@ func pgAdvancedCopyObjectClause(b tableedit.Baseline, id string, row map[string]
 	}
 	if class == "1247" {
 		for _, t := range b.AdvancedEvidence.Rows[id+"/types"] {
-			if fmt.Sprint(t["oid"]) == object && fmt.Sprint(t["typrelid"]) == id {
+			if pgCatalogIntegerText(t["oid"]) == object && pgCatalogIntegerText(t["typrelid"]) == id {
 				return "TYPE " + pgPhysicalName(target), nil
 			}
-			if fmt.Sprint(t["typrelid"]) == id && fmt.Sprint(t["typarray"]) == object {
+			if pgCatalogIntegerText(t["typrelid"]) == id && pgCatalogIntegerText(t["typarray"]) == object {
 				return "TYPE " + pgPhysicalName(target) + "[]", nil
 			}
 		}
@@ -775,7 +775,7 @@ func pgAdvancedCopyObjectClause(b tableedit.Baseline, id string, row map[string]
 			continue
 		}
 		for _, objectRow := range b.AdvancedEvidence.Rows[id+"/"+spec.category] {
-			if fmt.Sprint(objectRow["oid"]) == object {
+			if pgCatalogIntegerText(objectRow["oid"]) == object {
 				return spec.keyword + " " + pgx.Identifier{fmt.Sprint(objectRow[spec.name])}.Sanitize() + " ON " + pgPhysicalName(target), nil
 			}
 		}
@@ -783,7 +783,7 @@ func pgAdvancedCopyObjectClause(b tableedit.Baseline, id string, row map[string]
 	if class == "1259" {
 		for _, r := range b.AdvancedEvidence.Rows[id+"/indexes"] {
 			c, ok := r["class"].(map[string]any)
-			if ok && fmt.Sprint(c["oid"]) == object {
+			if ok && pgCatalogIntegerText(c["oid"]) == object {
 				return "INDEX " + pgx.Identifier{target.Schema, fmt.Sprint(c["relname"])}.Sanitize(), nil
 			}
 		}
@@ -803,18 +803,18 @@ func pgAdvancedCopyToastIndexSQL(target tableedit.Target, command string, values
 }
 
 func pgAdvancedCopyStorageComment(b tableedit.Baseline, id string, row map[string]any, target tableedit.Target) (string, bool, error) {
-	if fmt.Sprint(row["classoid"]) != "1259" {
+	if pgCatalogIntegerText(row["classoid"]) != "1259" {
 		return "", false, nil
 	}
 	for _, toast := range b.AdvancedEvidence.Rows[id+"/toast"] {
 		for _, raw := range toast["indexes"].([]any) {
 			index := raw.(map[string]any)
 			class := index["class"].(map[string]any)
-			if fmt.Sprint(class["oid"]) != fmt.Sprint(row["objoid"]) {
+			if pgCatalogIntegerText(class["oid"]) != pgCatalogIntegerText(row["objoid"]) {
 				continue
 			}
 			text, ok := row["description"].(string)
-			if !ok || fmt.Sprint(row["objsubid"]) != "0" || len(toast["indexes"].([]any)) != 1 {
+			if !ok || pgCatalogIntegerText(row["objsubid"]) != "0" || len(toast["indexes"].([]any)) != 1 {
 				return "", true, errors.New("The complete unique native TOAST-index comment address is unavailable.")
 			}
 			_ = text
@@ -831,10 +831,10 @@ func pgAdvancedCopyIndexSettings(b tableedit.Baseline, id string, target tableed
 	}
 	for _, row := range b.AdvancedEvidence.Rows[id+"/indexes"] {
 		class := row["class"].(map[string]any)
-		if class["relkind"] != "i" || fmt.Sprint(class["reltablespace"]) == "0" {
+		if class["relkind"] != "i" || pgCatalogIntegerText(class["reltablespace"]) == "0" {
 			continue
 		}
-		space := d.Tablespaces[fmt.Sprint(class["oid"])]
+		space := d.Tablespaces[pgCatalogIntegerText(class["oid"])]
 		if !tableedit.Identifier(space) {
 			return nil, tableedit.ErrUnsupported
 		}
@@ -962,7 +962,7 @@ func pgAdvancedCopyCompose(ctx context.Context, q structureReader, b tableedit.B
 		if options != "" {
 			create += " WITH (" + options + ")"
 		}
-		if cl["relkind"] != "p" || fmt.Sprint(cl["reltablespace"]) != "0" {
+		if cl["relkind"] != "p" || pgCatalogIntegerText(cl["reltablespace"]) != "0" {
 			create += " TABLESPACE " + pgx.Identifier{d.Tablespaces[id]}.Sanitize()
 		}
 		create += ";"
@@ -980,7 +980,7 @@ func pgAdvancedCopyCompose(ctx context.Context, q structureReader, b tableedit.B
 				groups[1] = append(groups[1], "ALTER TABLE ONLY "+pgPhysicalName(target)+" "+property.clause+";")
 			}
 		}
-		owner := fmt.Sprint(cl["relowner"])
+		owner := pgCatalogIntegerText(cl["relowner"])
 		if roles[owner] == "" {
 			return nil, errors.New("The temporary table owner has no captured role identity.")
 		}
@@ -1031,10 +1031,10 @@ func pgAdvancedCopyCompose(ctx context.Context, q structureReader, b tableedit.B
 	for i := len(l.CreateOrder) - 1; i >= 0; i-- {
 		id := l.CreateOrder[i]
 		for _, c := range b.AdvancedEvidence.Rows[id+"/constraints"] {
-			if fmt.Sprint(c["conrelid"]) != id || c["contype"] != "c" || c["conislocal"] != true && b.AdvancedEvidence.Rows[id+"/class"][0]["relispartition"] != true {
+			if pgCatalogIntegerText(c["conrelid"]) != id || c["contype"] != "c" || c["conislocal"] != true && b.AdvancedEvidence.Rows[id+"/class"][0]["relispartition"] != true {
 				continue
 			}
-			definition := strings.TrimSuffix(d.Constraints[id][fmt.Sprint(c["oid"])], " NOT VALID")
+			definition := strings.TrimSuffix(d.Constraints[id][pgCatalogIntegerText(c["oid"])], " NOT VALID")
 			groups[4] = append(groups[4], "ALTER TABLE "+pgPhysicalName(l.Targets[id])+" ADD CONSTRAINT "+pgx.Identifier{fmt.Sprint(c["conname"])}.Sanitize()+" "+definition+" NOT VALID;")
 		}
 	}
@@ -1046,18 +1046,18 @@ func pgAdvancedCopyCompose(ctx context.Context, q structureReader, b tableedit.B
 				backing[pgPhysicalOID(c["conindid"])] = true
 				continue
 			}
-			if fmt.Sprint(c["conrelid"]) != id || (c["conislocal"] != true || fmt.Sprint(c["conparentid"]) != "0") && b.AdvancedEvidence.Rows[id+"/class"][0]["relispartition"] != true {
+			if pgCatalogIntegerText(c["conrelid"]) != id || (c["conislocal"] != true || pgCatalogIntegerText(c["conparentid"]) != "0") && b.AdvancedEvidence.Rows[id+"/class"][0]["relispartition"] != true {
 				continue
 			}
 			if c["contype"] == "p" || c["contype"] == "u" || c["contype"] == "x" {
-				groups[4] = append(groups[4], "ALTER TABLE "+target+" ADD CONSTRAINT "+pgx.Identifier{fmt.Sprint(c["conname"])}.Sanitize()+" "+d.Constraints[id][fmt.Sprint(c["oid"])]+";")
-				backing[fmt.Sprint(c["conindid"])] = true
+				groups[4] = append(groups[4], "ALTER TABLE "+target+" ADD CONSTRAINT "+pgx.Identifier{fmt.Sprint(c["conname"])}.Sanitize()+" "+d.Constraints[id][pgCatalogIntegerText(c["oid"])]+";")
+				backing[pgCatalogIntegerText(c["conindid"])] = true
 			}
 		}
 		for _, index := range b.AdvancedEvidence.Rows[id+"/indexes"] {
 			cl := index["class"].(map[string]any)
-			if !backing[fmt.Sprint(cl["oid"])] {
-				groups[4] = append(groups[4], d.Indexes[id][fmt.Sprint(cl["oid"])])
+			if !backing[pgCatalogIntegerText(cl["oid"])] {
+				groups[4] = append(groups[4], d.Indexes[id][pgCatalogIntegerText(cl["oid"])])
 			}
 			if index["index"].(map[string]any)["indisclustered"] == true {
 				groups[6] = append(groups[6], "ALTER TABLE ONLY "+target+" CLUSTER ON "+pgx.Identifier{fmt.Sprint(cl["relname"])}.Sanitize()+";")
@@ -1076,7 +1076,7 @@ func pgAdvancedCopyCompose(ctx context.Context, q structureReader, b tableedit.B
 		}
 		groups[6] = append(groups[6], d.Triggers[id]...)
 		for _, trigger := range b.AdvancedEvidence.Rows[id+"/triggers"] {
-			if trigger["tgisinternal"] == true || fmt.Sprint(trigger["tgparentid"]) != "0" {
+			if trigger["tgisinternal"] == true || pgCatalogIntegerText(trigger["tgparentid"]) != "0" {
 				continue
 			}
 			mode := map[string]string{"O": "ENABLE TRIGGER", "D": "DISABLE TRIGGER", "R": "ENABLE REPLICA TRIGGER", "A": "ENABLE ALWAYS TRIGGER"}[fmt.Sprint(trigger["tgenabled"])]
@@ -1107,7 +1107,7 @@ func pgAdvancedCopyCompose(ctx context.Context, q structureReader, b tableedit.B
 		}
 		groups[6] = append(groups[6], "ALTER TABLE ONLY "+target+" REPLICA IDENTITY "+replicaSQL+";")
 		for _, c := range b.AdvancedEvidence.Rows[id+"/constraints"] {
-			if fmt.Sprint(c["conrelid"]) == id && c["contype"] == "c" && c["convalidated"] == true {
+			if pgCatalogIntegerText(c["conrelid"]) == id && c["contype"] == "c" && c["convalidated"] == true {
 				validationTarget := target
 				if c["connoinherit"] == true {
 					validationTarget = "ONLY " + target

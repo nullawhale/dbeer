@@ -171,7 +171,7 @@ func pgAdvancedDataTypes(b tableedit.Baseline) []uint32 {
 			continue
 		}
 		for _, attr := range rows {
-			id, err := strconv.ParseUint(fmt.Sprint(attr["atttypid"]), 10, 32)
+			id, err := strconv.ParseUint(pgCatalogIntegerText(attr["atttypid"]), 10, 32)
 			if err == nil && id > 0 && attr["attisdropped"] != true {
 				seen[uint32(id)] = true
 			}
@@ -226,13 +226,13 @@ func pgAdvancedBinaryTypes(ctx context.Context, q structureReader, roots []uint3
 			// A domain must use its verified underlying type's send identity.
 			expected, _ = send["proname"].(string)
 		default:
-			if typ["typcategory"] == "A" && fmt.Sprint(typ["typelem"]) != "0" {
+			if typ["typcategory"] == "A" && pgCatalogIntegerText(typ["typelem"]) != "0" {
 				expected = "array_send"
 			} else if id < 16384 && fmt.Sprint(typ["typnamespace"]) == "11" {
 				expected = builtin[fmt.Sprint(typ["typname"])]
 			}
 		}
-		fn, parseErr := strconv.ParseUint(fmt.Sprint(send["oid"]), 10, 32)
+		fn, parseErr := strconv.ParseUint(pgCatalogIntegerText(send["oid"]), 10, 32)
 		if expected == "" || parseErr != nil || fn == 0 || fn >= 16384 || fmt.Sprint(send["pronamespace"]) != "11" || fmt.Sprint(send["prolang"]) != "12" || send["proname"] != expected || send["prosrc"] != expected || send["prosecdef"] != false || send["prokind"] != "f" || fmt.Sprint(send["prorettype"]) != "17" {
 			return "", errors.New("Exact native-value preservation requires verified built-in internal binary support. An opaque or custom typsend is rejected before it is invoked; safe structured types require complete recursively trusted components.")
 		}
@@ -248,7 +248,7 @@ func pgAdvancedBinaryTypes(ctx context.Context, q structureReader, roots []uint3
 	for _, row := range proof {
 		typ := row["type"].(map[string]any)
 		if typ["typtype"] == "d" {
-			id, _ := strconv.ParseUint(fmt.Sprint(typ["typbasetype"]), 10, 32)
+			id, _ := strconv.ParseUint(pgCatalogIntegerText(typ["typbasetype"]), 10, 32)
 			base := proof[uint32(id)]
 			if base == nil || !reflect.DeepEqual(typ["typsend"], base["type"].(map[string]any)["typsend"]) {
 				return "", errors.New("A domain's binary send support differs from its recursively trusted base type.")
@@ -336,7 +336,7 @@ func pgAdvancedDataCapture(ctx context.Context, q structureReader, b tableedit.B
 				continue
 			}
 			for _, link := range links {
-				parent, child := fmt.Sprint(link["inhparent"]), fmt.Sprint(link["inhrelid"])
+				parent, child := pgCatalogIntegerText(link["inhparent"]), pgCatalogIntegerText(link["inhrelid"])
 				if affected[parent] && !affected[child] && len(b.AdvancedEvidence.Rows[child+"/class"]) == 1 {
 					affected[child] = true
 					changed = true
@@ -462,10 +462,10 @@ func pgAdvancedGenerationNormalize(before, after tableedit.Baseline, condition t
 			kept := []map[string]any{}
 			for _, def := range proof.Rows[prefix+"defaults"] {
 				if def["adnum"] == num {
-					if fmt.Sprint(def["adrelid"]) != before.Identity {
+					if pgCatalogIntegerText(def["adrelid"]) != before.Identity {
 						return tableedit.ErrUnsupported
 					}
-					removed[fmt.Sprint(def["oid"])] = true
+					removed[pgCatalogIntegerText(def["oid"])] = true
 				} else {
 					kept = append(kept, def)
 				}
@@ -518,7 +518,7 @@ func pgAdvancedGenerationNormalize(before, after tableedit.Baseline, condition t
 					if !ok {
 						return tableedit.ErrUnsupported
 					}
-					sequenceIDs[fmt.Sprint(class["oid"])] = true
+					sequenceIDs[pgCatalogIntegerText(class["oid"])] = true
 				} else {
 					kept = append(kept, row)
 				}
@@ -529,7 +529,7 @@ func pgAdvancedGenerationNormalize(before, after tableedit.Baseline, condition t
 	for _, proof := range []*tableedit.AdvancedEvidence{a, b} {
 		kept := []map[string]any{}
 		for _, row := range proof.Rows[prefix+"dependencies"] {
-			if generation != nil && pgAdvancedGeneratedSelfDependency(row, before.Identity, num) || fmt.Sprint(row["classid"]) == "2604" && removed[fmt.Sprint(row["objid"])] || fmt.Sprint(row["classid"]) == "1259" && sequenceIDs[fmt.Sprint(row["objid"])] || fmt.Sprint(row["refclassid"]) == "1259" && sequenceIDs[fmt.Sprint(row["refobjid"])] {
+			if generation != nil && pgAdvancedGeneratedSelfDependency(row, before.Identity, num) || pgCatalogIntegerText(row["classid"]) == "2604" && removed[pgCatalogIntegerText(row["objid"])] || pgCatalogIntegerText(row["classid"]) == "1259" && sequenceIDs[pgCatalogIntegerText(row["objid"])] || pgCatalogIntegerText(row["refclassid"]) == "1259" && sequenceIDs[pgCatalogIntegerText(row["refobjid"])] {
 				continue
 			}
 			kept = append(kept, row)
@@ -551,14 +551,14 @@ func pgAdvancedGenerationNormalize(before, after tableedit.Baseline, condition t
 			if !ok {
 				return tableedit.ErrUnsupported
 			}
-			indexes[fmt.Sprint(cl["oid"])] = cl
+			indexes[pgCatalogIntegerText(cl["oid"])] = cl
 		}
 		for _, row := range a.Rows[prefix+"indexes"] {
 			cl, ok := row["class"].(map[string]any)
-			if !ok || indexes[fmt.Sprint(cl["oid"])] == nil {
+			if !ok || indexes[pgCatalogIntegerText(cl["oid"])] == nil {
 				return errors.New("Generated-column rewrite changed an existing index identity.")
 			}
-			cl["relfilenode"] = indexes[fmt.Sprint(cl["oid"])]["relfilenode"]
+			cl["relfilenode"] = indexes[pgCatalogIntegerText(cl["oid"])]["relfilenode"]
 		}
 	}
 	return nil
@@ -566,7 +566,7 @@ func pgAdvancedGenerationNormalize(before, after tableedit.Baseline, condition t
 
 func pgAdvancedGeneratedSelfDependency(row map[string]any, id string, num any) bool {
 	n, ok := pgPhysicalNumber(row["refobjsubid"])
-	return ok && n > 0 && fmt.Sprint(row["classid"]) == "1259" && fmt.Sprint(row["objid"]) == id && row["objsubid"] == num && fmt.Sprint(row["refclassid"]) == "1259" && fmt.Sprint(row["refobjid"]) == id && row["deptype"] == "a"
+	return ok && n > 0 && pgCatalogIntegerText(row["classid"]) == "1259" && pgCatalogIntegerText(row["objid"]) == id && row["objsubid"] == num && pgCatalogIntegerText(row["refclassid"]) == "1259" && pgCatalogIntegerText(row["refobjid"]) == id && row["deptype"] == "a"
 }
 
 // PostgreSQL14 stores generated-column/base-column dependencies as self AUTO
@@ -592,14 +592,14 @@ func pgAdvancedGenerationTransition(before, after tableedit.Baseline, condition 
 		var num any
 		names := map[string]string{}
 		for _, attr := range attrs {
-			names[fmt.Sprint(attr["attnum"])] = fmt.Sprint(attr["attname"])
+			names[pgCatalogIntegerText(attr["attnum"])] = fmt.Sprint(attr["attname"])
 			if attr["attname"] == name {
 				num = attr["attnum"]
 			}
 		}
 		for _, edge := range b.AdvancedEvidence.Rows[b.Identity+"/dependencies"] {
 			if pgAdvancedGeneratedSelfDependency(edge, b.Identity, num) {
-				column := names[fmt.Sprint(edge["refobjsubid"])]
+				column := names[pgCatalogIntegerText(edge["refobjsubid"])]
 				if column == "" {
 					return nil, false
 				}
@@ -690,7 +690,7 @@ func pgAdvancedDataDescendants(b tableedit.Baseline) map[string]bool {
 				continue
 			}
 			for _, link := range links {
-				parent, child := fmt.Sprint(link["inhparent"]), fmt.Sprint(link["inhrelid"])
+				parent, child := pgCatalogIntegerText(link["inhparent"]), pgCatalogIntegerText(link["inhrelid"])
 				if out[parent] && !out[child] && len(b.AdvancedEvidence.Rows[child+"/class"]) == 1 {
 					out[child], changed = true, true
 				}
@@ -743,7 +743,7 @@ func preparePGAdvancedReconstruction(b tableedit.Baseline, d tableedit.Draft, or
 		if cl["relkind"] == "p" {
 			continue
 		}
-		if cl["relkind"] != "r" || cl["relpersistence"] != "p" && cl["relpersistence"] != "u" || fmt.Sprint(cl["relam"]) != "2" {
+		if cl["relkind"] != "r" || cl["relpersistence"] != "p" && cl["relpersistence"] != "u" || pgCatalogIntegerText(cl["relam"]) != "2" {
 			return p, errors.New("Native reconstruction requires permanent or unlogged heap storage on every affected physical member; no persistence or engine is substituted.")
 		}
 		facts := b.AdvancedEvidence.Facts[id]
@@ -824,14 +824,14 @@ func pgAdvancedReconstructionPreserved(before, after tableedit.Baseline, order [
 			if !ok {
 				return false
 			}
-			indexes[fmt.Sprint(cl["oid"])] = cl
+			indexes[pgCatalogIntegerText(cl["oid"])] = cl
 		}
 		for _, row := range a.Rows[prefix+"indexes"] {
 			cl, ok := row["class"].(map[string]any)
-			if !ok || indexes[fmt.Sprint(cl["oid"])] == nil {
+			if !ok || indexes[pgCatalogIntegerText(cl["oid"])] == nil {
 				return false
 			}
-			cl["relfilenode"] = indexes[fmt.Sprint(cl["oid"])]["relfilenode"]
+			cl["relfilenode"] = indexes[pgCatalogIntegerText(cl["oid"])]["relfilenode"]
 		}
 		for _, attr := range a.Rows[prefix+"attributes"] {
 			for _, next := range b.Rows[prefix+"attributes"] {
