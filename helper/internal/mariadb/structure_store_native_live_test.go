@@ -13,6 +13,89 @@ import (
 	"time"
 )
 
+func TestMariaDBNormalStructureStoreVirtualColumnsLive(t *testing.T) {
+	s := dataIntegrationSession(t)
+	schema := dataIntegrationSettings(t).Database
+	name := fmt.Sprintf("g1_virtual_%d", time.Now().UnixNano())
+	q := QuoteIdentifier(schema) + "." + QuoteIdentifier(name)
+	defer dataRun(t, s, "DROP TABLE IF EXISTS "+q)
+	var store tableedit.Store
+	target := tableedit.Target{Schema: schema, Table: name, Create: true}
+	column := func(name string, generation *tableedit.Generation) tableedit.Column {
+		return tableedit.Column{Name: name, Type: tableedit.DataType{Kind: "integer"}, Nullable: true, Default: tableedit.Default{Kind: "none"}, Generated: generation}
+	}
+	run := func(columns []tableedit.Column, sqlSuffix string) {
+		t.Helper()
+		loaded, err := store.Load(context.Background(), s, target)
+		if err != nil || loaded.Baseline == nil {
+			t.Fatalf("load: %v", err)
+		}
+		preview, err := store.PreviewContext(context.Background(), s, loaded.Baseline.ID, tableedit.Draft{AuthoringVersion: 2, Columns: columns})
+		if err != nil || preview.Plan == nil || len(preview.Plan.SQL) != 1 || !strings.HasSuffix(preview.Plan.SQL[0], sqlSuffix) || !preview.Plan.Destructive {
+			t.Fatalf("virtual column did not produce exact explicitly reviewed DDL: %v", err)
+		}
+		p := preview.Plan
+		result, err := store.Apply(context.Background(), s, tableedit.Apply{ExecutionID: tableedit.Token(), PlanID: p.ID, Digest: p.Digest})
+		if err != nil || result.Outcome == nil || result.Outcome.State != "applied" || len(result.Outcome.Steps) != 1 {
+			if result.Outcome != nil {
+				t.Logf("outcome: %s steps: %+v", result.Outcome.State, result.Outcome.Steps)
+			}
+			t.Fatalf("apply: %v", err)
+		}
+		if step := result.Outcome.Steps[0]; step.State != "applied" || step.Message != "" {
+			t.Fatalf("apply preservation: %s", step.Message)
+		}
+	}
+	run([]tableedit.Column{column("n", nil), column("doubled", &tableedit.Generation{Storage: "virtual", Expression: "`n` * 2"})}, " VIRTUAL) ENGINE=InnoDB;")
+	dataRun(t, s, "INSERT INTO "+q+" (`n`) VALUES (21), (NULL)")
+	target.Create = false
+	run([]tableedit.Column{column("shifted", &tableedit.Generation{Storage: "virtual", Expression: "`n` + 2"})}, " VIRTUAL, ALGORITHM=NOCOPY;")
+	result := dataRun(t, s, "SELECT n, doubled, shifted FROM "+q+" ORDER BY n")
+	if len(result.Rows) != 2 || !reflect.DeepEqual(result.Rows[0], []*string{nil, nil, nil}) {
+		t.Fatal("virtual column changed retained NULL row")
+	}
+	for i, value := range []string{"21", "42", "23"} {
+		if result.Rows[1][i] == nil || *result.Rows[1][i] != value {
+			t.Fatal("virtual column altered original or computed the wrong result")
+		}
+	}
+}
+
+func TestMariaDBNormalStructureStoreAutoIncrementCreateLive(t *testing.T) {
+	s := dataIntegrationSession(t)
+	schema := dataIntegrationSettings(t).Database
+	name := fmt.Sprintf("g1_auto_%d", time.Now().UnixNano())
+	q := QuoteIdentifier(schema) + "." + QuoteIdentifier(name)
+	defer dataRun(t, s, "DROP TABLE IF EXISTS "+q)
+	var store tableedit.Store
+	loaded, err := store.Load(context.Background(), s, tableedit.Target{Schema: schema, Table: name, Create: true})
+	if err != nil || loaded.Baseline == nil {
+		t.Fatalf("load: %v", err)
+	}
+	draft := tableedit.Draft{AuthoringVersion: 2,
+		Columns: []tableedit.Column{
+			{Name: "id", Type: tableedit.DataType{Kind: "bigint"}, Default: tableedit.Default{Kind: "none"}, Identity: &tableedit.Identity{Kind: "autoIncrement"}},
+			{Name: "payload", Type: tableedit.DataType{Kind: "integer"}, Nullable: true, Default: tableedit.Default{Kind: "none"}},
+		},
+		Keys: []tableedit.KeyEdit{{Action: "add", Kind: "primary", Name: "PRIMARY", Columns: []string{"id"}}}}
+	preview, err := store.PreviewContext(context.Background(), s, loaded.Baseline.ID, draft)
+	if err != nil || preview.Plan == nil || len(preview.Plan.SQL) != 1 || !strings.Contains(preview.Plan.SQL[0], "AUTO_INCREMENT, `payload` INT, PRIMARY KEY (`id`)") {
+		t.Fatalf("identity plan did not include its exact primary key atomically: %v", err)
+	}
+	result, err := store.Apply(context.Background(), s, tableedit.Apply{ExecutionID: tableedit.Token(), PlanID: preview.Plan.ID, Digest: preview.Plan.Digest})
+	if err != nil || result.Outcome == nil || result.Outcome.State != "applied" || len(result.Outcome.Steps) != 1 || result.Outcome.Steps[0].Message != "" {
+		if result.Outcome != nil {
+			t.Logf("outcome: %s steps: %+v", result.Outcome.State, result.Outcome.Steps)
+		}
+		t.Fatalf("apply/preservation proof: %v", err)
+	}
+	dataRun(t, s, "INSERT INTO "+q+" (payload) VALUES (31),(32)")
+	rows := dataRun(t, s, "SELECT id FROM "+q+" ORDER BY payload").Rows
+	if len(rows) != 2 || rows[0][0] == nil || rows[1][0] == nil || *rows[0][0] != "1" || *rows[1][0] != "2" {
+		t.Fatal("native inserts did not allocate the expected initial identities")
+	}
+}
+
 func TestMariaDBNormalStructureStoreCreateAppendDefaultIndexLive(t *testing.T) {
 	s := dataIntegrationSession(t)
 	schema := dataIntegrationSettings(t).Database

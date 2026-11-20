@@ -129,6 +129,48 @@
       },
       "sessionId": "source-session-2",
       "queryId": "source-query-2"
+    },
+    {
+      "type": "query.result",
+      "requestId": "source-mariadb",
+      "sessionId": "source-session-3",
+      "queryId": "source-query-3",
+      "durationMs": 1,
+      "columns": [
+        {"index": 0, "name": "shown", "engine": "mariadb", "nativeType": "VARCHAR"},
+        {"index": 1, "name": "id", "engine": "mariadb", "nativeType": "BIGINT"}
+      ],
+      "rows": [["", "9223372036854775807"]],
+      "commandTag": "SELECT 1",
+      "rowCount": 1,
+      "displayedRowCount": 1,
+      "truncated": false,
+      "transactionStatus": "idle",
+      "source": {
+        "schema": "demo",
+        "table": "items",
+        "sourceServerIdentity": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "columns": [
+          {"name": "label", "nativeType": "varchar(40)", "tableIndex": 1, "primaryKey": 0, "editable": true, "generated": false},
+          {"name": "id", "nativeType": "bigint(20)", "tableIndex": 0, "primaryKey": 1, "editable": false, "generated": false}
+        ]
+      }
     }
-  ]
+  ],
+  "mariaDBChanges": {
+    "schema": "demo",
+    "table": "items",
+    "sourceServerIdentity": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "columns": [
+      {"name": "id", "engine": "mariadb", "nativeType": "bigint(20)"},
+      {"name": "label", "engine": "mariadb", "nativeType": "varchar(40)"}
+    ],
+    "changes": [
+      {
+        "kind": "update",
+        "original": [{"kind": "text", "value": "9223372036854775807"}, {"kind": "text", "value": ""}],
+        "values": [{"column": "label", "value": {"kind": "null"}}]
+      }
+    ]
+  }
 }

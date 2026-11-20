@@ -7,6 +7,7 @@ struct SQLResultSource: Codable, Sendable, Equatable {
     var columns: [SQLResultSourceColumn]
     var readOnlyReason: String?
     var operationSupport: OperationSupport?
+    var sourceServerIdentity: String? = nil
 
     var canOpenRow: Bool { !schema.isEmpty && !table.isEmpty && columns.contains { $0.primaryKey > 0 } && (operationSupport?.availability("resultSource.open").map { $0.state == .available } ?? true) }
     var isEditable: Bool { canOpenRow && (readOnlyReason ?? "").isEmpty && (operationSupport?.availability("resultSource.edit").map { $0.state == .available } ?? true) }
@@ -19,7 +20,7 @@ struct SQLResultSource: Codable, Sendable, Equatable {
               operationSupport.map({ $0.valid && $0.scope == .result && (resultColumns.isEmpty || resultColumns.allSatisfy { $0.engine == operationSupport?.engine }) }) ?? true,
               readOnlyReason.map({ !$0.isEmpty && validText($0, limit: 1_024) }) ?? true else { return false }
         if schema.isEmpty || table.isEmpty {
-            return schema.isEmpty && table.isEmpty && columns.isEmpty && readOnlyReason != nil
+            return schema.isEmpty && table.isEmpty && columns.isEmpty && readOnlyReason != nil && sourceServerIdentity == nil
         }
         guard !columns.isEmpty, columns.count <= 4_096, columns.count == resultColumns.count,
               resultColumns.allSatisfy({ $0.engine == .postgresql || $0.engine.usesMySQLSyntax }),
@@ -32,6 +33,12 @@ struct SQLResultSource: Codable, Sendable, Equatable {
                   (!$0.generated || !$0.editable) }) else { return false }
         let keys = columns.filter { $0.primaryKey > 0 }.map(\.primaryKey).sorted()
         guard !keys.isEmpty, keys == Array(1...keys.count) else { return false }
+        if let sourceServerIdentity {
+            guard resultColumns.first?.engine == .mariadb, readOnlyReason == nil, sourceServerIdentity.utf8.count == 64,
+                  sourceServerIdentity.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return false }
+        } else if resultColumns.first?.engine == .mariadb, readOnlyReason == nil {
+            return false
+        }
         return !(readOnlyReason ?? "").isEmpty || columns.map(\.tableIndex).sorted() == Array(columns.indices)
     }
 

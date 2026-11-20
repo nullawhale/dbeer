@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Extend the native MariaDB adapter with reviewed updates from eligible
+  single-table SQL results, new virtual generated columns, atomic creation of
+  an AUTO_INCREMENT primary key, and reviewed online creation and removal of
+  plain non-unique InnoDB indexes.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

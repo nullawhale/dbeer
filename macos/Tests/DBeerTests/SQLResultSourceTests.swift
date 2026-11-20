@@ -5,11 +5,32 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct SQLResultSourceTests {
-    private func fixtures() throws -> [BackendMessage] {
-        struct Fixture: Decodable { var responses: [BackendMessage] }
+    private struct Fixture: Decodable {
+        var responses: [BackendMessage]
+        var mariaDBChanges: ChangesRequest
+    }
+
+    private func fixture() throws -> Fixture {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("protocol/fixtures/sql-result-source-v1.json"))).responses
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("protocol/fixtures/sql-result-source-v1.json")))
+    }
+
+    private func fixtures() throws -> [BackendMessage] { try fixture().responses }
+
+    @Test func mariaDBResultBindsReviewedChangesToItsSourceServer() throws {
+        let fixture = try fixture()
+        let result = fixture.responses[3]
+        try result.validate()
+        var source = try #require(result.source)
+        let grid = GridDraft(reference: TableReference(schema: source.schema, name: source.table, kind: "table"),
+            result: result, metadata: [], querySource: source)
+        grid.set(.null, row: 0, column: 0)
+        #expect(grid.request() == fixture.mariaDBChanges)
+        source.sourceServerIdentity = nil
+        #expect(!source.valid(for: result.columns ?? []))
+        source.sourceServerIdentity = "invalid"
+        #expect(!source.valid(for: result.columns ?? []))
     }
 
     @Test func sharedEvidenceKeepsAliasesCanonicalOriginalsAndExactKeys() throws {

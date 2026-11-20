@@ -110,6 +110,9 @@ func (session *Session) executeMariaDBChanges(ctx context.Context, command proto
 	if command.Changes == nil || !command.Changes.Valid() || !mariaDBNameValid(command.Changes.Schema) || !mariaDBNameValid(command.Changes.Table) || (command.Type != "changes.preview" && command.Type != "changes.apply") {
 		return session.changeError(command, ctx, editFailure("validation", "Invalid MariaDB table changes."))
 	}
+	if expected := command.Changes.SourceServerIdentity; expected != "" && expected != session.serverIdentity {
+		return session.changeError(command, ctx, editFailure("validation", "The changes connection reached a different MariaDB server than the source result. No row change was executed."))
+	}
 	if session.TransactionStatus() != "idle" {
 		return session.changeError(command, ctx, editFailure("validation", "Apply requires a separate idle session. SQL-tab transactions remain untouched."))
 	}

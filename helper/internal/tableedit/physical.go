@@ -303,7 +303,7 @@ func (s *PhysicalStore) Preview(ctx context.Context, a PhysicalAdapter, d Physic
 	if e != nil {
 		return PhysicalReply{}, e
 	}
-	if len(p.SQL) == 0 || len(p.SQL) > 64 || len(p.Objects) == 0 || !IsDigest(p.EvidenceDigest) || p.ServerVersion <= 0 || (p.Engine != "postgresql" && p.Engine != "mysql") {
+	if len(p.SQL) == 0 || len(p.SQL) > 64 || len(p.Objects) == 0 || !IsDigest(p.EvidenceDigest) || p.ServerVersion <= 0 || (p.Engine != "postgresql" && p.Engine != "mysql" && p.Engine != "mariadb") {
 		return PhysicalReply{}, ErrInvalid
 	}
 	total := 0

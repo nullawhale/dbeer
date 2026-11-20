@@ -9,6 +9,29 @@ import (
 	"dbeer/helper/internal/tableedit"
 )
 
+func mariaDBCreateIdentityKey(create bool, draft tableedit.Draft) (*tableedit.KeyEdit, error) {
+	name := ""
+	for _, column := range draft.Columns {
+		if column.Identity == nil || column.Identity.Kind == "none" {
+			continue
+		}
+		if !create || name != "" || column.Identity.Kind != "autoIncrement" || !mariaDBIdentityOptionsEmpty(*column.Identity) {
+			return nil, errors.New("MariaDB supports creating one AUTO_INCREMENT column on a new InnoDB table. Existing-table identity authoring is deferred.")
+		}
+		name = column.Name
+	}
+	if name == "" {
+		return nil, nil
+	}
+	for i := range draft.Keys {
+		key := &draft.Keys[i]
+		if key.Action == "add" && key.Kind == "primary" && key.Name == "PRIMARY" && len(key.Columns) == 1 && key.Columns[0] == name {
+			return key, nil
+		}
+	}
+	return nil, errors.New("Select an explicit single-column PRIMARY KEY for the MariaDB AUTO_INCREMENT column.")
+}
+
 func mariaDBIdentityDraft(b tableedit.Baseline, d tableedit.Draft) (tableedit.Draft, []tableedit.Operation, error) {
 	d.Columns = append([]tableedit.Column(nil), d.Columns...)
 	enable := []tableedit.Operation{}

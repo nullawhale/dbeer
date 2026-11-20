@@ -35,7 +35,12 @@ private final class PhysicalIntegrationFixture {
         let directory = root.appendingPathComponent("build/physical-native-integration/" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let settings: ConnectionSettings
-        if engine == .mysql {
+        if engine == .mariadb {
+            settings = .init(host: env["DBEER_TEST_MARIADB_HOST"] ?? "localhost", port: try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? "")),
+                database: env["DBEER_TEST_MARIADB_DATABASE"] ?? "dbeer", user: try #require(env["DBEER_TEST_MARIADB_ADMIN_USER"]),
+                password: env["DBEER_TEST_MARIADB_ADMIN_PASSWORD"] ?? "", sslMode: env["DBEER_TEST_MARIADB_SSLMODE"] ?? "disable",
+                sslRootCert: env["DBEER_TEST_MARIADB_CA_FILE"], engine: .mariadb)
+        } else if engine == .mysql {
             settings = .init(host: env["DBEER_TEST_MYSQL_HOST"] ?? "localhost", port: try #require(Int(env["DBEER_TEST_MYSQL_PORT"] ?? "")), database: env["DBEER_TEST_MYSQL_DATABASE"] ?? "dbeer", user: env["DBEER_TEST_MYSQL_USER"] ?? "dbeer", password: env["DBEER_TEST_MYSQL_PASSWORD"] ?? "", sslMode: "disable", engine: .mysql)
         } else {
             let url = try #require(URLComponents(string: env["DBEER_TEST_DSN"] ?? ""))
@@ -98,6 +103,56 @@ private final class PhysicalIntegrationFixture {
 @Suite(.serialized)
 @MainActor
 struct PhysicalStructureIntegrationTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedPlainOnlineIndexUsesDedicatedOwner() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("maria_index"), index = "e6i_" + f.suffix
+            try await f.run("CREATE TABLE \(table)(id INTEGER NOT NULL, note VARCHAR(10)) ENGINE=InnoDB")
+            try await f.run("INSERT INTO \(table) VALUES (1, 'NULL'), (2, ''), (3, NULL)")
+            let model = try f.open(table)
+            await model.inspect()
+            try #require(model.error == nil && model.operationKinds == ["onlineIndex"])
+            model.intent.index = .init(action: "add", name: index, columns: ["id"])
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.sql.count == 1 && plan.sql[0].hasSuffix("ALGORITHM=INPLACE LOCK=NONE;"))
+            let before = f.decisions.reviews.count
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan && f.decisions.reviews.count == before + 1)
+            f.decisions.approve = true
+            await model.apply()
+            let report = try #require(model.report)
+            #expect(report.outcome.state == "applied" && report.outcome.reconciled == true)
+            #expect(report.outcome.observed?.first?.indexes.map(\.name) == [index])
+            #expect(f.decisions.reviews.last?.generatedPreview?.contains(plan.digest) == true)
+            try await f.run("SELECT id, note FROM \(table) ORDER BY id")
+            #expect(f.rows == [["1", "NULL"], ["2", ""], ["3", nil]])
+            await model.checkStatus()
+            #expect(model.report?.id == report.id && !model.canApply)
+            await f.close()
+
+            let removal = try f.open(table)
+            removal.intent.index = .init(action: "drop", name: index)
+            await removal.preparePreview()
+            let dropPlan = try #require(removal.preview)
+            #expect(dropPlan.sql.count == 1 && dropPlan.sql[0].hasSuffix(", ALGORITHM=INPLACE, LOCK=NONE;"))
+            #expect(dropPlan.consequences.first?.object == index)
+            await removal.apply()
+            let dropReport = try #require(removal.report)
+            #expect(dropReport.outcome.state == "applied" && dropReport.outcome.reconciled == true)
+            #expect(dropReport.outcome.observed?.first?.indexes == [])
+            try await f.run("SELECT id, note FROM \(table) ORDER BY id")
+            #expect(f.rows == [["1", "NULL"], ["2", ""], ["3", nil]])
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_DSN"] ?? "").isEmpty))
     func postgresConcurrentSuccessAndInvalidFailureUseExactNativeReview() async throws {
         let f = try await PhysicalIntegrationFixture.make(.postgresql)

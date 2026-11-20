@@ -161,6 +161,17 @@ func mariaDBExpectedForeignNamesOperations(before, after, source tableedit.Basel
 }
 func mariaDBTypedStructurePreserved(before, after tableedit.Baseline, c tableedit.Condition) bool {
 	if c.Operation.Kind == "create" {
+		if key := c.Operation.Key; key != nil {
+			if after.Advanced != nil || after.Facts == nil || after.Facts.Table.Storage.Value == nil || *after.Facts.Table.Storage.Value != "InnoDB" || len(after.Keys) != 1 || len(after.Indexes) != 1 {
+				return false
+			}
+			observed := after.Keys[0]
+			index := after.Indexes[0]
+			if !observed.Supported || observed.Kind != "primary" || observed.Name != key.Name || !reflect.DeepEqual(observed.Columns, key.Columns) || !index.Unique || index.Name != key.Name || index.Owner != key.Name || !reflect.DeepEqual(index.Columns, key.Columns) || !tableedit.SupportingIndex(index, key.Columns) {
+				return false
+			}
+			after.Keys, after.Indexes = nil, nil
+		}
 		return tableedit.VerifyTransition(before, after, c, func(col sc.Column, d tableedit.Default) bool { return mariaDBDefaultMatches(col, d, after.Facts) })
 	}
 	normalized, ok := mariaDBExpectedForeignNames(before, after, before, c)

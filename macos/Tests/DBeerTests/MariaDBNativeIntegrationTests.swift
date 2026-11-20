@@ -18,6 +18,10 @@ import Testing
         try await exercise(rowWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperSQLResultEditsPreserveExactOriginals() async throws {
+        try await exercise(sqlResultWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperTransferRetainsRowsAndOneUseAuthority() async throws {
         try await exercise(transferWorkflow: true)
     }
@@ -25,7 +29,8 @@ import Testing
     func normalHelperBasicStructureCreatesAppendsDefaultsAndIndexes() async throws {
         try await exercise(basicStructureWorkflow: true)
     }
-    private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false) async throws {
+    private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -36,7 +41,7 @@ import Testing
         let defaults = try #require(UserDefaults(suiteName: defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName); try? FileManager.default.removeItem(at: folder) }
         let requiredTLS = env["DBEER_REQUIRE_MARIADB_TLS"] == "1"
-        let globalMetadata = !explainWorkflow && !rowWorkflow && !transferWorkflow
+        let globalMetadata = !explainWorkflow && !rowWorkflow && !sqlResultWorkflow && !transferWorkflow
         if globalMetadata {
             try #require(env["DBEER_TEST_MARIADB_ADMIN_USER"]?.isEmpty == false)
             try #require(env["DBEER_TEST_MARIADB_ADMIN_PASSWORD"]?.isEmpty == false)
@@ -72,7 +77,8 @@ import Testing
             let sql = workspace.newDocument(profileID: profile); document = sql
             let other = workspace.newDocument(profileID: profile)
             let rowColumns = rowWorkflow ? ",f FLOAT,d DOUBLE,t TIMESTAMP(6) NULL,e ENUM('','a'),s SET('','a'),g BIGINT AS(id*2) PERSISTENT" : ""
-            await workspace.run(sql, sql: "CREATE TABLE \(table)(id BIGINT PRIMARY KEY,payload VARCHAR(40),n DECIMAL(65,38),b LONGBLOB,j JSON,calls INTEGER NOT NULL DEFAULT 0\(rowColumns)) ENGINE=InnoDB")
+            let charset = sqlResultWorkflow ? " DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci" : ""
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id BIGINT PRIMARY KEY,payload VARCHAR(40),n DECIMAL(65,38),b LONGBLOB,j JSON,calls INTEGER NOT NULL DEFAULT 0\(rowColumns)) ENGINE=InnoDB\(charset)")
             try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
             let exactJSON = "{ \"a\":1, \"a\":2 }"
             let decimal = "123456789012345678901234567.12345678901234567890123456789012345678"
@@ -94,6 +100,9 @@ import Testing
                 try #require(sql.runtime?.queryFailure == nil)
                 try await rowsAndImport(workspace, target: sql, other: other, profile: profile, schema: settings.database,
                     table: table, folder: folder, decimal: decimal, json: exactJSON,
+                    setAcceptance: { accept = $0 }, confirmations: { confirmations })
+            } else if sqlResultWorkflow {
+                try await editSQLResult(workspace, target: sql, observer: other, table: table, decimal: decimal, json: exactJSON,
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if basicStructureWorkflow {
                 try await basicStructure(workspace, target: sql, profile: profile, schema: settings.database,
@@ -127,21 +136,69 @@ import Testing
         await workspace.shutdown()
     }
 
+    private func editSQLResult(_ workspace: ApplicationWorkspace, target: SQLDocument, observer: SQLDocument,
+                               table: String, decimal: String, json: String, setAcceptance: (Bool) -> Void,
+                               confirmations: () -> [OperationConfirmation]) async throws {
+        await workspace.run(target, sql: "SELECT payload AS shown,j,b,n,id AS original_id,calls FROM \(table) WHERE id=1")
+        let grid = try #require(target.grid)
+        let originalSession = try #require(target.runtime?.sessionId)
+        let executions = target.executions.map(\.id)
+        try #require(grid.querySource?.isEditable == true && grid.canEditRow(0))
+        #expect(grid.columns.map(\.name) == ["shown", "j", "b", "n", "original_id", "calls"])
+        #expect(!grid.supportsRowInsertionAndDeletion)
+        grid.set(.null, row: 0, column: 0)
+        let request = grid.request()
+        #expect(request.sourceServerIdentity?.utf8.count == 64)
+        #expect(request.columns.map(\.name) == ["id", "payload", "n", "b", "j", "calls"])
+        #expect(request.changes.first?.original == [.init(kind: "text", value: "1"), .init(kind: "text", value: ""),
+            .init(kind: "text", value: decimal), .init(kind: "binary", value: "AP8="), .init(kind: "text", value: json),
+            .init(kind: "text", value: "0")])
+        #expect(request.changes.first?.values == [.init(column: "payload", value: .null)])
+        await workspace.previewGrid(target)
+        try #require(grid.preview != nil && grid.error == nil)
+
+        let reviewCount = confirmations().count
+        setAcceptance(false)
+        let declined = await workspace.applyGrid(target)
+        #expect(!declined && grid.pendingCount == 1)
+        #expect(confirmations().count == reviewCount + 1 && confirmations().last?.operations.first?.changes == request)
+        await workspace.run(observer, sql: "SELECT payload FROM \(table) WHERE id=1")
+        #expect(observer.runtime?.result?.rows == [[""]])
+
+        setAcceptance(true)
+        let applied = await workspace.applyGrid(target)
+        try #require(applied)
+        #expect(target.grid === grid && grid.resultIsStale && grid.pendingCount == 0)
+        #expect(target.runtime?.sessionId == originalSession && target.executions.map(\.id) == executions)
+        await workspace.run(observer, sql: "SELECT payload,n,HEX(b),j FROM \(table) WHERE id=1")
+        #expect(observer.runtime?.result?.rows == [[nil, decimal, "00FF", json]])
+
+        await workspace.run(target, sql: "SELECT id,payload FROM \(table)")
+        #expect(target.grid?.querySource?.canOpenRow == true && target.grid?.canEdit == false)
+        await workspace.run(target, sql: "START TRANSACTION")
+        await workspace.run(target, sql: "SELECT * FROM \(table)")
+        #expect(target.runtime?.transactionStatus == .transaction && target.grid == nil)
+        await workspace.run(target, sql: "ROLLBACK")
+    }
+
     private func basicStructure(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID,
                                 schema: String, table: String, setAcceptance: (Bool) -> Void,
                                 confirmationCount: () -> Int) async throws {
         await workspace.openTableStructure(CatalogNode(profileID: profile, name: schema, kind: .schema, schema: schema), create: true)
         let model = try #require(workspace.structureEditor)
         model.table = table
+        #expect(model.mariaDBAutoIncrementCreateAvailable)
         do {
             func apply(_ draft: StructureDraft, stage: String, declineFirst: Bool = false) async throws {
                 await model.load()
                 try #require(model.error == nil && model.baseline?.engine == "mariadb")
                 model.draft = draft
+                let beforePreview = confirmationCount()
                 await model.preparePreview()
                 let plan = try #require(model.preview)
                 try #require(model.error == nil && model.canApply)
                 let count = confirmationCount()
+                #expect(count == beforePreview)
                 if declineFirst {
                     setAcceptance(false)
                     await model.apply()
@@ -157,20 +214,28 @@ import Testing
                 #expect(confirmationCount() == count + (declineFirst ? 2 : 1))
             }
             try await apply(.init(columns: [
-                .init(name: "id", type: .init(kind: "bigint"), nullable: false, default: .init(kind: "none")),
-                .init(name: "payload", type: .init(kind: "varchar", length: 40), nullable: true, default: .init(kind: "none"))
-            ]), stage: "create table", declineFirst: true)
-            await workspace.run(target, sql: "INSERT INTO \(table)(id,payload) VALUES(1,'kept')")
+                .init(name: "id", type: .init(kind: "bigint"), nullable: false, default: .init(kind: "none"), identity: .init(kind: "autoIncrement")),
+                .init(name: "payload", type: .init(kind: "varchar", length: 40), nullable: true, default: .init(kind: "none")),
+                .init(name: "doubled", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"), generated: .init(storage: "virtual", expression: "`id` * 2"))
+            ], keys: [.init(action: "add", kind: "primary", name: "PRIMARY", columns: ["id"])]), stage: "create table with identity and a virtual column", declineFirst: true)
+            #expect(model.mariaDBVirtualColumnsAvailable && !model.mariaDBAutoIncrementCreateAvailable)
+            let createSQL = try #require(model.outcomeReview?.plan.sql)
+            #expect(createSQL.count == 1 && createSQL.first?.contains("AUTO_INCREMENT") == true && createSQL.first?.contains("PRIMARY KEY (`id`)") == true)
+            await workspace.run(target, sql: "INSERT INTO \(table)(payload) VALUES('kept')")
             try #require(target.runtime?.queryFailure == nil)
             try await apply(.init(columns: [.init(name: "extra", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"))]), stage: "append column")
+            try await apply(.init(columns: [
+                .init(name: "shifted", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"), generated: .init(storage: "virtual", expression: "`id` + 2"))
+            ]), stage: "append virtual column")
+            #expect(model.outcomeReview?.plan.sql.first?.contains(" VIRTUAL, ALGORITHM=NOCOPY;") == true)
             try await apply(.init(columns: [], changes: [.init(name: "payload", default: .init(kind: "text", value: "NULL"))]), stage: "set literal text default")
             try await apply(.init(columns: [], indexes: [.init(action: "add", name: "native_payload_idx", columns: ["payload"], unique: false)]), stage: "add nonunique index")
             let indexes = model.outcomeReview?.outcome.observed?.indexes ?? []
             #expect(indexes.contains(where: { $0.name == "native_payload_idx" && $0.columns == ["payload"] }))
-            await workspace.run(target, sql: "INSERT INTO \(table)(id) VALUES(2)")
+            await workspace.run(target, sql: "INSERT INTO \(table)() VALUES()")
             try #require(target.runtime?.queryFailure == nil)
-            await workspace.run(target, sql: "SELECT id,payload,extra FROM \(table) ORDER BY id")
-            #expect(target.runtime?.result?.rows == [["1", "kept", nil], ["2", "NULL", nil]])
+            await workspace.run(target, sql: "SELECT id,payload,extra,doubled,shifted FROM \(table) ORDER BY id")
+            #expect(target.runtime?.result?.rows == [["1", "kept", nil, "2", "3"], ["2", "NULL", nil, "4", "4"]])
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE \(table)")
             try #require(target.runtime?.queryFailure == nil)

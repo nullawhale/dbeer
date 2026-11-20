@@ -186,7 +186,7 @@ struct CatalogBranchView: View {
             }
         }
         if workspace.canManagePhysicalStructure(node) {
-            menu.addCatalogAction("Partitions, Storage & Online DDL…") { workspace.openPhysicalStructure(node) }
+            menu.addCatalogAction(PhysicalOperationLabels.title(for: workspace.services[node.profileID]?.engine) + "…") { workspace.openPhysicalStructure(node) }
         }
         if workspace.canComposeMigration(node) {
             menu.addCatalogAction("Compose Migration…") { workspace.openMigration(node) }

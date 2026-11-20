@@ -26,6 +26,10 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 	if b.Engine != "mariadb" || !b.Target.Valid() || d.ValidateForEngine("mariadb") != nil {
 		return nil, nil, tableedit.ErrInvalid
 	}
+	identityKey, err := mariaDBCreateIdentityKey(b.Target.Create, d)
+	if err != nil {
+		return nil, nil, err
+	}
 	parts := []string{}
 	seen := map[string]bool{}
 	for _, c := range d.Columns {
@@ -39,8 +43,8 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 				return nil, nil, tableedit.ErrInvalid
 			}
 		}
-		if c.Identity != nil && c.Identity.Kind != "none" {
-			return nil, nil, errors.New("AUTO_INCREMENT requires its explicit supporting-key and native counter proof before authoring.")
+		if err := mariaDBCheckNewGeneration(c); err != nil {
+			return nil, nil, err
 		}
 		x, e := mariaDBStructureColumn(c)
 		if e != nil {
@@ -48,13 +52,16 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 		}
 		parts = append(parts, x)
 	}
+	if identityKey != nil {
+		parts = append(parts, "PRIMARY KEY ("+mariaDBQuotedColumns(identityKey.Columns)+")")
+	}
 	q := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
 	sql := "CREATE TABLE " + q + " (" + strings.Join(parts, ", ") + ") ENGINE=InnoDB;"
 	if !b.Target.Create {
 		if len(parts) != 1 || !d.Columns[0].Nullable {
 			return nil, nil, tableedit.ErrInvalid
 		}
-		sql = "ALTER TABLE " + q + " ADD COLUMN " + parts[0] + ";"
+		sql = mariaDBAppendColumnSQL(q, parts[0], d.Columns[0])
 	}
 	return []string{mariaDBDDLPrefix + sql}, []string{mariaDBDDLRisk}, nil
 }
@@ -80,9 +87,13 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	if d.NeedsAuthoringV5() {
 		return out, errors.New("Backfill and physical reordering/reconstruction are deferred for MariaDB in this partial implementation; use separately reviewed native SQL.")
 	}
+	identityKey, err := mariaDBCreateIdentityKey(b.Target.Create, d)
+	if err != nil {
+		return out, err
+	}
 	for _, column := range d.Columns {
-		if column.Generated != nil && column.Generated.Storage != "none" || column.Identity != nil && column.Identity.Kind != "none" {
-			return out, errors.New("Generated-column and AUTO_INCREMENT authoring are deferred in this partial MariaDB workflow; existing generated/identity metadata and table-grid behavior remain supported.")
+		if err := mariaDBCheckNewGeneration(column); err != nil {
+			return out, err
 		}
 	}
 	for _, change := range d.Changes {
@@ -98,6 +109,15 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 			return out, errors.New("The complete native table definition has unmodeled clauses; use an explicitly reviewed native migration.")
 		}
 	}
+	for _, column := range d.Columns {
+		if column.Generated != nil && column.Generated.Storage == "virtual" {
+			out.Risks = append(out.Risks, "MariaDB computes virtual columns from the reviewed expressions. Preview does not evaluate them. When appending, ALGORITHM=NOCOPY forbids a table rebuild and MariaDB can reject the operation.")
+			break
+		}
+	}
+	if identityKey != nil {
+		out.Risks = append(out.Risks, "MariaDB creates AUTO_INCREMENT and its reviewed PRIMARY KEY in the same CREATE TABLE statement. Future inserts use native allocation settings and may leave gaps.")
+	}
 	for _, change := range d.Changes {
 		if change.Generated != nil {
 			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "valueGeneration", Object: b.Target.Table + "." + change.Name, Message: "The exact native generated expression is evaluated only during Apply or later writes. Its selected values may change; every other retained value and native counter must remain equal."})
@@ -106,9 +126,12 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "valueGeneration", Object: b.Target.Table + "." + change.Name, Message: "AUTO_INCREMENT creation/removal changes native future allocation and may reset its next counter. Existing IDs and current-session LAST_INSERT_ID remain exact; gaps are permitted, and no sequence value is advanced during Preview."})
 		}
 	}
-	d, identityEnable, err := mariaDBIdentityDraft(b, d)
-	if err != nil {
-		return out, err
+	var identityEnable []tableedit.Operation
+	if identityKey == nil {
+		d, identityEnable, err = mariaDBIdentityDraft(b, d)
+		if err != nil {
+			return out, err
+		}
 	}
 	planner := tableedit.PlanOperations
 	if migration {
@@ -153,10 +176,18 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		if e := ctx.Err(); e != nil {
 			return out, e
 		}
+		if identityKey != nil && op.Kind == "addKey" && op.Key.Kind == "primary" {
+			continue
+		}
 		sql := ""
 		switch op.Kind {
 		case "create":
-			v, _, e := s.StructureRender(b, tableedit.Draft{AuthoringVersion: d.AuthoringVersion, Columns: d.Columns})
+			create := tableedit.Draft{AuthoringVersion: d.AuthoringVersion, Columns: d.Columns}
+			if identityKey != nil {
+				create.Keys = []tableedit.KeyEdit{*identityKey}
+				op.Key = identityKey
+			}
+			v, _, e := s.StructureRender(b, create)
 			if e != nil {
 				return out, e
 			}
@@ -166,7 +197,7 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 			if e != nil {
 				return out, e
 			}
-			sql = "ALTER TABLE " + q + " ADD COLUMN " + v + ";"
+			sql = mariaDBAppendColumnSQL(q, v, *op.Column)
 		case "dropColumn":
 			sql = "ALTER TABLE " + q + " DROP COLUMN " + QuoteIdentifier(op.Change.Name) + ";"
 			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "dataLoss", Object: b.Target.Table + "." + op.Change.Name, Message: "The selected column and all of its stored values are permanently removed after native acknowledgement."})
@@ -315,9 +346,9 @@ func (s *Session) StructureApply(ctx context.Context, b tableedit.Baseline, sql 
 	return s.applyMariaDBStructureStep(ctx, b, sql, nil)
 }
 func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, conditions ...tableedit.Condition) tableedit.Execution {
-	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, false, conditions...)
+	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, false, nil, conditions...)
 }
-func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, preserve bool, conditions ...tableedit.Condition) tableedit.Execution {
+func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, preserve bool, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
 	dispatched, applied := false, false
 	proofMessage := ""
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.apply"}, func(_ *collector, _ *wire.Result) error {
@@ -356,6 +387,9 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before native DDL dispatch."}
 		}
 		dispatched = true
+		if progress != nil {
+			progress("running")
+		}
 		execute := func() error {
 			r, e := s.work.client.Execute(sql[0])
 			if r != nil {
@@ -373,6 +407,9 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			return err
 		}
 		applied = true
+		if progress != nil {
+			progress("acknowledged")
+		}
 		if retained != nil {
 			after, e := s.captureMariaDBStructureRows(b, excluded...)
 			if e != nil || !mariaDBStructureDataPreserved(b, retained, after, conditions) {
@@ -396,6 +433,10 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 	return tableedit.Execution{State: "failed", Message: "MariaDB rejected this DDL unit (SQLSTATE " + response.SQLState + "). Earlier acknowledged units are not rolled back; no retry was attempted."}
 }
 func (s *Session) StructureApplySteps(ctx context.Context, b tableedit.Baseline, p tableedit.Plan) []tableedit.Execution {
+	return s.applyMariaDBStructureSteps(ctx, b, p, nil)
+}
+
+func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Baseline, p tableedit.Plan, progress func(int, string)) []tableedit.Execution {
 	if len(p.Conditions) != len(p.SQL) {
 		return []tableedit.Execution{{State: "notStarted", Message: "The retained native preservation conditions are invalid."}}
 	}
@@ -407,7 +448,12 @@ func (s *Session) StructureApplySteps(ctx context.Context, b tableedit.Baseline,
 			return append(out, tableedit.Execution{State: "notStarted", Message: "Cancelled before the next native DDL unit."})
 		}
 		preserve := p.Reconstruction != nil && p.Reconstruction.Method == "mariadb-native-backfill"
-		x := s.applyMariaDBStructureUnit(ctx, current, []string{sql}, refs, preserve, p.Conditions[i])
+		var stepProgress func(string)
+		if progress != nil {
+			progress(i, "metadataRecheck")
+			stepProgress = func(phase string) { progress(i, phase) }
+		}
+		x := s.applyMariaDBStructureUnit(ctx, current, []string{sql}, refs, preserve, stepProgress, p.Conditions[i])
 		out = append(out, x)
 		if x.State != "applied" || x.Message != "" {
 			break

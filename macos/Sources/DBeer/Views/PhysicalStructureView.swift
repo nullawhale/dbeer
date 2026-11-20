@@ -12,7 +12,7 @@ struct PhysicalStructureView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Partitions, Storage & Online DDL").font(.title2)
+                Text(PhysicalOperationLabels.title(for: model.profile.engine)).font(.title2)
                 Spacer()
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
@@ -142,7 +142,11 @@ private struct PhysicalIntentEditor: View {
                 Text("Candidate families come from the current inspector. Every concrete intent must still pass server-version, object, privilege, locking and metadata checks at Preview and Apply.")
                     .font(.caption).appSecondaryText()
                 fields
-                if engine.usesMySQLSyntax { onlineChoices }
+                if engine == .mariadb {
+                    Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
+                } else if engine.usesMySQLSyntax {
+                    onlineChoices
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -221,7 +225,6 @@ private struct PhysicalIntentEditor: View {
         HStack {
             Picker("Required ALGORITHM", selection: Binding(get: { intent.algorithm ?? "INPLACE" }, set: { intent.algorithm = $0 })) {
                 Text("INPLACE").tag("INPLACE"); Text("COPY").tag("COPY"); Text("INSTANT").tag("INSTANT")
-                if engine == .mariadb { Text("NOCOPY").tag("NOCOPY") }
             }.controlHover()
             Picker("Required LOCK", selection: Binding(get: { intent.lock ?? "NONE" }, set: { intent.lock = $0 })) {
                 Text("NONE").tag("NONE"); Text("SHARED").tag("SHARED"); Text("EXCLUSIVE").tag("EXCLUSIVE")
@@ -244,11 +247,13 @@ private struct PhysicalIndexIntentEditor: View {
                 TextField("Exact index name", text: $index.name).textFieldStyle(.roundedBorder)
             }
             if index.action == "add" {
-                Toggle("Unique", isOn: Binding(get: { index.unique == true }, set: { index.unique = $0 ? true : nil })).controlHover()
-                Toggle("Advanced typed definition", isOn: Binding(get: { index.definition != nil }, set: {
-                    index.definition = $0 ? .init(method: "btree", terms: [.init(column: "")]) : nil
-                    index.columns = $0 ? nil : [""]
-                })).controlHover()
+                if engine != .mariadb {
+                    Toggle("Unique", isOn: Binding(get: { index.unique == true }, set: { index.unique = $0 ? true : nil })).controlHover()
+                    Toggle("Advanced typed definition", isOn: Binding(get: { index.definition != nil }, set: {
+                        index.definition = $0 ? .init(method: "btree", terms: [.init(column: "")]) : nil
+                        index.columns = $0 ? nil : [""]
+                    })).controlHover()
+                }
                 if index.definition != nil {
                     StructureIndexDefinitionEditor(definition: Binding(get: { index.definition ?? .init(method: "btree", terms: []) }, set: { if index.definition != nil { index.definition = $0 } }), names: columns, engine: engine)
                 } else {

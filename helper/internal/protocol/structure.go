@@ -13,6 +13,8 @@ const StructureAuthoringCapability = tableedit.AuthoringCapability
 const StructureIndexAuthoringCapability = tableedit.IndexAuthoringCapability
 const StructureDestructiveCapability = tableedit.DestructiveCapability
 const StructureReconstructionCapability = tableedit.ReconstructionCapability
+const StructureMariaDBVirtualColumnsCapability = "tableStructureMariaDBVirtualColumnsV1"
+const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
 
 func parseStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
 	var r tableedit.Request

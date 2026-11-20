@@ -9,6 +9,37 @@
         "baselineId": "baseline",
         "draft": {
           "authoringVersion": 2,
+          "columns": [
+            {
+              "name": "id",
+              "type": { "kind": "bigint" },
+              "nullable": false,
+              "default": { "kind": "none" },
+              "identity": { "kind": "autoIncrement" }
+            },
+            {
+              "name": "computed",
+              "type": { "kind": "bigint" },
+              "nullable": true,
+              "default": { "kind": "none" },
+              "generated": { "storage": "virtual", "expression": "`id` + 2" }
+            }
+          ],
+          "keys": [
+            { "action": "add", "kind": "primary", "name": "PRIMARY", "columns": ["id"] }
+          ]
+        }
+      }
+    },
+    {
+      "type": "structure.preview",
+      "requestId": "request",
+      "sessionId": "session",
+      "queryId": "query",
+      "structure": {
+        "baselineId": "baseline",
+        "draft": {
+          "authoringVersion": 2,
           "columns": [],
           "renameTable": "renamed"
         }

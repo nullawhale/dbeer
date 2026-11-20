@@ -10,10 +10,11 @@ import (
 )
 
 type ChangesRequest struct {
-	Schema  string           `json:"schema"`
-	Table   string           `json:"table"`
-	Columns []SnapshotColumn `json:"columns"`
-	Changes []RowChange      `json:"changes"`
+	Schema               string           `json:"schema"`
+	Table                string           `json:"table"`
+	Columns              []SnapshotColumn `json:"columns"`
+	Changes              []RowChange      `json:"changes"`
+	SourceServerIdentity string           `json:"sourceServerIdentity,omitempty"`
 }
 
 type SnapshotColumn struct {
@@ -71,16 +72,22 @@ func (request ChangesRequest) Valid() bool {
 	if !changeNameValid(request.Schema) || !changeNameValid(request.Table) || len(request.Columns) == 0 || len(request.Columns) > 4096 || len(request.Changes) == 0 || len(request.Changes) > 1000 {
 		return false
 	}
+	boundSource := request.SourceServerIdentity != ""
+	if boundSource && !validSourceServerIdentity(request.SourceServerIdentity) {
+		return false
+	}
 	columns := map[string]bool{}
 	for _, column := range request.Columns {
 		if !changeNameValid(column.Name) || columns[column.Name] || (column.Engine != "postgresql" && column.Engine != "mysql" && column.Engine != "mariadb" && column.Engine != "cassandra" && column.Engine != "sqlite") ||
-			column.NativeType == "" || len(column.NativeType) > 65536 || !utf8.ValidString(column.NativeType) || strings.ContainsRune(column.NativeType, 0) {
+			column.NativeType == "" || len(column.NativeType) > 65536 || !utf8.ValidString(column.NativeType) || strings.ContainsRune(column.NativeType, 0) ||
+			boundSource && column.Engine != "mariadb" {
 			return false
 		}
 		columns[column.Name] = true
 	}
 	for _, change := range request.Changes {
-		if len(change.StorageToken) > 4096 || !utf8.ValidString(change.StorageToken) || strings.ContainsAny(change.StorageToken, "\x00\r\n") || change.Kind == "insert" && change.StorageToken != "" {
+		if len(change.StorageToken) > 4096 || !utf8.ValidString(change.StorageToken) || strings.ContainsAny(change.StorageToken, "\x00\r\n") ||
+			change.Kind == "insert" && change.StorageToken != "" || boundSource && change.Kind != "update" {
 			return false
 		}
 		switch change.Kind {
@@ -152,9 +159,15 @@ func changesObject(raw json.RawMessage, allowed string, requiredNames ...string)
 }
 
 func exactChangesKeys(raw json.RawMessage) bool {
-	root, ok := changesObject(raw, "schema|table|columns|changes", "schema", "table", "columns", "changes")
+	root, ok := changesObject(raw, "schema|table|columns|changes|sourceServerIdentity", "schema", "table", "columns", "changes")
 	if !ok {
 		return false
+	}
+	if raw, exists := root["sourceServerIdentity"]; exists {
+		var identity string
+		if !required(root, "sourceServerIdentity") || json.Unmarshal(raw, &identity) != nil || !validSourceServerIdentity(identity) {
+			return false
+		}
 	}
 	var columns, changes []json.RawMessage
 	if json.Unmarshal(root["columns"], &columns) != nil || json.Unmarshal(root["changes"], &changes) != nil {

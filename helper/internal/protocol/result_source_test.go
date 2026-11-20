@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -13,10 +14,11 @@ func TestSharedResultSourceContract(t *testing.T) {
 		t.Fatal("cannot read shared source fixture")
 	}
 	var fixture struct {
-		Version   int
-		Responses []json.RawMessage
+		Version        int
+		Responses      []json.RawMessage
+		MariaDBChanges json.RawMessage
 	}
-	if json.Unmarshal(raw, &fixture) != nil || fixture.Version != 1 || len(fixture.Responses) != 3 {
+	if json.Unmarshal(raw, &fixture) != nil || fixture.Version != 1 || len(fixture.Responses) != 4 {
 		t.Fatal("invalid shared source fixture")
 	}
 	for _, raw := range fixture.Responses {
@@ -37,6 +39,18 @@ func TestSharedResultSourceContract(t *testing.T) {
 	_ = json.Unmarshal(fixture.Responses[0], &result)
 	if result.Source.Columns[0].TableIndex != 1 || result.Source.Columns[1].PrimaryKey != 1 || *result.Rows[0][1] != "9223372036854775807" || result.Rows[1][0] != nil {
 		t.Fatal("source mapping collapsed aliases, order or exact values")
+	}
+	changes, ok := parseChanges(fixture.MariaDBChanges)
+	result = Response{}
+	if !ok || json.Unmarshal(fixture.Responses[3], &result) != nil || changes.SourceServerIdentity == "" ||
+		changes.SourceServerIdentity != result.Source.SourceServerIdentity {
+		t.Fatal("MariaDB result and changes did not preserve the same server binding")
+	}
+	for _, invalid := range []string{"null", `""`, `"short"`, `"` + strings.ToUpper(changes.SourceServerIdentity) + `"`} {
+		data := strings.ReplaceAll(string(fixture.MariaDBChanges), `"`+changes.SourceServerIdentity+`"`, invalid)
+		if _, ok := parseChanges(json.RawMessage(data)); ok {
+			t.Fatal("invalid result server binding accepted")
+		}
 	}
 }
 

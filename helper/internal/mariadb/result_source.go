@@ -18,6 +18,12 @@ type mariadbSourceColumn struct {
 	name, nativeType, dataType string
 	primaryKey                 int
 	generated, invisible       bool
+	selectable, updatable      bool
+}
+
+type mariadbSourceMetadata struct {
+	columns  []mariadbSourceColumn
+	complete bool
 }
 
 func mariadbReadOnlySource(reason string) *protocol.ResultSource {
@@ -69,6 +75,11 @@ func (session *Session) attachResultSource(ctx context.Context, sql string, coll
 		return nil
 	}
 	collector.response.Source = mariadbSourceForFields(schema, table, collector.originFields, metadata)
+	if collector.response.Source.ReadOnlyReason == "" {
+		// Reviewed changes use a separate connection, which a proxy can route
+		// to a different server even when the connection settings are unchanged.
+		collector.response.Source.SourceServerIdentity = session.serverIdentity
+	}
 	if encoded, marshalErr := json.Marshal(collector.response); marshalErr != nil || len(encoded)+1024 > collector.maxBytes {
 		collector.response.Source = mariadbReadOnlySource("Source metadata exceeds the display limit. Open the table from Connections.")
 	}
@@ -91,13 +102,14 @@ func mariadbResultOrigin(selection resultsource.Selection, fields []*wire.Field)
 	return schema, table, true
 }
 
-func (session *Session) resultSourceMetadata(schema, table string) ([]mariadbSourceColumn, string, error) {
+func (session *Session) resultSourceMetadata(schema, table string) (mariadbSourceMetadata, string, error) {
+	var metadata mariadbSourceMetadata
 	// Origin identifiers themselves use the connection's result encoding. A
 	// lossy encoding could make an unqualified Unicode schema name collide with
 	// another actual schema, even when its integer key value remains exact.
 	encoding, err := session.work.client.Execute("SELECT @@SESSION.character_set_client,@@SESSION.character_set_connection,@@SESSION.character_set_results,@@SESSION.sql_mode")
 	if err != nil {
-		return nil, "", err
+		return metadata, "", err
 	}
 	losslessEncoding := encoding.RowNumber() == 1 && encoding.ColumnNumber() == 4
 	for i := 0; i < 3 && losslessEncoding; i++ {
@@ -105,72 +117,131 @@ func (session *Session) resultSourceMetadata(schema, table string) ([]mariadbSou
 		losslessEncoding = charsetErr == nil && charset == "utf8mb4"
 	}
 	mode, modeErr := encoding.GetString(0, 3)
+	mode = strings.Clone(mode)
 	compatibleMode := modeErr == nil
 	for _, part := range strings.Split(mode, ",") {
 		compatibleMode = compatibleMode && part != "EMPTY_STRING_IS_NULL" && part != "ORACLE"
 	}
 	encoding.Close()
 	if !compatibleMode {
-		return nil, "Source-row editing requires a native SQL mode that preserves exact empty values and parameter syntax; no mode is changed implicitly.", nil
+		return metadata, "Source-row editing requires a native SQL mode that preserves exact empty values and parameter syntax; no mode is changed implicitly.", nil
 	}
 	if !losslessEncoding {
-		return nil, "Source-row actions require already active utf8mb4 client, connection and result encodings. Restore those settings explicitly and run the query again.", nil
+		return metadata, "Source-row actions require already active utf8mb4 client, connection and result encodings. Restore those settings explicitly and run the query again.", nil
 	}
 	// A temporary table can shadow a permanent table with identical wire
 	// origins. SHOW CREATE resolves the same actual object as the user's SELECT;
 	// information_schema alone would incorrectly authorize the permanent table.
 	definition, err := session.work.client.Execute("SHOW CREATE TABLE " + QuoteIdentifier(schema) + "." + QuoteIdentifier(table))
 	if err != nil {
-		return nil, "", err
+		return metadata, "", err
 	}
 	ddl, ddlErr := definition.GetString(0, 1)
-	permanent := ddlErr == nil && strings.HasPrefix(ddl, "CREATE TABLE ")
+	permanent := definition.RowNumber() == 1 && ddlErr == nil && strings.HasPrefix(ddl, "CREATE TABLE ")
+	ddl = strings.Clone(ddl)
 	definition.Close()
 	if !permanent {
-		return nil, "Temporary tables and views cannot be opened or edited through a separate source-row session.", nil
+		return metadata, "Temporary tables and views cannot be opened or edited through a separate source-row session.", nil
 	}
-	object, err := session.work.client.Execute(`SELECT TABLE_TYPE,ENGINE FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? LIMIT 1`, schema, table)
+	object, err := session.work.client.Execute(`SELECT TABLE_TYPE,ENGINE FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? LIMIT 2`, schema, table)
 	if err != nil {
-		return nil, "", err
+		return metadata, "", err
 	}
 	if object.RowNumber() != 1 {
 		object.Close()
-		return nil, mariadbSourceUnavailable, nil
+		return metadata, mariadbSourceUnavailable, nil
 	}
 	kind, _ := object.GetString(0, 0)
 	engine, _ := object.GetString(0, 1)
 	baseInnoDB := kind == "BASE TABLE" && engine == "InnoDB"
 	object.Close()
 	if !baseInnoDB {
-		return nil, "SQL result editing and source rows require an InnoDB base table with a primary key.", nil
+		return metadata, "SQL result editing and source rows require an InnoDB base table with a primary key.", nil
 	}
-	rows, err := session.work.client.Execute(`SELECT c.COLUMN_NAME,c.COLUMN_TYPE,c.DATA_TYPE,COALESCE(c.GENERATION_EXPRESSION,''),COALESCE(k.ORDINAL_POSITION,0),c.EXTRA FROM information_schema.COLUMNS c LEFT JOIN information_schema.KEY_COLUMN_USAGE k ON BINARY k.TABLE_SCHEMA=BINARY c.TABLE_SCHEMA AND BINARY k.TABLE_NAME=BINARY c.TABLE_NAME AND BINARY k.COLUMN_NAME=BINARY c.COLUMN_NAME AND k.CONSTRAINT_NAME='PRIMARY' WHERE BINARY c.TABLE_SCHEMA=BINARY ? AND BINARY c.TABLE_NAME=BINARY ? ORDER BY c.ORDINAL_POSITION LIMIT 4097`, schema, table)
+	rows, err := session.work.client.Execute(`SELECT c.COLUMN_NAME,c.COLUMN_TYPE,c.DATA_TYPE,COALESCE(c.GENERATION_EXPRESSION,''),COALESCE(k.ORDINAL_POSITION,0),c.EXTRA,c.PRIVILEGES,c.ORDINAL_POSITION FROM information_schema.COLUMNS c LEFT JOIN information_schema.KEY_COLUMN_USAGE k ON BINARY k.TABLE_SCHEMA=BINARY c.TABLE_SCHEMA AND BINARY k.TABLE_NAME=BINARY c.TABLE_NAME AND BINARY k.COLUMN_NAME=BINARY c.COLUMN_NAME AND k.CONSTRAINT_NAME='PRIMARY' WHERE BINARY c.TABLE_SCHEMA=BINARY ? AND BINARY c.TABLE_NAME=BINARY ? ORDER BY c.ORDINAL_POSITION LIMIT 4097`, schema, table)
 	if err != nil {
-		return nil, "", err
+		return metadata, "", err
 	}
 	defer rows.Close()
 	if rows.RowNumber() == 0 || rows.RowNumber() > maxResultColumns {
-		return nil, mariadbSourceUnavailable, nil
+		return metadata, mariadbSourceUnavailable, nil
 	}
 	columns := make([]mariadbSourceColumn, 0, rows.RowNumber())
+	contiguous := true
 	for index := 0; index < rows.RowNumber(); index++ {
 		name, _ := rows.GetString(index, 0)
 		native, _ := rows.GetString(index, 1)
 		dataType, _ := rows.GetString(index, 2)
 		generated, _ := rows.GetString(index, 3)
-		primary, _ := rows.GetInt(index, 4)
+		primary, primaryErr := rows.GetInt(index, 4)
 		extra, _ := rows.GetString(index, 5)
-		if name == "" || native == "" || primary < 0 || primary > int64(rows.RowNumber()) {
-			return nil, mariadbSourceUnavailable, nil
+		privileges, privilegesErr := rows.GetString(index, 6)
+		ordinal, ordinalErr := rows.GetInt(index, 7)
+		if name == "" || native == "" || primaryErr != nil || primary < 0 || primary > int64(rows.RowNumber()) {
+			return metadata, mariadbSourceUnavailable, nil
 		}
+		contiguous = contiguous && ordinalErr == nil && ordinal == int64(index+1)
+		extra = strings.ToUpper(extra)
+		privileges = "," + strings.ToLower(privileges) + ","
 		// GetString aliases the driver's pooled packet storage. Provenance
 		// outlives this result and must own every retained metadata string.
-		columns = append(columns, mariadbSourceColumn{name: strings.Clone(name), nativeType: strings.Clone(native), dataType: strings.Clone(dataType), primaryKey: int(primary), generated: generated != "", invisible: strings.Contains(strings.ToUpper(extra), "INVISIBLE")})
+		columns = append(columns, mariadbSourceColumn{
+			name: strings.Clone(name), nativeType: strings.Clone(native), dataType: strings.Clone(dataType), primaryKey: int(primary),
+			generated: generated != "" || strings.Contains(extra, "GENERATED"), invisible: strings.Contains(extra, "INVISIBLE"),
+			selectable: privilegesErr == nil && strings.Contains(privileges, ",select,"),
+			updatable:  privilegesErr == nil && strings.Contains(privileges, ",update,"),
+		})
 	}
-	return columns, "", nil
+	return mariadbSourceMetadata{columns: columns, complete: contiguous && mariadbSourceColumnsMatchDDL(ddl, mode, columns)}, "", nil
 }
 
-func mariadbSourceForFields(schema, table string, fields []*wire.Field, metadata []mariadbSourceColumn) *protocol.ResultSource {
+// Information Schema can omit columns according to privilege, including
+// trailing columns whose absence leaves no visible ordinal gap.
+func mariadbSourceColumnsMatchDDL(ddl, mode string, columns []mariadbSourceColumn) bool {
+	tokens, ok := mariaIndexMetadataTokens(ddl, mode, 0)
+	if !ok || len(tokens) < 5 || tokens[2].kind != "identifier" || tokens[3].kind != "punct" || tokens[3].value != "(" {
+		return false
+	}
+	nextField, depth, atClause := 0, 1, true
+	for _, token := range tokens[4:] {
+		if atClause {
+			switch token.kind {
+			case "identifier":
+				if nextField >= len(columns) || token.value != columns[nextField].name {
+					return false
+				}
+				nextField++
+			case "word":
+				switch strings.ToUpper(token.value) {
+				case "PRIMARY", "UNIQUE", "KEY", "INDEX", "FULLTEXT", "SPATIAL", "CONSTRAINT", "CHECK", "FOREIGN", "PERIOD":
+				default:
+					return false
+				}
+			default:
+				return false
+			}
+			atClause = false
+		}
+		if token.kind != "punct" {
+			continue
+		}
+		switch token.value {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				return nextField == len(columns)
+			}
+		case ",":
+			atClause = depth == 1
+		}
+	}
+	return false
+}
+
+func mariadbSourceForFields(schema, table string, fields []*wire.Field, evidence mariadbSourceMetadata) *protocol.ResultSource {
+	metadata := evidence.columns
 	byName := make(map[string]int, len(metadata))
 	primaryCount := 0
 	for index, column := range metadata {
@@ -190,7 +261,7 @@ func mariadbSourceForFields(schema, table string, fields []*wire.Field, metadata
 	}
 	source := &protocol.ResultSource{Schema: schema, Table: table, Columns: make([]protocol.ResultSourceColumn, 0, len(fields))}
 	seen, keys := map[int]bool{}, map[int]bool{}
-	needsStorage, unsupported, invisible := false, false, false
+	needsStorage, unsupported, invisible, missingRead, hasWrite := false, false, false, false, false
 	for _, field := range fields {
 		ordinal, ok := byName[string(field.OrgName)]
 		if !ok || seen[ordinal] {
@@ -208,7 +279,10 @@ func mariadbSourceForFields(schema, table string, fields []*wire.Field, metadata
 		needsStorage = needsStorage || !lossless || MariaDBStorageKind(column.dataType)
 		unsupported = unsupported || !MariaDBEditableKind(column.dataType)
 		invisible = invisible || column.invisible
-		source.Columns = append(source.Columns, protocol.ResultSourceColumn{Name: column.name, NativeType: column.nativeType, TableIndex: ordinal, PrimaryKey: column.primaryKey, Editable: !column.generated && MariaDBEditableKind(column.dataType) && lossless, Generated: column.generated})
+		missingRead = missingRead || !column.selectable
+		editable := !column.generated && column.updatable && MariaDBEditableKind(column.dataType) && lossless
+		hasWrite = hasWrite || editable
+		source.Columns = append(source.Columns, protocol.ResultSourceColumn{Name: column.name, NativeType: column.nativeType, TableIndex: ordinal, PrimaryKey: column.primaryKey, Editable: editable, Generated: column.generated})
 	}
 	if len(keys) != primaryCount {
 		return mariadbReadOnlySource("The result does not contain the complete primary key. Include every key column to open its source row.")
@@ -219,18 +293,19 @@ func mariadbSourceForFields(schema, table string, fields []*wire.Field, metadata
 		}
 	}
 	switch {
-	case len(seen) != len(metadata):
+	case !evidence.complete || len(seen) != len(metadata) || missingRead:
 		source.ReadOnlyReason = "Result editing requires every source column exactly once. Open Source Row to edit the complete row."
 	case needsStorage:
 		source.ReadOnlyReason = "These SQL result types need lossless storage evidence before editing. Open Source Row to edit the table safely."
 	case unsupported || invisible:
 		source.ReadOnlyReason = "This table has unsupported or invisible columns. Open the table from Connections to review editing support."
+	case !hasWrite:
+		source.ReadOnlyReason = "The required native column update privilege is unavailable."
 	}
-	if source.ReadOnlyReason == "" {
-		source.ReadOnlyReason = "SQL-result editing is deferred for MariaDB. Open the table from Connections for the supported grid Preview/Apply workflow."
-	}
-	for i := range source.Columns {
-		source.Columns[i].Editable = false
+	if source.ReadOnlyReason != "" {
+		for i := range source.Columns {
+			source.Columns[i].Editable = false
+		}
 	}
 
 	return source

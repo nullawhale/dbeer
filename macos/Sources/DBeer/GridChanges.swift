@@ -40,6 +40,7 @@ struct ChangesRequest: Codable, Equatable, Sendable {
     var table: String
     var columns: [ChangeColumn]
     var changes: [RowChange]
+    var sourceServerIdentity: String? = nil
 }
 
 struct GridRow: Identifiable {
@@ -355,6 +356,6 @@ final class GridDraft: ObservableObject {
                 return RowChange(kind: "update", original: original, values: row.assignments.keys.sorted().map {
                     ColumnAssignment(column: name($0), value: row.assignments[$0]!)
                 }, storageToken: row.originalStorageToken)
-            })
+            }, sourceServerIdentity: querySource?.sourceServerIdentity)
     }
 }

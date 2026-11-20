@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import DBeer
 
-private func physicalModelProfile() -> SavedConnection {
-    .init(name: "Synthetic physical operation", settings: .init(host: "synthetic.invalid", port: 5432, database: "fixture", user: "fixture", password: "", sslMode: "disable"))
+private func physicalModelProfile(_ engine: DatabaseEngine) -> SavedConnection {
+    .init(name: "Synthetic physical operation", settings: .init(host: "synthetic.invalid", port: 5432, database: "fixture", user: "fixture", password: "", sslMode: "disable", engine: engine))
 }
 private let physicalModelTarget = StructureTarget(schema: "app", table: "parent", create: false)
 private func physicalModelObject() -> StructurePhysicalObject {
@@ -44,8 +44,8 @@ private final class PhysicalModelBackend {
     var heldInspect: CheckedContinuation<Void, Never>?
     var statusWrongOwner = false
     var finalState = "applied"
-    func model() -> PhysicalStructureModel {
-        .init(profile: physicalModelProfile(), target: physicalModelTarget, connect: { self.connects += 1; return "physical-owner" }, send: send,
+    func model(_ engine: DatabaseEngine = .postgresql) -> PhysicalStructureModel {
+        .init(profile: physicalModelProfile(engine), target: physicalModelTarget, connect: { self.connects += 1; return "physical-owner" }, send: send,
             authorize: { invocation, plan, owner in
                 self.authorizations.append((invocation, plan, owner))
                 if self.holdApproval { await withCheckedContinuation { self.heldApproval = $0 } }
@@ -95,6 +95,25 @@ private final class PhysicalModelBackend {
 /// application activation, default decisions, credentials or database access.
 @MainActor
 struct PhysicalStructureModelTests {
+    @Test func mariaDBOnlyOffersTheProvenOnlineIndexPath() async {
+        let backend = PhysicalModelBackend(), model = backend.model(.mariadb)
+        #expect(model.operationKinds == ["onlineIndex"])
+        model.intent.index = .init(action: "add", name: "online_idx", columns: ["id"])
+        #expect(model.canPreview)
+        model.intent.index?.unique = true
+        #expect(!model.canPreview)
+        await model.preparePreview()
+        #expect(backend.connects == 0)
+        model.intent.index?.unique = nil
+        model.intent.lock = "SHARED"
+        #expect(!model.canPreview)
+        model.intent.lock = "NONE"
+        model.intent.index = .init(action: "drop", name: "online_idx")
+        #expect(model.canPreview)
+        model.intent.index?.columns = ["id"]
+        #expect(!model.canPreview)
+    }
+
     @Test func inspectPreviewMandatoryReviewAndOneAttemptRetainExactEvidence() async throws {
         let backend = PhysicalModelBackend(), model = backend.model()
         #expect(model.preview == nil && backend.connects == 0)

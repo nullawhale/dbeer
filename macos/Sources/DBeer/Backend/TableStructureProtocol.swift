@@ -1,5 +1,8 @@
 import Foundation
 
+let structureMariaDBVirtualColumnsCapability = "tableStructureMariaDBVirtualColumnsV1"
+let structureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
+
 // Exact typed table edits and immutable helper plan identities.
 
 struct StructureTarget: Codable, Equatable, Sendable {
@@ -1117,5 +1120,19 @@ extension StructureDraft {
         let maximum = engine == .mariadb ? 38 : 30
         return columns.allSatisfy { ($0.type.scale ?? 0) <= maximum } &&
             (changes ?? []).allSatisfy { ($0.type?.scale ?? 0) <= maximum }
+    }
+
+    func mariaDBColumnAuthoringPermitted(virtualColumnsSupported: Bool, autoIncrementCreateSupported: Bool) -> Bool {
+        guard (changes ?? []).allSatisfy({ $0.generated == nil && $0.identity == nil }) else { return false }
+        let identities = columns.filter { $0.identity != nil && $0.identity?.kind != "none" }
+        if let identity = identities.first {
+            guard autoIncrementCreateSupported, identities.count == 1, identity.identity?.kind == "autoIncrement",
+                  (keys ?? []).contains(where: { $0.action == "add" && $0.kind == "primary" && $0.name == "PRIMARY" &&
+                      $0.columns?.count == 1 && $0.columns?.first.map({ StructureTarget.sameIdentifier($0, identity.name) }) == true }) else { return false }
+        }
+        return columns.allSatisfy { column in
+            guard let generation = column.generated, generation.storage != "none" else { return true }
+            return virtualColumnsSupported && generation.storage == "virtual" && column.nullable
+        }
     }
 }

@@ -9,11 +9,12 @@ import (
 // SELECT. It is never restored, inferred from labels, or trusted as permission
 // to write: changes.preview/apply independently reload and validate the table.
 type ResultSource struct {
-	Schema           string               `json:"schema"`
-	Table            string               `json:"table"`
-	Columns          []ResultSourceColumn `json:"columns"`
-	ReadOnlyReason   string               `json:"readOnlyReason,omitempty"`
-	OperationSupport *OperationSupport    `json:"operationSupport,omitempty"`
+	Schema               string               `json:"schema"`
+	Table                string               `json:"table"`
+	Columns              []ResultSourceColumn `json:"columns"`
+	ReadOnlyReason       string               `json:"readOnlyReason,omitempty"`
+	OperationSupport     *OperationSupport    `json:"operationSupport,omitempty"`
+	SourceServerIdentity string               `json:"sourceServerIdentity,omitempty"`
 }
 
 // Each entry aligns with one result column. TableIndex is the canonical table
@@ -32,9 +33,24 @@ func (source ResultSource) MarshalJSON() ([]byte, error) {
 	if source.OperationSupport != nil && (!source.OperationSupport.Valid() || source.OperationSupport.Scope != "result") {
 		return nil, errors.New("invalid source operation support")
 	}
+	if source.SourceServerIdentity != "" && !validSourceServerIdentity(source.SourceServerIdentity) {
+		return nil, errors.New("invalid result source server identity")
+	}
 	type plain ResultSource
 	if source.Columns == nil {
 		source.Columns = []ResultSourceColumn{}
 	}
 	return json.Marshal(plain(source))
+}
+
+func validSourceServerIdentity(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, c := range value {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }

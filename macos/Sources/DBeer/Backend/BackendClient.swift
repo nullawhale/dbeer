@@ -526,6 +526,11 @@ actor BackendClient {
                !supportsDestructiveStructure(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
             // Only a live MariaDB owner admits its extensions; unknown owners retain legacy syntax.
             let engine = command.sessionId.flatMap { sessionEngines[$0] }
+            if engine == .mariadb, let draft = command.structure?.draft {
+                let capabilities = command.sessionId.flatMap { sessionCapabilities[$0] } ?? []
+                guard draft.mariaDBColumnAuthoringPermitted(virtualColumnsSupported: capabilities.contains(structureMariaDBVirtualColumnsCapability),
+                    autoIncrementCreateSupported: capabilities.contains(structureMariaDBAutoIncrementCreateCapability)) else { throw BackendRequestError.invalidCommand }
+            }
             guard command.structure?.valid(for: command.type) == true,
                   command.structure?.draft.map({ $0.valid(for: engine) }) ?? true,
                   command.structure?.physical?.draft.map({ $0.valid(for: engine) }) ?? true,

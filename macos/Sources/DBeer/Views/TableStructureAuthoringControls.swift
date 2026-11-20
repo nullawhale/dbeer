@@ -3,6 +3,8 @@ import SwiftUI
 struct TableStructureGenerationEditor: View {
     @Binding var selection: StructureGeneration?
     let allowsKeep: Bool
+    var allowsStored = true
+    var allowsVirtual = true
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Picker("Generation", selection: Binding(get: { selection?.storage == "none" && !allowsKeep ? "keep" : selection?.storage ?? "keep" }, set: {
@@ -10,8 +12,8 @@ struct TableStructureGenerationEditor: View {
             })) {
                 Text(allowsKeep ? "Keep generation" : "Ordinary column").tag("keep")
                 if allowsKeep { Text("Remove generation").tag("none") }
-                Text("Stored generated").tag("stored")
-                Text("Virtual generated").tag("virtual")
+                if allowsStored || selection?.storage == "stored" { Text("Stored generated").tag("stored") }
+                if allowsVirtual || selection?.storage == "virtual" { Text("Virtual generated").tag("virtual") }
             }.controlHover().frame(width: 250)
             if let selection, selection.storage != "none" {
                 TextField("Generation expression", text: Binding(get: { selection.expression ?? "" }, set: { self.selection?.expression = $0 }))
@@ -53,6 +55,9 @@ struct TableStructureIdentityEditor: View {
                     Text("NO CYCLE").tag("noCycle")
                 }.controlHover()
                 Text("Empty sequence fields preserve existing settings or use server defaults for a new identity. Values remain exact integers.")
+                    .font(.caption).appSecondaryText()
+            } else if selection?.kind == "autoIncrement" && engine == .mariadb {
+                Text("Select this column as the only column of the primary key below. MariaDB creates both in the same statement.")
                     .font(.caption).appSecondaryText()
             } else if selection?.kind == "autoIncrement" {
                 Text(engine == .sqlite ? "Select an explicit single-column INTEGER primary key below. Existing-table identity changes require reconstruction." : "Select an explicit key or index led by this column. Preview orders its supporting key before enabling AUTO_INCREMENT.")

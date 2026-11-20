@@ -61,7 +61,9 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     var canOpenIntent: Bool { editable && sessionID == nil }
     var portableIntent: PhysicalStructureIntentDocument { .init(engine: profile.engine, draft: draft) }
     var canInspect: Bool { editable && operationsAllowed() && !sessionUnavailable }
-    var canPreview: Bool { canInspect && draft.valid(for: profile.engine) && (inspection == nil || operationKinds.contains(intent.kind)) }
+    var canPreview: Bool {
+        canInspect && draft.valid(for: profile.engine) && supportsIntent(intent) && (inspection == nil || operationKinds.contains(intent.kind))
+    }
     var canApply: Bool { editable && operationsAllowed() && preview != nil && !profile.policy.readOnly && !sessionUnavailable }
     var canCheckStatus: Bool { !checkingStatus && !closing && executionID != nil && sessionID != nil }
     var canReconcile: Bool { !isBusy && !closing && executionID != nil && !sessionUnavailable && bindingIsCurrent() && operationsAllowed() }
@@ -70,9 +72,16 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     var columnNames: [String] { objects.first?.columns.map(\.name) ?? [] }
     var operationKinds: [String] {
         if let inspection { return inspection.operations }
+        if profile.engine == .mariadb { return ["onlineIndex"] }
         return profile.engine == .postgresql
             ? ["concurrentIndex", "createPartition", "attachPartition", "detachPartition", "finalizePartition", "dropPartition", "truncatePartition"]
             : ["onlineIndex", "partitionTable", "removePartitioning", "exchangePartition", "addPartition", "reorganizePartition", "dropPartition", "truncatePartition", "addHashPartitions", "coalescePartitions", "storageEngine", "reorderColumns"]
+    }
+    private func supportsIntent(_ intent: StructurePhysicalIntent) -> Bool {
+        guard profile.engine == .mariadb else { return true }
+        guard let index = intent.index else { return false }
+        return intent.kind == "onlineIndex" && intent.algorithm == "INPLACE" && intent.lock == "NONE" &&
+            ["add", "drop"].contains(index.action) && index.unique != true && index.definition == nil
     }
     static func emptyIntent(_ kind: String, engine: DatabaseEngine, schema: String) -> StructurePhysicalIntent {
         var value = StructurePhysicalIntent(kind: kind)
@@ -239,6 +248,9 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             let loaded = try await Task.detached { try SQLFileBinding.read(url, maximumBytes: PhysicalStructureIntentDocument.maximumBytes) }.value
             let value = try PhysicalStructureIntentDocument.decode(loaded.text)
             guard portableIntent == expected, sessionID == nil, value.engine == profile.engine, value.draft.target == target else { throw StructureDraftFileError.changedDraft }
+            guard supportsIntent(value.draft.intent) else {
+                throw ExecutionPolicyError(message: "MariaDB supports adding and removing plain non-unique indexes with ALGORITHM=INPLACE and LOCK=NONE in this workspace.")
+            }
             intent = value.draft.intent; inspection = nil; objects = []; preview = nil
             notice = "Portable intent is loaded without a dedicated connection or execution authority. Inspect and Preview explicitly before a new review."
         } catch { self.error = error.localizedDescription }
@@ -317,6 +329,9 @@ enum PhysicalTransportAdmission {
 }
 
 enum PhysicalOperationLabels {
+    static func title(for engine: DatabaseEngine?) -> String {
+        engine == .mariadb ? "Online Indexes" : "Partitions, Storage & Online DDL"
+    }
     static func outcome(_ state: String) -> String {
         switch state {
         case "applied": "Applied and acknowledged"

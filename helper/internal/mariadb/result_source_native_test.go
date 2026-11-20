@@ -27,21 +27,56 @@ func TestMariaDBSourceNativeOriginUsesEveryKeyAndColumn(t *testing.T) {
 	if !ok || schema != "fixture" || table != "items" {
 		t.Fatal("native origin changed")
 	}
-	source := mariadbSourceForFields(schema, table, fields, []mariadbSourceColumn{{name: "id", nativeType: "int(11)", dataType: "int", primaryKey: 1}, {name: "payload", nativeType: "varchar(40)", dataType: "varchar"}})
-	if source.Schema != "fixture" || source.Table != "items" || len(source.Columns) != 2 || source.Columns[0].PrimaryKey != 1 || source.ReadOnlyReason == "" || source.Columns[1].Editable {
-		t.Fatal("read-only SQL provenance lost its exact identity or exposed deferred editing")
+	evidence := mariadbSourceMetadata{complete: true, columns: []mariadbSourceColumn{
+		{name: "id", nativeType: "int(11)", dataType: "int", primaryKey: 1, selectable: true},
+		{name: "payload", nativeType: "varchar(40)", dataType: "varchar", selectable: true, updatable: true},
+	}}
+	source := mariadbSourceForFields(schema, table, fields, evidence)
+	if source.Schema != "fixture" || source.Table != "items" || len(source.Columns) != 2 || source.Columns[0].PrimaryKey != 1 || source.ReadOnlyReason != "" ||
+		source.Columns[0].Editable || !source.Columns[1].Editable {
+		t.Fatal("source provenance did not preserve the key and actual column update privileges")
+	}
+	projected := mariadbSourceForFields(schema, table, fields[:1], evidence)
+	if projected.Table != table || len(projected.Columns) != 1 || projected.ReadOnlyReason == "" || projected.Columns[0].Editable {
+		t.Fatal("projection cannot authorize whole-row comparison")
+	}
+	evidence.complete = false
+	incomplete := mariadbSourceForFields(schema, table, fields, evidence)
+	if incomplete.Table != table || len(incomplete.Columns) != 2 || incomplete.ReadOnlyReason == "" || incomplete.Columns[1].Editable {
+		t.Fatal("unproven native column coverage cannot authorize editing")
+	}
+	evidence.complete = true
+	fields[1].Type = wire.MYSQL_TYPE_FLOAT
+	evidence.columns[1].dataType = "float"
+	floatSource := mariadbSourceForFields(schema, table, fields, evidence)
+	if floatSource.Table != table || len(floatSource.Columns) != 2 || floatSource.ReadOnlyReason == "" || floatSource.Columns[1].Editable {
+		t.Fatal("float results cannot authorize editing without a storage witness")
 	}
 	fields[1].OrgName = []byte("id")
-	if s := mariadbSourceForFields(schema, table, fields, []mariadbSourceColumn{{name: "id", nativeType: "int(11)", dataType: "int", primaryKey: 1}, {name: "payload", nativeType: "varchar(40)", dataType: "varchar"}}); len(s.Columns) != 0 || s.ReadOnlyReason == "" {
+	if s := mariadbSourceForFields(schema, table, fields, evidence); len(s.Columns) != 0 || s.ReadOnlyReason == "" {
 		t.Fatal("repeated wire origin accepted")
 	}
 }
+
+func TestMariaDBSourceDDLDetectsUnobservedTrailingColumns(t *testing.T) {
+	ddl := "CREATE TABLE `items` (`a` int NOT NULL, `b``c` varchar(40) DEFAULT '),x', `secret` int INVISIBLE, PRIMARY KEY (`a`), CHECK (length(`b``c`)>0)) ENGINE=InnoDB"
+	columns := []mariadbSourceColumn{{name: "a"}, {name: "b`c"}, {name: "secret"}}
+	if !mariadbSourceColumnsMatchDDL(ddl, "", columns) {
+		t.Fatal("complete ordered SHOW CREATE proof rejected")
+	}
+	if mariadbSourceColumnsMatchDDL(ddl, "", columns[:2]) ||
+		mariadbSourceColumnsMatchDDL("CREATE TABLE `items` (a int, PRIMARY KEY (a)) ENGINE=InnoDB", "", columns[:1]) {
+		t.Fatal("omitted or unquoted columns did not fail closed")
+	}
+}
+
 func TestMariaDBSourceNativeLiveRowsAndTemporaryShadow(t *testing.T) {
 	s := dataIntegrationSession(t)
+	writer := dataIntegrationSession(t)
 	settings := dataIntegrationSettings(t)
 	name := fmt.Sprintf("g1_origin_%d", time.Now().UnixNano())
 	qualified := QuoteIdentifier(settings.Database) + "." + QuoteIdentifier(name)
-	dataRun(t, s, "CREATE TABLE "+qualified+"(id INT PRIMARY KEY,payload VARCHAR(40),amount DECIMAL(65,38),j JSON,derived INT AS(id*2) PERSISTENT) ENGINE=InnoDB")
+	dataRun(t, s, "CREATE TABLE "+qualified+"(id INT PRIMARY KEY,payload VARCHAR(40),amount DECIMAL(65,38),j JSON,derived INT AS(id*2) PERSISTENT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci")
 	t.Cleanup(func() {
 		dataRun(t, s, "DROP TEMPORARY TABLE IF EXISTS "+qualified)
 		dataRun(t, s, "DROP TABLE IF EXISTS "+qualified)
@@ -49,19 +84,25 @@ func TestMariaDBSourceNativeLiveRowsAndTemporaryShadow(t *testing.T) {
 	dataRun(t, s, "INSERT INTO "+qualified+"(id,payload,amount,j) VALUES(1,'NULL',0.12345678901234567890123456789012345678,'{\"a\":1, \"a\":2}'),(2,'',NULL,NULL)")
 	read := func(sql string) protocol.Response {
 		t.Helper()
-		r := s.Execute(context.Background(), protocol.Command{Type: "execute", SQL: sql})
+		r := s.Execute(context.Background(), protocol.Command{Type: "execute", SQL: sql, ResultValues: protocol.NativeResultValuesFormat})
 		if r.Type != "query.result" {
 			t.Fatalf("native provenance failed: %s/%s", r.Category, r.SQLState)
 		}
 		return r
 	}
-	observed := read("SELECT t.* FROM " + qualified + " t ORDER BY id")
-	if len(observed.Rows) != 2 || observed.Source == nil || observed.Source.Schema != settings.Database || observed.Source.Table != name || len(observed.Source.Columns) != 5 || observed.Source.Columns[0].PrimaryKey != 1 || !observed.Source.Columns[4].Generated || observed.Source.ReadOnlyReason == "" {
-		t.Fatal("nonempty native SQL result lost exact source facts or exposed deferred editing")
+	observed := read("SELECT t.payload AS label,t.amount,t.j,t.derived,t.id AS k FROM " + qualified + " t ORDER BY id")
+	if len(observed.Rows) != 2 || observed.Source == nil || observed.Source.Schema != settings.Database || observed.Source.Table != name ||
+		len(observed.Source.Columns) != 5 || observed.Source.Columns[4].PrimaryKey != 1 || !observed.Source.Columns[3].Generated ||
+		observed.Source.Columns[3].Editable || !observed.Source.Columns[0].Editable || observed.Source.ReadOnlyReason != "" ||
+		observed.Source.SourceServerIdentity == "" || observed.Source.SourceServerIdentity != s.serverIdentity {
+		t.Fatal("aliased native SQL result lost editable provenance or exposed a generated assignment")
 	}
-	request := protocol.ChangesRequest{Schema: settings.Database, Table: name, Columns: []protocol.SnapshotColumn{}, Changes: []protocol.RowChange{{Kind: "update", Original: []protocol.CellValue{}, Values: []protocol.ColumnAssignment{{Column: "payload", Value: rowCell("")}}}}}
+	request := protocol.ChangesRequest{Schema: settings.Database, Table: name, SourceServerIdentity: observed.Source.SourceServerIdentity,
+		Columns: make([]protocol.SnapshotColumn, len(observed.Source.Columns)),
+		Changes: []protocol.RowChange{{Kind: "update", Original: make([]protocol.CellValue, len(observed.Source.Columns)),
+			Values: []protocol.ColumnAssignment{{Column: "payload", Value: rowCell("")}}}}}
 	for i, column := range observed.Source.Columns {
-		request.Columns = append(request.Columns, protocol.SnapshotColumn{Name: column.Name, NativeType: column.NativeType, Engine: "mariadb"})
+		request.Columns[column.TableIndex] = protocol.SnapshotColumn{Name: column.Name, NativeType: column.NativeType, Engine: "mariadb"}
 		cell := protocol.CellValue{Kind: "null"}
 		if observed.Rows[0][i] != nil {
 			cell.Kind = "text"
@@ -70,9 +111,21 @@ func TestMariaDBSourceNativeLiveRowsAndTemporaryShadow(t *testing.T) {
 				cell.Kind = "binary"
 			}
 		}
-		request.Changes[0].Original = append(request.Changes[0].Original, cell)
+		request.Changes[0].Original[column.TableIndex] = cell
 	}
-	applied := s.ExecuteChanges(context.Background(), protocol.Command{Type: "changes.apply", Changes: &request})
+	misdirected := request
+	misdirected.SourceServerIdentity = strings.Repeat("f", 64)
+	for _, command := range []string{"changes.preview", "changes.apply"} {
+		refused := writer.ExecuteChanges(context.Background(), protocol.Command{Type: command, Changes: &misdirected})
+		if refused.Type != "error" || refused.Category != "validation" || !strings.Contains(refused.Message, "different MariaDB server") {
+			t.Fatal("row change did not reject a mismatched source server observation")
+		}
+	}
+	preview := writer.ExecuteChanges(context.Background(), protocol.Command{Type: "changes.preview", Changes: &request})
+	if preview.Type != "query.result" || len(preview.Rows) != 1 {
+		t.Fatalf("native provenance original did not reach the row preview: %s/%s", preview.Category, preview.SQLState)
+	}
+	applied := writer.ExecuteChanges(context.Background(), protocol.Command{Type: "changes.apply", Changes: &request})
 	if applied.Type != "query.result" {
 		t.Fatalf("native provenance original did not reach reviewed row implementation: %s/%s", applied.Category, applied.SQLState)
 	}

@@ -78,13 +78,13 @@ Real captures of the native macOS development build with demo PostgreSQL data.
 | **MongoDB** | 8.0 | JSON find / aggregation requests |
 | **SQLite** | Local files | SQL |
 
-MariaDB uses a separate, partial adapter. It
-supports native SQL sessions, TLS/SSH, table-grid editing/import, Explain/Analyze,
-monitoring, reviewed tuning, guarded schema/data comparisons and transfer, native
-SQL backup/restore, and ordinary V1/V2/V3 table authoring. SQL-result
-editing, generated/AUTO_INCREMENT authoring, backfill/reconstruction, destructive
-conversion, multi-table migrations, advanced-table authoring and physical
-partition/storage operations remain disabled or manual. See
+MariaDB uses a separate, partial adapter. It supports native SQL sessions,
+TLS/SSH, table-grid editing/import, Explain/Analyze, monitoring, reviewed tuning,
+guarded schema/data comparisons and transfer, native SQL backup/restore, and
+ordinary InnoDB table authoring. The development version also supports reviewed
+updates from eligible SQL results, new virtual generated columns, atomic
+creation of an AUTO_INCREMENT primary key, and online creation and removal of
+plain non-unique indexes. See
 [MariaDB scope and requirements](GUIDE.md#mariadb-partial-support).
 
 The packaged macOS release is **0.5.0 · build 14**. See the [guide](GUIDE.md)

@@ -1,0 +1,132 @@
+package mariadb
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+
+	sc "dbeer/helper/internal/schemacompare"
+	"dbeer/helper/internal/tableedit"
+)
+
+type mariaDBPhysicalEvidence struct {
+	Baseline   tableedit.Baseline
+	Conditions []tableedit.Condition
+	SQL        []string
+}
+
+func mariaDBOnlineIndex(intent tableedit.PhysicalIntent) bool {
+	index := intent.Index
+	return intent.Kind == "onlineIndex" && intent.Algorithm == "INPLACE" && intent.Lock == "NONE" && index != nil && (index.Action == "add" || index.Action == "drop") && !index.Unique && index.Definition == nil
+}
+
+func mariaDBOnlineIndexEligible(b tableedit.Baseline) bool {
+	return b.Facts != nil && b.Facts.Proof && b.Advanced == nil && b.Facts.Table.Storage.Value != nil && *b.Facts.Table.Storage.Value == "InnoDB" &&
+		(mariaDBStructureModeHas(b, "STRICT_ALL_TABLES") || mariaDBStructureModeHas(b, "STRICT_TRANS_TABLES"))
+}
+
+func mariaDBPhysicalObject(b tableedit.Baseline) tableedit.PhysicalObject {
+	indexes := make([]tableedit.PhysicalIndexState, 0, len(b.Indexes))
+	for _, index := range b.Indexes {
+		indexes = append(indexes, tableedit.PhysicalIndexState{Name: index.Name, Valid: true, Ready: true, Live: true})
+	}
+	return tableedit.PhysicalObject{Target: b.Target, Identity: b.Scope, Kind: "table", StorageEngine: *b.Facts.Table.Storage.Value,
+		Fingerprint: b.Fingerprint, Definition: b.NativeDefinition, Columns: b.Columns, Partitions: []tableedit.PhysicalPartition{}, Indexes: indexes, Limitations: b.Limitations}
+}
+
+func (s *Session) PhysicalInspect(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
+	b, err := s.StructureLoad(ctx, target)
+	if err != nil {
+		return tableedit.PhysicalInspection{}, err
+	}
+	if !mariaDBOnlineIndexEligible(b) {
+		return tableedit.PhysicalInspection{}, errors.New("Online index operations require an ordinary, permanent InnoDB table, complete native metadata and an already strict SQL mode.")
+	}
+	return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
+		Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: []string{"onlineIndex"}}, nil
+}
+
+func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
+	if !d.Valid() || !mariaDBOnlineIndex(d.Intent) {
+		return tableedit.PhysicalPlan{}, errors.New("MariaDB physical operations require a plain non-unique index with ALGORITHM=INPLACE and LOCK=NONE.")
+	}
+	b, err := s.StructureLoad(ctx, d.Target)
+	if err != nil {
+		return tableedit.PhysicalPlan{}, err
+	}
+	if !mariaDBOnlineIndexEligible(b) {
+		return tableedit.PhysicalPlan{}, errors.New("Online index operations require an ordinary, permanent InnoDB table, complete native metadata and an already strict SQL mode.")
+	}
+	edit := *d.Intent.Index
+	if err := mariaDBCheckOnlineIndex(b, edit); err != nil {
+		return tableedit.PhysicalPlan{}, err
+	}
+	drop := edit.Action == "drop"
+	prepared, err := s.StructurePrepare(ctx, b, tableedit.Draft{AuthoringVersion: 2, AllowDestructive: drop, Indexes: []tableedit.IndexEdit{edit}})
+	if err != nil {
+		return tableedit.PhysicalPlan{}, err
+	}
+	operation, prefix, suffix := "addIndex", "CREATE INDEX ", " ALGORITHM=INPLACE LOCK=NONE;"
+	risk := "Preview reads catalogs only. Apply builds the index, which scans the table and may use additional disk. The requested algorithm and locking level cannot fall back to COPY or a stricter lock."
+	consequences := []tableedit.Consequence{}
+	if drop {
+		operation, prefix, suffix = "dropIndex", "ALTER TABLE ", ", ALGORITHM=INPLACE, LOCK=NONE;"
+		risk = "Dropping this index can affect query plans and make SQL that names it in an index hint fail. Apply does not rebuild the table or fall back to COPY or a stricter lock."
+		consequences = append(consequences, tableedit.Consequence{Kind: "performanceChange", Object: edit.Name, Message: "The selected index is removed after native acknowledgement. Its prior query plans and explicit index hints can change or fail."})
+	}
+	if len(prepared.SQL) != 1 || len(prepared.Conditions) != 1 || prepared.Conditions[0].Operation.Kind != operation || len(prepared.References) != 0 ||
+		!strings.HasPrefix(prepared.SQL[0], mariaDBDDLPrefix+prefix) || !strings.HasSuffix(prepared.SQL[0], ";") {
+		return tableedit.PhysicalPlan{}, tableedit.ErrUnsupported
+	}
+	sql := []string{strings.TrimSuffix(prepared.SQL[0], ";") + suffix}
+	evidence := mariaDBPhysicalEvidence{Baseline: b, Conditions: prepared.Conditions, SQL: sql}
+	return tableedit.PhysicalPlan{Engine: "mariadb", ServerVersion: b.Facts.ServerVersion, Draft: d, Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)},
+		SQL: sql, Evidence: evidence, EvidenceDigest: tableedit.Fingerprint(evidence), TransactionMode: "implicitCommit",
+		Locking:       "Statement-scoped lock_wait_timeout=5s. LOCK=NONE permits concurrent DML, but the server still needs brief exclusive metadata locks.",
+		Prerequisites: []string{"An idle, dedicated session, complete current InnoDB metadata, strict SQL mode and confirmation of this exact index are required."},
+		Risks:         []string{mariaDBDDLRisk, risk}, Consequences: consequences}, nil
+}
+
+func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) error {
+	if edit.Action == "add" {
+		for _, index := range b.Indexes {
+			// MariaDB can silently retire an implicit foreign-key index covered by the new key.
+			if !index.Unique && len(index.Columns) <= len(edit.Columns) && slices.Equal(index.Columns, edit.Columns[:len(index.Columns)]) {
+				return errors.New("The new index could replace an existing implicit index. Review its retention explicitly before adding an index with the same leading columns.")
+			}
+		}
+		return nil
+	}
+	checks := slices.ContainsFunc(b.Facts.EngineContext, func(o sc.Option) bool { return o.Name == "foreignKeyChecks" && o.Value == "1" })
+	if !checks || !b.Facts.Table.Constraints.Complete || len(b.Facts.Incoming) > 0 || len(b.Facts.Dependents[""]) > 0 ||
+		slices.ContainsFunc(b.Keys, func(k tableedit.Key) bool { return k.Kind == "foreign" }) {
+		return errors.New("Online index removal requires active foreign key checks, complete dependency visibility and a table without foreign keys or dependent objects.")
+	}
+	for _, index := range b.Facts.Table.Indexes.Items {
+		if index.Ref.Name == edit.Name && tableedit.IndexSupported(index) && !*index.Unique.Value && index.Constraint.State == "known" && index.Constraint.Value == nil {
+			return nil
+		}
+	}
+	return errors.New("Select a fully observed plain non-unique index that is independent of table constraints.")
+}
+
+func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	evidence, ok := p.Evidence.(mariaDBPhysicalEvidence)
+	if !ok || p.Engine != "mariadb" || p.Draft.Target != evidence.Baseline.Target || !mariaDBOnlineIndex(p.Draft.Intent) ||
+		!slices.Equal(p.SQL, evidence.SQL) || tableedit.Fingerprint(evidence) != p.EvidenceDigest {
+		return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB physical plan is invalid."}}
+	}
+	return s.applyMariaDBStructureSteps(ctx, evidence.Baseline, tableedit.Plan{SQL: evidence.SQL, Conditions: evidence.Conditions}, progress)
+}
+
+func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
+	b, err := s.StructureLoad(ctx, p.Draft.Target)
+	if err != nil {
+		return nil, err
+	}
+	if !mariaDBOnlineIndexEligible(b) {
+		return nil, errors.New("The original target no longer has complete ordinary InnoDB metadata.")
+	}
+	return []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, nil
+}

@@ -20,10 +20,9 @@ Multiple profiles can run simultaneously. Each SQL tab gets its own connection o
 
 ## MariaDB partial support
 
-MariaDB is available in the native macOS release as its own engine and
-Go adapter. The supported native server lines are 10.11.9+ and 11.4.3+; the live
-checks used 10.11.19 and 11.4.13. This increment is intentionally partial and does
-not claim complete MariaDB parity.
+MariaDB uses a separate, partial Go adapter in the native macOS client. The
+supported server lines are 10.11.9+ and 11.4.3+. The live checks used 10.11.19
+and 11.4.13. The changelog lists the features included in each release.
 
 Create a MariaDB profile with the native engine identity and default port 3306.
 Passwords remain in Keychain and are excluded from profile transfers; exported
@@ -41,7 +40,13 @@ Native DECIMAL supports precision 65 and scale 38. ENUM/SET storage ordinals,
 TIMESTAMP instants and other storage-sensitive edits require their captured native
 witness. Historical system-versioned row contexts and coercing `ORACLE` or
 `EMPTY_STRING_IS_NULL` editing contexts refuse without changing session settings.
-SQL-result grids remain read-only; open the table from Connections to edit rows.
+
+Eligible single-table SELECT results from an idle SQL tab can stage cell updates.
+Include every source column exactly once, with a complete primary key and native
+read and update privileges. Aliases and result column order are preserved. The
+reviewed changes connection verifies the source server identity and checks the
+original row under lock. A key-only projection can open its source row. For
+types that need additional storage evidence, use the table grid.
 
 Explain uses native JSON. Estimate does not execute the outer DML; Analyze is a
 separately reviewed execution and reports committed, transaction-pending or unknown
@@ -60,14 +65,23 @@ cannot undo earlier acknowledged work. Lost acknowledgements require reconciliat
 without automatic retry or replay. Bounded metadata observations cannot close every
 concurrent DDL/DML race.
 
-Generated-column/AUTO_INCREMENT authoring and V5 required-value backfill and
-physical reordering/reconstruction remain deferred until their complete
-native-client review contract is ready. Destructive column/table removal, general type/encoding
-conversion, multi-table FK repair migrations, advanced partition/MyISAM/Aria/history
-structure authoring, and physical partition/storage/online operations are also
-deferred. Their capabilities are not advertised and the partial structure workflow
-refuses these requests before DDL. Use separately reviewed native SQL when needed.
-These are client scope boundaries, not blanket MariaDB engine limitations.
+New nullable virtual generated columns can be created or appended through
+Structure Preview. Append requires `ALGORITHM=NOCOPY`. A new InnoDB table can
+create one `AUTO_INCREMENT` integer together with its explicit single-column
+primary key in the same reviewed statement.
+
+The Online Indexes action reviews creation or removal of a plain non-unique
+index on an ordinary InnoDB table with strict SQL mode and complete catalog
+visibility. Both actions use `ALGORITHM=INPLACE LOCK=NONE`. MariaDB still takes
+metadata locks and may scan the table to build the index. Removal requires an
+independent index and complete evidence that no foreign key or dependent object
+needs it.
+
+Stored generation, changes to existing generated or AUTO_INCREMENT columns,
+required-value backfill, physical reordering/reconstruction, destructive
+column/table removal, general type/encoding conversion, multi-table foreign-key
+repair, advanced partition/MyISAM/Aria/history authoring, and other physical
+operations remain outside the native review workflow.
 
 Schema comparison, guarded synchronization drafts, selected metadata observation,
 offline schema bundles and data comparison/transfer use captured facts and dedicated

@@ -156,7 +156,7 @@ private struct StructureColumnChangeEditor: View {
                         typeFields(old).disabled(!permits("type"))
                     TableStructureDefaultEditor(selection: $change.default, engine: engine, allowsKeep: true, authoringAvailable: authoringAvailable && kindSupport == nil)
                         .disabled(old.canModify != true || change.generated != nil || change.identity != nil)
-                    if authoringAvailable && engine != .sqlite && permits("generation") {
+                    if authoringAvailable && engine != .sqlite && engine != .mariadb && permits("generation") {
                         TableStructureGenerationEditor(selection: Binding(get: { change.generated }, set: {
                             change.generated = $0
                             if $0 != nil { change.identity = nil; change.type = nil; change.nullable = nil; change.default = nil }
