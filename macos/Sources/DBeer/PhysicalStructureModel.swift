@@ -42,6 +42,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     private let send: (BackendCommand) async throws -> BackendMessage
     private let authorize: (StructureApply, StructurePhysicalPlan, String) async throws -> String?
     private let bindingIsCurrent: () -> Bool
+    private let supportsRangeTailInspection: (String) async -> Bool
     private let operationsAllowed: () -> Bool
     private let helperIsClosed: () async -> Bool
     private let changed: (PhysicalStructureReport) -> Void
@@ -50,9 +51,11 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
          send: @escaping (BackendCommand) async throws -> BackendMessage,
          authorize: @escaping (StructureApply, StructurePhysicalPlan, String) async throws -> String?,
          bindingIsCurrent: @escaping () -> Bool, operationsAllowed: @escaping () -> Bool = { true },
-         helperIsClosed: @escaping () async -> Bool = { false }, changed: @escaping (PhysicalStructureReport) -> Void = { _ in }) {
+         helperIsClosed: @escaping () async -> Bool = { false }, supportsRangeTailInspection: @escaping (String) async -> Bool = { _ in false },
+         changed: @escaping (PhysicalStructureReport) -> Void = { _ in }) {
         self.profile = profile; self.target = target; self.history = history; self.connect = connect; self.send = send; self.authorize = authorize
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.helperIsClosed = helperIsClosed; self.changed = changed
+        self.supportsRangeTailInspection = supportsRangeTailInspection
         let initial = Self.emptyIntent(profile.engine == .postgresql ? "concurrentIndex" : "onlineIndex", engine: profile.engine, schema: target.schema)
         intent = initial; initialIntent = initial
     }
@@ -62,7 +65,8 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     var portableIntent: PhysicalStructureIntentDocument { .init(engine: profile.engine, draft: draft) }
     var canInspect: Bool { editable && operationsAllowed() && !sessionUnavailable }
     var canPreview: Bool {
-        canInspect && draft.valid(for: profile.engine) && supportsIntent(intent) && (inspection == nil || operationKinds.contains(intent.kind))
+        canInspect && draft.valid(for: profile.engine) && supportsIntent(intent) && (inspection == nil || operationKinds.contains(intent.kind)) &&
+            (intent.kind != structureMariaDBRangeTailOperation || inspection?.objects.first?.acceptsMariaDBRangeTail(draft) == true)
     }
     var canApply: Bool { editable && operationsAllowed() && preview != nil && !profile.policy.readOnly && !sessionUnavailable }
     var canCheckStatus: Bool { !checkingStatus && !closing && executionID != nil && sessionID != nil }
@@ -79,6 +83,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     }
     private func supportsIntent(_ intent: StructurePhysicalIntent) -> Bool {
         guard profile.engine == .mariadb else { return true }
+        if intent.kind == structureMariaDBRangeTailOperation { return intent.valid }
         guard let index = intent.index else { return false }
         return intent.kind == "onlineIndex" && intent.algorithm == "INPLACE" && intent.lock == "NONE" &&
             ["add", "drop"].contains(index.action) && index.unique != true && index.definition == nil
@@ -93,6 +98,9 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
         case "dropPartition", "truncatePartition":
             if engine == .postgresql { value.child = .init(schema: schema, table: "", create: false) } else { value.partitions = [""] }
         case "exchangePartition": value.child = .init(schema: schema, table: "", create: false); value.partitions = [""]
+        case structureMariaDBRangeTailOperation:
+            value.algorithm = nil; value.lock = nil
+            value.definitions = [.init(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "")]))]
         case "addPartition", "reorganizePartition":
             value.definitions = [.init(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "1")]))]
             if kind == "reorganizePartition" { value.partitions = [""] }
@@ -147,7 +155,8 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
         defer { isBusy = false }
         do {
             try await ensureSession()
-            let value = try await request("inspect", payload: .init(target: target))
+            let rangeTail = if let sessionID, profile.engine == .mariadb { await supportsRangeTailInspection(sessionID) } else { false }
+            let value = try await request("inspect", payload: .init(mariaDBRangeTail: rangeTail ? true : nil, target: target))
             try requireBinding()
             guard let inspected = value.inspection, inspected.engine == profile.engine.rawValue, inspected.objects.first?.target == target else { throw BackendTransportError(.invalidMessage) }
             inspection = inspected; objects = inspected.objects
@@ -314,6 +323,10 @@ enum PhysicalTransportAdmission {
             guard value.outcome?.planId == apply.planId, value.outcome?.executionId == apply.executionId else { throw BackendTransportError(.invalidMessage) }
         }
         if let target = command.structure?.physical?.target, value.inspection?.objects.first?.target != target { throw BackendTransportError(.invalidMessage) }
+        if value.inspection?.operations.contains(structureMariaDBRangeTailOperation) == true,
+           command.structure?.physical?.mariaDBRangeTail != true { throw BackendTransportError(.invalidMessage) }
+        if let plan = value.plan, plan.draft.intent.kind == structureMariaDBRangeTailOperation,
+           !plan.matchesMariaDBRangeTail { throw BackendTransportError(.invalidMessage) }
     }
     static func matches(_ outcome: StructurePhysicalOutcome, plan: StructurePhysicalPlan) -> Bool {
         outcome.valid && outcome.planId == plan.id && outcome.steps.count == plan.sql.count
@@ -330,7 +343,7 @@ enum PhysicalTransportAdmission {
 
 enum PhysicalOperationLabels {
     static func title(for engine: DatabaseEngine?) -> String {
-        engine == .mariadb ? "Online Indexes" : "Partitions, Storage & Online DDL"
+        engine == .mariadb ? "Indexes & Partitions" : "Partitions, Storage & Online DDL"
     }
     static func outcome(_ state: String) -> String {
         switch state {
@@ -381,6 +394,7 @@ enum PhysicalOperationLabels {
         case "attachPartition": "Attach PostgreSQL partition"
         case "detachPartition": "Detach PostgreSQL partition"
         case "finalizePartition": "Finalize pending PostgreSQL detach"
+        case structureMariaDBRangeTailOperation: "Append empty RANGE partition"
         case "addPartition": "Add RANGE / LIST partitions"
         case "reorganizePartition": "Reorganize RANGE / LIST partitions"
         case "dropPartition": "Drop selected partitions and their data"

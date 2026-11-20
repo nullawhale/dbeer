@@ -12,3 +12,7 @@ type PhysicalInspection struct {
 type PhysicalInspector interface {
 	PhysicalInspect(context.Context, Target) (PhysicalInspection, error)
 }
+
+type MariaDBRangeTailInspector interface {
+	PhysicalInspectMariaDBRangeTail(context.Context, Target) (PhysicalInspection, error)
+}

@@ -7,6 +7,7 @@ import (
 )
 
 const StructurePhysicalCapability = tableedit.PhysicalCapability
+const StructureMariaDBRangeTailCapability = "tableStructureMariaDBRangeTailV1"
 
 func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, bool) {
 	var r tableedit.Request
@@ -17,13 +18,13 @@ func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, b
 	if !ok {
 		return r, false
 	}
-	f, ok := changesObject(o["physical"], "target|draft|apply")
+	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail")
 	if !ok {
 		return r, false
 	}
 	switch c {
 	case "structure.physical.inspect":
-		if len(f) != 1 || !migrationTargetShape(f["target"]) {
+		if len(f) < 1 || len(f) > 2 || len(f) == 2 && len(f["mariaDBRangeTail"]) == 0 || !migrationTargetShape(f["target"]) {
 			return r, false
 		}
 	case "structure.physical.preview":
@@ -99,6 +100,9 @@ func physicalIntentShape(raw json.RawMessage) bool {
 		required = append(required, "child")
 	case "dropPartition", "truncatePartition":
 		allowed += "|child|partitions|algorithm|lock"
+	case tableedit.MariaDBRangeTailOperation:
+		allowed += "|definitions"
+		required = append(required, "definitions")
 	case "addPartition":
 		allowed += "|definitions|algorithm|lock"
 		required = append(required, "definitions", "algorithm", "lock")

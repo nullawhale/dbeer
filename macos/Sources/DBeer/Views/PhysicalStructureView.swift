@@ -142,7 +142,10 @@ private struct PhysicalIntentEditor: View {
                 Text("Candidate families come from the current inspector. Every concrete intent must still pass server-version, object, privilege, locking and metadata checks at Preview and Apply.")
                     .font(.caption).appSecondaryText()
                 fields
-                if engine == .mariadb {
+                if intent.kind == structureMariaDBRangeTailOperation {
+                    Text("MariaDB selects the ALTER algorithm and locking level. Apply holds an exclusive table lock to verify the existing partitions and rows.")
+                        .font(.caption).appSecondaryText()
+                } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {
                     onlineChoices
@@ -181,7 +184,14 @@ private struct PhysicalIntentEditor: View {
             StructureOrderedColumnsEditor(title: "Exact partition key columns", options: columns.isEmpty ? nil : columns,
                 columns: Binding(get: { intent.columns ?? [] }, set: { intent.columns = $0 }))
         }
-        if intent.definitions != nil { definitions }
+        if intent.kind == structureMariaDBRangeTailOperation {
+            let definition = definitionBinding(0)
+            TextField("Partition name", text: definition.name).textFieldStyle(.roundedBorder)
+            TextField("Exclusive upper bound", text: Binding(
+                get: { definition.wrappedValue.bound.to?.first?.value ?? "" },
+                set: { definition.wrappedValue.bound.to = [.init(kind: "integer", value: $0)] }
+            )).textFieldStyle(.roundedBorder)
+        } else if intent.definitions != nil { definitions }
         if intent.count != nil {
             TextField("Partition count", value: Binding(get: { intent.count ?? 1 }, set: { intent.count = $0 }), format: .number)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Partition count")

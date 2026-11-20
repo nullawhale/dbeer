@@ -94,6 +94,14 @@ requires `ALGORITHM=INSTANT, LOCK=NONE` and checks the retained values in each
 partition. The row proof is limited to 8,192 rows and 2 MiB per partition.
 MariaDB can use a tablespace format that older servers cannot import.
 
+The Physical Operations workspace can add one empty tail partition to an
+eligible standalone InnoDB RANGE table with a finite upper bound. Choose a new
+partition name and a higher finite signed integer bound. Apply holds an
+exclusive write lock during the bounded comparison and uses MariaDB's native
+algorithm and lock defaults for the ALTER. The check requires complete catalog
+and InnoDB partition dictionary visibility. It verifies the existing partition
+identities, indexes and retained values before reporting the result.
+
 Required-column backfill supports one new signed `INT` or `BIGINT` column on
 an ordinary InnoDB table. The reviewed expression uses integer literals, exact
 quoted column names, parentheses, and `+`, `-` or `*`. The workflow requires

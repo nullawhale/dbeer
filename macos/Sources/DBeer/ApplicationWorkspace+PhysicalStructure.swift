@@ -68,6 +68,10 @@ extension ApplicationWorkspace {
                     sessionID: session, profile: profile, client: client, generatedPreview: PhysicalReviewText.confirmation(plan), forceConfirmation: true)
             }, bindingIsCurrent: current, operationsAllowed: { [weak self] in self?.canStartTableStructure(profile.id) == true },
             helperIsClosed: { guard let client = lease.client else { return false }; return await client.hasExited() },
+            supportsRangeTailInspection: { session in
+                guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeTailCapability) else { return false }
+                return await client.supportsMariaDBRangeTail(sessionId: session)
+            },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }
     func closePhysicalStructure() async {

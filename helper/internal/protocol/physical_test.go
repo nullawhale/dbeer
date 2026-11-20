@@ -4,6 +4,7 @@ import (
 	"dbeer/helper/internal/tableedit"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -47,6 +48,28 @@ func TestPhysicalEmptyStatusProductionMarshallerHasClosedEmptyEnvelope(t *testin
 	for _, key := range []string{"requestId", "sessionId", "queryId"} {
 		if len(r[key]) == 0 || string(r[key]) == "null" {
 			t.Fatal("empty status lost correlation")
+		}
+	}
+}
+
+func TestMariaDBRangeTailWireRejectsAdditionalIntent(t *testing.T) {
+	const prefix = `{"type":"structure.physical.preview","requestId":"r","sessionId":"s","queryId":"q","structure":{"physical":{"draft":{"version":1,"target":{"schema":"app","table":"physical_range","create":false},"intent":`
+	const suffix = `}}}}`
+	const base = `{"kind":"mariaDBRangeTailAppend","definitions":[{"name":"p_tail","bound":{"kind":"range","to":[{"kind":"integer","value":"-5"}]}}]}`
+	if cmd, err := ParseCommand([]byte(prefix + base + suffix)); err != nil || cmd.Structure.Physical.Draft.Intent.Kind != tableedit.MariaDBRangeTailOperation {
+		t.Fatal("valid MariaDB RANGE tail could not reach the native owner")
+	}
+	for _, change := range [][2]string{
+		{`"definitions":`, `"algorithm":"INPLACE","definitions":`},
+		{`"definitions":`, `"lock":"NONE","definitions":`},
+		{`"to":`, `"from":[],"to":`},
+		{`"to":`, `"from":[{"kind":"integer","value":"-10"}],"to":`},
+		{`"value":"-5"`, `"value":"-05"`},
+		{`"value":"-5"}`, `"value":"-5"},{"kind":"integer","value":"-3"}`},
+		{`{"kind":"integer","value":"-5"}`, `{"kind":"max"}`},
+	} {
+		if _, err := ParseCommand([]byte(prefix + strings.Replace(base, change[0], change[1], 1) + suffix)); err == nil {
+			t.Fatalf("unexpected MariaDB partition intent reached the wire: %q", change[1])
 		}
 	}
 }

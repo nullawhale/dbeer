@@ -36,9 +36,27 @@ func mariaDBPhysicalObject(b tableedit.Baseline) tableedit.PhysicalObject {
 }
 
 func (s *Session) PhysicalInspect(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
+	return s.inspectMariaDBPhysical(ctx, target, false)
+}
+
+func (s *Session) PhysicalInspectMariaDBRangeTail(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
+	return s.inspectMariaDBPhysical(ctx, target, true)
+}
+
+func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.Target, rangeTail bool) (tableedit.PhysicalInspection, error) {
 	b, err := s.StructureLoad(ctx, target)
 	if err != nil {
 		return tableedit.PhysicalInspection{}, err
+	}
+	if d, ok := mariaDBPhysicalRangeLayout(b); rangeTail && ok && len(d.Partitions) < mariaDBRangePartitionLimit {
+		if _, err := s.rangeTailInspection(ctx, b, d); err != nil {
+			return tableedit.PhysicalInspection{}, err
+		}
+		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
+			Objects: []tableedit.PhysicalObject{mariaDBRangeTailObject(b, d)}, Operations: []string{tableedit.MariaDBRangeTailOperation}}, nil
+	}
+	if rangeTail && b.Advanced != nil {
+		return tableedit.PhysicalInspection{}, errors.New("Tail append requires at most 15 plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
 	}
 	if !mariaDBOnlineIndexEligible(b) {
 		return tableedit.PhysicalInspection{}, errors.New("Online index operations require an ordinary, permanent InnoDB table, complete native metadata and an already strict SQL mode.")
@@ -48,6 +66,9 @@ func (s *Session) PhysicalInspect(ctx context.Context, target tableedit.Target) 
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
+	if d.Intent.Kind == tableedit.MariaDBRangeTailOperation {
+		return s.prepareMariaDBRangeTail(ctx, d)
+	}
 	if !d.Valid() || !mariaDBOnlineIndex(d.Intent) {
 		return tableedit.PhysicalPlan{}, errors.New("MariaDB physical operations require a plain non-unique index with ALGORITHM=INPLACE and LOCK=NONE.")
 	}
@@ -112,6 +133,9 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation {
+		return []tableedit.Execution{s.applyMariaDBRangeTail(ctx, p, progress)}
+	}
 	evidence, ok := p.Evidence.(mariaDBPhysicalEvidence)
 	if !ok || p.Engine != "mariadb" || p.Draft.Target != evidence.Baseline.Target || !mariaDBOnlineIndex(p.Draft.Intent) ||
 		!slices.Equal(p.SQL, evidence.SQL) || tableedit.Fingerprint(evidence) != p.EvidenceDigest {
@@ -124,6 +148,12 @@ func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan)
 	b, err := s.StructureLoad(ctx, p.Draft.Target)
 	if err != nil {
 		return nil, err
+	}
+	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation {
+		if layout, ok := mariaDBPhysicalRangeLayout(b); ok {
+			return []tableedit.PhysicalObject{mariaDBRangeTailObject(b, layout)}, nil
+		}
+		return nil, tableedit.ErrUnsupported
 	}
 	if !mariaDBOnlineIndexEligible(b) {
 		return nil, errors.New("The original target no longer has complete ordinary InnoDB metadata.")

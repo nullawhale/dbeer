@@ -49,6 +49,24 @@ import Testing
             if let reply = try? JSONDecoder().decode(Reply.self, from: Data(raw.utf8)) { #expect(!reply.structure.valid(for: reply.type), "Invalid physical reply fixture \(index) was admitted") }
         }
     }
+    @Test func mariaDBRangeTailAdmitsOnlyTheExactReviewedNativeStatement() throws {
+        let f = try fixture()
+        let physical = try #require(f.validReplies.compactMap(\.structure.physical).first { $0.plan?.draft.intent.kind == structureMariaDBRangeTailOperation })
+        var plan = try #require(physical.plan)
+        let command = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(physical, command: command)
+        #expect(!plan.draft.valid(for: .mysql) && plan.draft.valid(for: .mariadb))
+        plan.sql[0] = plan.sql[0].replacingOccurrences(of: "(30)", with: "(40)")
+        #expect(throws: BackendTransportError.self) {
+            try PhysicalTransportAdmission.validate(.init(draft: plan.draft, plan: plan), command: command)
+        }
+        let inspection = try #require(f.validReplies.compactMap(\.structure.physical).first { $0.inspection?.operations == [structureMariaDBRangeTailOperation] })
+        let legacyInspect = BackendCommand(type: "structure.physical.inspect", requestId: "request", sessionId: "owner", queryId: "query",
+                                           structure: .init(physical: .init(target: plan.draft.target)))
+        #expect(throws: BackendTransportError.self) { try PhysicalTransportAdmission.validate(inspection, command: legacyInspect) }
+    }
+
     @Test func portableDraftExcludesEvidenceAndExecutionAuthority() throws {
         var draft = try fixture().portable
         #expect(draft.valid)

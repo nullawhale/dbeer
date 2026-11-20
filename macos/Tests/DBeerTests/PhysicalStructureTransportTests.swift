@@ -5,26 +5,40 @@ import Testing
 /// Private framed Python peers only. No credentials, real databases, native
 /// presenters, views, windows, preferences or application activation.
 struct PhysicalStructureTransportTests {
-    private func client(hello: Bool = true, owner: Bool = true, malformedApply: Bool = false, statusIdentity: String = "normal") -> BackendClient {
+    private func client(hello: Bool = true, owner: Bool = true, malformedApply: Bool = false, statusIdentity: String = "normal", rangeTail: (hello: Bool, owner: Bool)? = nil, disconnectRangeTailApply: Bool = false) -> BackendClient {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = root.appendingPathComponent("protocol/fixtures/table-structure-physical-v1.json")
         return BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json,sys
         cap='tableStructurePhysicalV1';serial=0;status_identity='\(statusIdentity)'
         hello=\(hello ? "True" : "False");owner=\(owner ? "True" : "False");malformed=\(malformedApply ? "True" : "False")
+        range_cap='tableStructureMariaDBRangeTailV1';engine='\(rangeTail == nil ? "postgresql" : "mariadb")'
+        range_hello=\(rangeTail?.hello == true ? "True" : "False");range_owner=\(rangeTail?.owner == true ? "True" : "False")
         fixture=json.load(open(sys.argv[1]))
         plan=next(x['structure']['physical']['plan'] for x in fixture['validReplies'] if x['type']=='structure.physical.preview.result')
+        range_loss=\(disconnectRangeTailApply ? "True" : "False");retained=None
+        if range_loss:
+            range_plan=next(x['structure']['physical']['plan'] for x in fixture['validReplies'] if x['type']=='structure.physical.preview.result' and x['structure']['physical']['plan']['engine']=='mariadb')
         def send(v): print(json.dumps(v),flush=True)
         for line in sys.stdin:
             c=json.loads(line);typ=c['type'];base=dict(requestId=c['requestId'])
-            if typ=='hello':send(dict(base,type='hello.ack',protocolVersion=6,capabilities=[cap] if hello else []));continue
+            if typ=='hello':send(dict(base,type='hello.ack',protocolVersion=6,capabilities=([cap] if hello else [])+([range_cap] if range_hello else [])));continue
             if typ=='shutdown':send(dict(base,type='shutdown.ack'));break
             if typ=='connect':
-                serial+=1;send(dict(base,type='connect.result',sessionId='owner-'+str(serial),engine='postgresql',transactionStatus='idle',connected=True,capabilities=[cap] if owner and serial==1 else []));continue
+                serial+=1;send(dict(base,type='connect.result',sessionId='owner-'+str(serial),engine=engine,transactionStatus='idle',connected=True,capabilities=([cap] if owner and serial==1 else [])+([range_cap] if range_owner and serial==1 else [])));continue
             base['sessionId']=c['sessionId']
             if typ=='disconnect':send(dict(base,type='disconnect.ack'));continue
             base['queryId']=c['queryId']
             if typ!='structure.physical.status':send(dict(base,type='query.started'))
+            if range_loss and typ=='structure.physical.preview':
+                send(dict(base,type=typ+'.result',transactionStatus='idle',connected=True,structure=dict(physical=dict(draft=range_plan['draft'],plan=range_plan))));continue
+            if range_loss and typ=='structure.physical.apply':
+                apply=c['structure']['physical']['apply']
+                outcome=dict(executionId=apply['executionId'],planId=apply['planId'],state='outcomeUnknown',phase='finished',steps=[dict(state='unknown')],reconciled=False)
+                retained=dict(draft=range_plan['draft'],outcome=outcome)
+                send(dict(base,type=typ+'.result',connected=False,structure=dict(physical=retained)));continue
+            if range_loss and typ=='structure.physical.status' and retained:
+                send(dict(base,type=typ+'.result',connected=False,structure=dict(physical=retained)));continue
             if typ=='structure.physical.apply' and malformed:
                 apply=c['structure']['physical']['apply']
                 outcome=dict(executionId='wrong-execution',planId=apply['planId'],state='applied',phase='finished',steps=[dict(state='applied')],reconciled=True)
@@ -50,6 +64,54 @@ struct PhysicalStructureTransportTests {
         catch { #expect(error as? BackendRequestError == .invalidCommand) }
         let shutdown = await client.shutdown(); #expect(shutdown.acknowledged && !shutdown.forced)
     }
+    @Test(arguments: [(false, true), (true, false), (true, true)])
+    func mariaDBRangeTailRequiresSpecificHelloAndOwnerCapability(_ caps: (Bool, Bool)) async throws {
+        let client = client(rangeTail: caps)
+        var native = settings
+        native.engine = .mariadb
+        try await client.start()
+        _ = try await client.request(.connect(native))
+        let target = StructureTarget(schema: "fixture", table: "ranges", create: false)
+        let inspect = command("inspect", payload: .init(mariaDBRangeTail: true, target: target))
+        do {
+            _ = try await client.request(inspect)
+            Issue.record("Synthetic RANGE inspection unexpectedly succeeded.")
+        } catch {
+            if caps.0 && caps.1 { #expect((error as? BackendRemoteError)?.reply.category == "syntheticUnexpectedCommand") }
+            else { #expect(error as? BackendRequestError == .invalidCommand) }
+        }
+        let shutdown = await client.shutdown()
+        #expect(shutdown.acknowledged && !shutdown.forced)
+    }
+
+    @Test func disconnectedMariaDBRangeTailPreservesStructuredApplyAndStatus() async throws {
+        let client = client(rangeTail: (true, true), disconnectRangeTailApply: true)
+        var native = settings
+        native.engine = .mariadb
+        try await client.start()
+        _ = try await client.request(.connect(native))
+        let target = StructureTarget(schema: "app", table: "ranges", create: false)
+        let draft = StructurePhysicalDraft(version: 1, target: target, intent: .init(kind: structureMariaDBRangeTailOperation, definitions: [
+            .init(name: "p_tail", bound: .init(kind: "range", to: [.init(kind: "integer", value: "30")]))
+        ]))
+        let preview = try await client.request(command("preview", payload: .init(draft: draft)))
+        let plan = try #require(preview.structure?.physical?.plan)
+        let apply = StructureApply(planId: plan.id, digest: plan.digest, executionId: "native-range-tail")
+        let request = command("apply", payload: .init(apply: apply))
+        let terminal = try await client.request(request)
+        let retained = try #require(terminal.structure?.physical?.outcome)
+        #expect(terminal.connected == false && terminal.structure?.physical?.draft == draft)
+        #expect(retained.state == "outcomeUnknown" && retained.executionId == apply.executionId && retained.steps.map(\.state) == ["unknown"])
+        let status = try await client.request(command("status"))
+        #expect(status.connected == false && status.structure?.physical?.draft == draft && status.structure?.physical?.outcome == retained)
+        do {
+            _ = try await client.request(command("apply", payload: .init(apply: apply)))
+            Issue.record("Retired MariaDB owner allowed another ALTER request.")
+        } catch { #expect(error as? BackendRequestError == .invalidCommand) }
+        let shutdown = await client.shutdown()
+        #expect(shutdown.acknowledged && !shutdown.forced)
+    }
+
     @Test func disconnectedPhysicalOwnerRetainsOnlyLocalStatusAndClose() async throws {
         let client = client()
         try await client.start(); _ = try await client.request(.connect(settings))
