@@ -20,12 +20,12 @@ struct TableStructureIntentEditors: View {
                         guard canEdit, (model.authoringAvailable || model.draft.columns.isEmpty), !columnLimitReached, model.permitsAdvanced("addColumn") else { return }
                         model.draft.columns.append(TableStructureEditorModel.emptyColumn)
                     }.controlHover().disabled((!model.authoringAvailable && !model.draft.columns.isEmpty) || columnLimitReached || !model.permitsAdvanced("addColumn"))
-                    if model.destructiveAvailable && model.permitsAdvanced("dropColumn") {
+                    if model.columnDropAvailable && model.permitsAdvanced("dropColumn") {
                         Button("Drop Column") {
                             guard canEdit, !operationLimitReached else { return }
                             model.draft.changes = changes + [.init(name: "", drop: true)]
                             model.draft.allowDestructive = nil
-                        }.controlHover().disabled(operationLimitReached)
+                        }.controlHover().disabled(operationLimitReached || model.mariaDBDropColumnAvailable && model.hasDraft)
                     }
                     Button("Change Column") {
                         guard canEdit, !operationLimitReached else { return }
@@ -72,8 +72,8 @@ struct TableStructureIntentEditors: View {
                 Text("Removals, replacements, conversions, backfills and physical layout changes require confirmation of the exact generated SQL. Editing the selected operation clears this opt-in.")
                     .font(.caption).foregroundStyle(.orange)
             }
-            if model.draft.requiresDestructiveAuthoring && !model.destructiveAvailable {
-                Text("The destructive intent is retained. Reconnect with a helper advertising destructive structure authoring before Preview.").font(.caption).appSecondaryText()
+            if !model.destructiveDraftPermitted {
+                Text(model.mariaDBDropColumnAvailable ? "Review one independent column removal in its own draft." : "The destructive intent is retained. Reconnect with a helper advertising destructive structure authoring before Preview.").font(.caption).appSecondaryText()
             }
             if model.profile.engine != .sqlite && model.baseline?.dependencyProof != true {
                 Text("Complete dependency visibility is unavailable. Type widening and referenced-key removal are blocked; Preview reports the reason.")

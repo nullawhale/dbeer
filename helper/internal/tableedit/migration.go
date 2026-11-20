@@ -180,6 +180,18 @@ type MigrationCheckpointAdapter interface {
 	StructureBindMigrationCheckpoint(context.Context, Baseline, Plan, Draft, func(Target) (Baseline, error)) (Plan, error)
 }
 
+// A native adapter may prove that its additional reference metadata changed
+// exactly as planned and normalize only that evidence for the common check.
+type MigrationReferenceNormalizer interface {
+	StructureNormalizeMigrationReference(before, after, source Baseline, conditions []Condition) (Baseline, error)
+}
+
+// Verify the last fresh observation of the changed object before adopting it
+// as the next checkpoint. The adapter may already have verified an earlier read.
+type MigrationSourceVerifier interface {
+	StructureVerifyMigrationSource(before, after Baseline, conditions []Condition) bool
+}
+
 func migrationCheckpointBindingMatches(original, bound Plan) bool {
 	if original.AdvancedProof == nil || bound.AdvancedProof == nil || !reflect.DeepEqual(original.AdvancedProof.Targets, bound.AdvancedProof.Targets) {
 		return false
@@ -884,6 +896,8 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 	current := p.initial
 	acknowledged := 0
 	checkpointAdapter, hasCheckpointAdapter := a.(MigrationCheckpointAdapter)
+	referenceNormalizer, hasReferenceNormalizer := a.(MigrationReferenceNormalizer)
+	sourceVerifier, hasSourceVerifier := a.(MigrationSourceVerifier)
 	checkpointVerified := false
 	stop := func(state string) MigrationReply { outcome.State = state; return s.Status() }
 	for i, step := range p.Steps {
@@ -1032,6 +1046,10 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 			}
 			unit.Observed = append(unit.Observed, MigrationObservation{Target: observed.Target, Fingerprint: observed.Fingerprint, IdentityDigest: Fingerprint([]string{observed.Scope, observed.Identity, observed.Guard})})
 		}
+		if hasSourceVerifier && !sourceVerifier.StructureVerifyMigrationSource(before, next[key], prepared.Conditions) {
+			unit.Message = "The acknowledged source changed before its migration checkpoint could be verified. No next unit was dispatched."
+			return stop("partiallyApplied"), nil
+		}
 		covered := map[string]bool{}
 		special := prepared.AdvancedProof != nil || prepared.Reconstruction != nil && (prepared.Reconstruction.Method == "postgresql-advanced-copy" || prepared.Reconstruction.Method == "postgresql-native-cluster")
 		if special && hasCheckpointAdapter {
@@ -1061,7 +1079,12 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 			if prepared.ResultTarget != nil && other == migrationTarget(*prepared.ResultTarget) && other != key {
 				continue
 			}
-			if !migrationReference(current[other], next[other], before, step.Draft) {
+			observed := next[other]
+			var err error
+			if hasReferenceNormalizer {
+				observed, err = referenceNormalizer.StructureNormalizeMigrationReference(current[other], observed, before, prepared.Conditions)
+			}
+			if err != nil || !migrationReference(current[other], observed, before, step.Draft) {
 				unit.Message = "The acknowledged unit changed unselected captured metadata. Reconcile before continuing."
 				return stop("partiallyApplied"), nil
 			}

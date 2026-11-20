@@ -28,13 +28,13 @@ func TestMariaDBPartialStructureRefusesDeferredOperationsBeforeSQL(t *testing.T)
 	var cold Session
 	for _, d := range []tableedit.Draft{{AuthoringVersion: 4, AllowDestructive: true, DropTable: true}, {AuthoringVersion: 4, AllowDestructive: true, Changes: []tableedit.ColumnChange{{Name: "n", Type: &tableedit.DataType{Kind: "varchar", Length: 20}}}}, {AuthoringVersion: 5, AllowDestructive: true, Reconstruct: true}, {AuthoringVersion: 2, Columns: []tableedit.Column{{Name: "g", Type: tableedit.DataType{Kind: "integer"}, Nullable: true, Default: tableedit.Default{Kind: "none"}, Generated: &tableedit.Generation{Storage: "stored", Expression: "1"}}}}, {AuthoringVersion: 2, Columns: []tableedit.Column{{Name: "a", Type: tableedit.DataType{Kind: "bigint"}, Nullable: false, Default: tableedit.Default{Kind: "none"}, Identity: &tableedit.Identity{Kind: "autoIncrement"}}}}, {AuthoringVersion: 2, Changes: []tableedit.ColumnChange{{Name: "n", Generated: &tableedit.Generation{Storage: "stored", Expression: "1"}}}}, {AuthoringVersion: 2, Changes: []tableedit.ColumnChange{{Name: "n", Identity: &tableedit.Identity{Kind: "autoIncrement"}}}}} {
 		p, e := cold.StructurePrepare(context.Background(), b, d)
-		if e == nil || !strings.Contains(e.Error(), "deferred") || len(p.SQL) > 0 {
+		if e == nil || len(p.SQL) > 0 {
 			t.Fatal("deferred authoring intent reached native work")
 		}
 	}
 	p, e := cold.StructurePrepareMigration(context.Background(), b, tableedit.Draft{}, nil)
-	if e == nil || !strings.Contains(e.Error(), "deferred") || len(p.SQL) > 0 {
-		t.Fatal("deferred migration reached native work")
+	if e != errMariaDBMigrationScope || len(p.SQL) > 0 {
+		t.Fatal("out-of-scope migration reached native work")
 	}
 }
 
@@ -58,6 +58,23 @@ func TestMariaDBVirtualColumnPreviewRequiresNativeGenerationShape(t *testing.T) 
 	draft.Columns[0].Generated.Expression = "1) /*M! add column injected int */ AS (1"
 	if plan, err := cold.StructurePrepare(context.Background(), b, draft); err == nil || len(plan.SQL) != 0 {
 		t.Fatal("unbounded virtual generation expression reached native SQL")
+	}
+}
+
+func TestMariaDBGeneratedPrimaryKeyRefusesBeforeCreate(t *testing.T) {
+	b := mariaDBPartialStructureBaseline(t)
+	b.Target.Create = true
+	b.Columns = []tableedit.ObservedColumn{}
+	b.Facts.Table.Columns = sc.Complete[sc.Column](nil)
+	b.NativeDefinition = ""
+	draft := tableedit.Draft{AuthoringVersion: 2, Columns: []tableedit.Column{
+		{Name: "n", Type: tableedit.DataType{Kind: "integer"}, Default: tableedit.Default{Kind: "none"}},
+		{Name: "computed", Type: tableedit.DataType{Kind: "integer"}, Nullable: true, Default: tableedit.Default{Kind: "none"}, Generated: &tableedit.Generation{Storage: "stored", Expression: "`n` * 2"}},
+	}, Keys: []tableedit.KeyEdit{{Action: "add", Kind: "primary", Name: "PRIMARY", Columns: []string{"computed"}}}}
+	var cold Session
+	prepared, err := cold.StructurePrepare(context.Background(), b, draft)
+	if err == nil || !strings.Contains(err.Error(), "generated column") || len(prepared.SQL) != 0 {
+		t.Fatal("primary key on a generated column did not stop CREATE preparation")
 	}
 }
 

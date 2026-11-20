@@ -2,8 +2,27 @@ package mariadb
 
 import (
 	"dbeer/helper/internal/tableedit"
+	"strings"
 	"testing"
 )
+
+func TestMariaDBNativeRenameProjectsOnlyReviewedIndexColumnSlots(t *testing.T) {
+	base := tableedit.Baseline{Target: tableedit.Target{Schema: "s", Table: "t"}, NativeDefinition: "CREATE TABLE `t` (`id` int NOT NULL,`payload` varchar(20), PRIMARY KEY (`id`), KEY `id` USING BTREE (`payload`(2),`id` DESC) COMMENT 'id') ENGINE=InnoDB"}
+	next := "new_id"
+	condition := tableedit.Condition{Operation: tableedit.Operation{Kind: "renameColumn", Change: &tableedit.ColumnChange{Name: "id", RenameTo: &next}}}
+	after := base
+	after.NativeDefinition = "CREATE TABLE `t` (`new_id` int NOT NULL,`payload` varchar(20), PRIMARY KEY (`new_id`), KEY `id` USING BTREE (`payload`(2),`new_id` DESC) COMMENT 'id') ENGINE=InnoDB"
+	if !mariaDBNativeStructurePreserved(base, after, condition) {
+		t.Fatal("native rename did not project its reviewed primary and secondary key parts")
+	}
+	for _, drift := range [][2]string{{"KEY `id`", "KEY `new_id`"}, {"COMMENT 'id'", "COMMENT 'new_id'"}, {"`payload`(2)", "`payload`(3)"}, {"`new_id` DESC", "`id` DESC"}} {
+		unsafe := after
+		unsafe.NativeDefinition = strings.Replace(unsafe.NativeDefinition, drift[0], drift[1], 1)
+		if mariaDBNativeStructurePreserved(base, unsafe, condition) {
+			t.Fatal("native rename ignored an unreviewed index change")
+		}
+	}
+}
 
 func TestMariaDBNativeStructurePreservationOnlyReviewedSlots(t *testing.T) {
 	base := tableedit.Baseline{Target: tableedit.Target{Schema: "s", Table: "t"}, NativeDefinition: "CREATE TABLE `t` (`id` int(11) NOT NULL,`v` varchar(20) DEFAULT NULL COMMENT 'DEFAULT stays',KEY `kept` (`id`) KEY_BLOCK_SIZE=8) ENGINE=InnoDB ROW_FORMAT=COMPRESSED COMMENT='preserve'"}

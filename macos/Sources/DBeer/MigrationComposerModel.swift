@@ -46,8 +46,9 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         self.profile = profile; self.initialTarget = initialTarget; self.history = history; self.connect = connect; self.send = send; self.authorize = authorize
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.helperIsClosed = helperIsClosed; self.changed = changed
     }
+    var usesMariaDBScope: Bool { profile.engine == .mariadb }
     var editable: Bool { !isBusy && !closing && !invalidated && !reconciliationRequired && !retainedIntentNeedsReview && report == nil }
-    var canPreview: Bool { editable && objectEditor == nil && operationsAllowed() && draft.valid && !sessionUnavailable }
+    var canPreview: Bool { editable && objectEditor == nil && operationsAllowed() && draft.valid && !sessionUnavailable && draftFitsScope }
     var canApply: Bool { editable && objectEditor == nil && operationsAllowed() && preview != nil && !profile.policy.readOnly && !sessionUnavailable }
     var canReconcile: Bool { !isBusy && !closing && !invalidated && report != nil && operationsAllowed() && !sessionUnavailable }
     var canCheckStatus: Bool { !isBusy && !closing && !invalidated && executionSessionID != nil && executionSessionID == sessionID && operationsAllowed() }
@@ -55,6 +56,15 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
     var portableDraft: MigrationDraftDocument { .init(draft: draft) }
     var draftFileLabel: String? { draftFileURL.map { $0.lastPathComponent + (savedDocument == portableDraft ? " · Saved" : " · Edited") } }
     var exportablePlan: StructureMigrationPlan? { preview ?? report?.plan }
+
+    private var draftFitsScope: Bool {
+        guard usesMariaDBScope else { return true }
+        return draft.objects.allSatisfy { permitsTarget($0.target) && $0.draft.isMariaDBMigrationUnit(schema: $0.target.schema) } &&
+            draft.repairs.allSatisfy { permitsTarget($0.target) && ($0.replacement?.reference.map(permitsTarget) ?? true) }
+    }
+    func permitsTarget(_ target: StructureTarget) -> Bool {
+        !usesMariaDBScope || (!target.create && StructureTarget.sameIdentifier(target.schema, initialTarget.schema))
+    }
 
     func invalidate() { invalidated = true; preview = nil; objectEditor?.invalidate(); error = "The connection or catalog changed. Retained intent and reports are kept. Close and reopen with the current connection." }
     private func requireBinding() throws {
@@ -191,6 +201,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
     }
     func editObject(_ object: StructureMigrationObject?, target: StructureTarget) async {
         guard editable, target.valid, objectEditor == nil, object != nil || draft.objects.count < 16 else { return }
+        guard permitsTarget(target) else { error = "MariaDB migrations require existing tables in the selected database."; return }
         isBusy = true; error = nil; stopRequested = false
         defer { isBusy = false }
         do {
@@ -204,12 +215,19 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             await editor.load()
             try requireBinding()
             guard objectEditor === editor, editor.baseline != nil, !editor.invalidated else { throw ExecutionPolicyError(message: editor.error ?? "The table structure could not be loaded.") }
+            if usesMariaDBScope, editor.baseline?.advanced != nil {
+                throw ExecutionPolicyError(message: "MariaDB migrations require an ordinary InnoDB table.")
+            }
             if let object { editor.draft = object.draft }
         } catch { objectEditor = nil; editingObjectID = nil; self.error = error.localizedDescription }
     }
     func stageObject() {
         guard editable, let editor = objectEditor, editor.baseline != nil,
               StructureDraftDocument(engine: profile.engine, target: editor.target, draft: editor.draft).valid else { return }
+        guard !usesMariaDBScope || editor.draft.isMariaDBMigrationUnit(schema: editor.target.schema) else {
+            error = "Stage one column rename or foreign-key edit per MariaDB table."
+            return
+        }
         let value = StructureMigrationObject(id: editingObjectID ?? UUID().uuidString, target: editor.target, draft: editor.draft,
             after: draft.objects.first(where: { $0.id == editingObjectID })?.after ?? [])
         guard !draft.objects.contains(where: { $0.id != value.id && $0.target == value.target }) else { error = "That table is already selected. Edit its existing intent."; return }
@@ -220,6 +238,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
     func cancelObjectEditor() { guard !isBusy else { return }; objectEditor = nil; editingObjectID = nil }
     func loadRepairTarget(_ target: StructureTarget) async {
         guard editable, target.valid, !target.create else { return }
+        guard permitsTarget(target) else { error = "MariaDB foreign-key repair requires an owner in the selected database."; return }
         isBusy = true; error = nil; stopRequested = false; repairBaseline = nil
         defer { isBusy = false }
         do {
@@ -230,12 +249,19 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             let reply = try await send(.init(type: "structure.load", requestId: UUID().uuidString, sessionId: owner, queryId: query, structure: .init(target: target)))
             try requireBinding()
             guard let baseline = reply.structure?.baseline, baseline.target == target, baseline.engine == profile.engine.rawValue else { throw BackendTransportError(.invalidMessage) }
+            if usesMariaDBScope, baseline.advanced != nil {
+                throw ExecutionPolicyError(message: "MariaDB foreign-key repair requires an ordinary InnoDB owner.")
+            }
             repairBaseline = baseline
         } catch { self.error = error.localizedDescription }
     }
     func selectRepair(key: StructureKey) {
         guard editable, let baseline = repairBaseline, key.supported, key.kind == "foreign", draft.repairs.count < 16,
               !(draft.repairs.contains { $0.target == baseline.target && StructureTarget.sameIdentifier($0.key, key.name) }) else { return }
+        guard !usesMariaDBScope || key.reference.map(permitsTarget) == true else {
+            error = "MariaDB foreign-key repair requires both tables in the selected database."
+            return
+        }
         // A user selects the exact owner and key; loading never selects repairs.
         let replacement = StructureKeyEdit(action: "add", kind: "foreign", name: key.name, columns: key.columns,
             reference: key.reference, referenceColumns: key.referenceColumns, onUpdate: key.onUpdate, onDelete: key.onDelete)

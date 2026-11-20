@@ -6,12 +6,14 @@ struct TableStructureNewColumnEditor: View {
     let engine: DatabaseEngine
     let create: Bool
     var authoringAvailable = false
-    var mariaDBVirtualColumnsAvailable = false
+    var mariaDBGeneratedColumnsAvailable = false
     var mariaDBAutoIncrementCreateAvailable = false
     let canRemove: Bool
     let remove: () -> Void
     private var types: [String] { engine == .sqlite ? ["integer", "real", "text", "blob", "sqliteNumeric", "any"] : engine == .postgresql ? ["integer", "bigint", "boolean", "numeric", "varchar", "text"] : ["integer", "bigint", "numeric", "varchar", "text"] }
-    private var mariaDBVirtualColumn: Bool { engine == .mariadb && column.generated?.storage == "virtual" }
+    private var mariaDBFixedNullability: Bool {
+        engine == .mariadb && (column.generated.map { $0.storage != "none" } == true || column.identity?.kind == "autoIncrement")
+    }
 
     var body: some View {
         GroupBox(create ? "New Column \(number)" : "Append Column") {
@@ -25,7 +27,7 @@ struct TableStructureNewColumnEditor: View {
                     })) {
                         ForEach(types + (authoringAvailable && engine == .postgresql ? ["reference"] : []), id: \.self) { Text($0).tag($0) }
                     }.controlHover().frame(width: 165)
-                    Toggle("Allow NULL", isOn: $column.nullable).controlHover().disabled(!create || mariaDBVirtualColumn)
+                    Toggle("Allow NULL", isOn: $column.nullable).controlHover().disabled(!create || mariaDBFixedNullability)
                     if canRemove {
                         ControlIconButton(systemName: "minus.circle", action: remove)
                             .help("Remove this local new-column draft").accessibilityLabel("Remove new column")
@@ -50,15 +52,16 @@ struct TableStructureNewColumnEditor: View {
                 TableStructureDefaultEditor(selection: Binding(get: { column.default }, set: { column.default = $0 ?? .init(kind: "none") }),
                     engine: engine, allowsKeep: false, authoringAvailable: authoringAvailable)
                     .disabled(column.generated?.storage != nil && column.generated?.storage != "none" || column.identity?.kind != nil && column.identity?.kind != "none")
-                if authoringAvailable && (engine != .mariadb || mariaDBVirtualColumnsAvailable || column.generated != nil) {
+                if authoringAvailable && (engine != .mariadb || mariaDBGeneratedColumnsAvailable || column.generated != nil) {
                     TableStructureGenerationEditor(selection: Binding(get: { column.generated }, set: {
                         column.generated = $0
                         if let storage = $0?.storage, storage != "none" {
                             column.default = .init(kind: "none")
                             column.identity = nil
-                            if engine == .mariadb && storage == "virtual" { column.nullable = true }
+                            if engine == .mariadb { column.nullable = true }
                         }
-                    }), allowsKeep: false, allowsStored: engine != .mariadb, allowsVirtual: engine != .mariadb || mariaDBVirtualColumnsAvailable)
+                    }), allowsKeep: false, allowsStored: engine != .mariadb || (create && mariaDBGeneratedColumnsAvailable),
+                        allowsVirtual: engine != .mariadb || mariaDBGeneratedColumnsAvailable)
                 }
                 if authoringAvailable && create && (engine != .mariadb || mariaDBAutoIncrementCreateAvailable || column.identity != nil) {
                     TableStructureIdentityEditor(selection: Binding(get: { column.identity }, set: {

@@ -1,6 +1,7 @@
 import Foundation
 
-let structureMariaDBVirtualColumnsCapability = "tableStructureMariaDBVirtualColumnsV1"
+let structureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
+let structureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 let structureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
 
 // Exact typed table edits and immutable helper plan identities.
@@ -1076,12 +1077,27 @@ extension StructureColumnChange {
 extension StructureDraft {
     var hasDestructiveIntent: Bool { dropTable || (changes ?? []).contains { $0.requiresDestructiveAuthoring || (authoringVersion ?? 0) >= 4 && $0.type != nil } }
     var requiresDestructiveAuthoring: Bool { authoringVersion == 4 || hasDestructiveIntent }
+    var isMariaDBSingleColumnDrop: Bool {
+        authoringVersion == 4 && !dropTable && renameTable == nil && !hasReconstructionIntent && columns.isEmpty &&
+            (keys?.isEmpty ?? true) && (indexes?.isEmpty ?? true) && changes?.count == 1 &&
+            changes?.first?.drop == true && changes?.first?.destructiveIntentValid == true
+    }
 }
 extension StructureBaseline {
     var requiresDestructiveAuthoring: Bool { columns.contains { $0.unsigned != nil || $0.charset != nil || $0.collation != nil } }
 }
 extension StructurePlan {
     var requiresDestructiveAuthoring: Bool { droppedTarget || !consequences.isEmpty || !validationChecks.isEmpty }
+    func matchesMariaDBColumnDrop(_ draft: StructureDraft) -> Bool {
+        guard draft.isMariaDBSingleColumnDrop, let column = draft.changes?.first?.name, destructive == true,
+              !target.create, !droppedTarget, resultTarget == nil, validationChecks.isEmpty,
+              consequences.count == 1, consequences.first?.kind == "dataLoss", sql.count == 1 else { return false }
+        let object = target.table + "." + column
+        let quoted = { (identifier: String) in "`" + identifier.replacingOccurrences(of: "`", with: "``", options: .literal) + "`" }
+        let qualified = quoted(target.schema) + "." + quoted(target.table)
+        let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(qualified) DROP COLUMN \(quoted(column)), ALGORITHM=INSTANT, LOCK=NONE;"
+        return consequences.first?.object.utf8.elementsEqual(object.utf8) == true && sql[0].utf8.elementsEqual(expected.utf8)
+    }
 }
 extension StructureOutcome {
     var requiresDestructiveAuthoring: Bool { droppedTarget || observed?.requiresDestructiveAuthoring == true }
@@ -1122,7 +1138,7 @@ extension StructureDraft {
             (changes ?? []).allSatisfy { ($0.type?.scale ?? 0) <= maximum }
     }
 
-    func mariaDBColumnAuthoringPermitted(virtualColumnsSupported: Bool, autoIncrementCreateSupported: Bool) -> Bool {
+    func mariaDBColumnAuthoringPermitted(generatedColumnsSupported: Bool, allowStoredGeneration: Bool, autoIncrementCreateSupported: Bool) -> Bool {
         guard (changes ?? []).allSatisfy({ $0.generated == nil && $0.identity == nil }) else { return false }
         let identities = columns.filter { $0.identity != nil && $0.identity?.kind != "none" }
         if let identity = identities.first {
@@ -1132,7 +1148,8 @@ extension StructureDraft {
         }
         return columns.allSatisfy { column in
             guard let generation = column.generated, generation.storage != "none" else { return true }
-            return virtualColumnsSupported && generation.storage == "virtual" && column.nullable
+            return generatedColumnsSupported && column.nullable &&
+                (generation.storage == "virtual" || (allowStoredGeneration && generation.storage == "stored"))
         }
     }
 }

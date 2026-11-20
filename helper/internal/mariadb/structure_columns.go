@@ -2,21 +2,54 @@ package mariadb
 
 import (
 	"errors"
+	"strings"
 
 	"dbeer/helper/internal/mysql"
 	"dbeer/helper/internal/tableedit"
 )
 
-func mariaDBCheckNewGeneration(column tableedit.Column) error {
+func mariaDBCheckGeneratedPrimaryKey(b tableedit.Baseline, d tableedit.Draft) error {
+	generated := map[string]bool{}
+	if b.Facts != nil {
+		for _, column := range b.Facts.Table.Columns.Items {
+			if value := column.Generated.Value; value != nil && value.Kind != "none" {
+				generated[strings.ToLower(column.Ref.Name)] = true
+			}
+		}
+	}
+	for _, column := range d.Columns {
+		if column.Generated != nil && column.Generated.Storage != "none" {
+			generated[strings.ToLower(column.Name)] = true
+		}
+	}
+	for _, change := range d.Changes {
+		if change.RenameTo != nil && generated[strings.ToLower(change.Name)] {
+			generated[strings.ToLower(*change.RenameTo)] = true
+		}
+	}
+	for _, key := range d.Keys {
+		if key.Kind != "primary" || key.Action == "drop" {
+			continue
+		}
+		for _, name := range key.Columns {
+			if generated[strings.ToLower(name)] {
+				return errors.New("A MariaDB generated column cannot be part of a primary key.")
+			}
+		}
+	}
+	return nil
+}
+
+func mariaDBCheckNewGeneration(column tableedit.Column, create bool) error {
 	generated := column.Generated
 	if generated == nil || generated.Storage == "none" {
 		return nil
 	}
-	if generated.Storage != "virtual" {
-		return errors.New("MariaDB stored generated-column authoring is deferred; use separately reviewed native SQL.")
+	if generated.Storage != "virtual" && !(create && generated.Storage == "stored") {
+		return errors.New("MariaDB stored generated columns can be defined only when creating a new table in this workflow.")
 	}
 	if !column.Nullable {
-		return errors.New("A new MariaDB virtual generated column does not support explicit NOT NULL.")
+		return errors.New("A new MariaDB generated column does not support explicit NOT NULL.")
 	}
 	return nil
 }

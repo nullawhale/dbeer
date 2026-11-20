@@ -24,7 +24,9 @@ struct MigrationComposerView: View {
                 Spacer()
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
-            Text("Select each table intent and each external foreign-key repair independently. All targets use this profile and server. Preview reads metadata; Apply executes only the exact reviewed plan.")
+            Text(model.usesMariaDBScope
+                ? "Select a column rename and each affected foreign-key repair. MariaDB requires existing ordinary InnoDB tables in this database and a supporting index before restoring a key."
+                : "Select each table intent and each external foreign-key repair independently. All targets use this profile and server. Preview reads metadata; Apply executes only the exact reviewed plan.")
                 .font(.caption).appSecondaryText()
             files
             ScrollView {
@@ -60,7 +62,7 @@ struct MigrationComposerView: View {
             repairSchema.wrappedValue = initialTarget.schema
         }
         .sheet(item: Binding(get: { model.objectEditor }, set: { if $0 == nil { model.cancelObjectEditor() } })) { editor in
-            MigrationObjectIntentView(editor: editor, stage: model.stageObject, cancel: model.cancelObjectEditor)
+            MigrationObjectIntentView(editor: editor, usesMariaDBScope: model.usesMariaDBScope, stage: model.stageObject, cancel: model.cancelObjectEditor)
         }
         .confirmationDialog("Close this migration composer? Save portable intent and execution reports if they are needed after this workspace session.", isPresented: confirmClose.projectedValue) {
             Button("Close", role: .destructive, action: close)
@@ -93,9 +95,9 @@ struct MigrationComposerView: View {
         GroupBox("Selected object intent (\(model.draft.objects.count)/16)") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    TextField("Exact schema/database", text: objectSchema.projectedValue).textFieldStyle(.roundedBorder)
+                    TextField("Exact schema/database", text: objectSchema.projectedValue).textFieldStyle(.roundedBorder).disabled(model.usesMariaDBScope)
                     TextField("Exact table name", text: objectTable.projectedValue).textFieldStyle(.roundedBorder)
-                    Toggle("Create", isOn: createObject.projectedValue).controlHover().fixedSize()
+                    if !model.usesMariaDBScope { Toggle("Create", isOn: createObject.projectedValue).controlHover().fixedSize() }
                     Button("Load & Edit Object…") {
                         Task { await model.editObject(nil, target: .init(schema: objectSchema.wrappedValue, table: objectTable.wrappedValue, create: createObject.wrappedValue)) }
                     }.controlHover().disabled(!model.editable || model.draft.objects.count >= 16 || objectSchema.wrappedValue.isEmpty || objectTable.wrappedValue.isEmpty)
@@ -134,7 +136,7 @@ struct MigrationComposerView: View {
                 Text("Load an exact external owner, then choose each foreign key explicitly. Loading a table never chooses, drops or replaces a dependency. Unselected incoming dependencies block Preview.")
                     .font(.caption).appSecondaryText()
                 HStack {
-                    TextField("External owner schema/database", text: repairSchema.projectedValue).textFieldStyle(.roundedBorder)
+                    TextField("External owner schema/database", text: repairSchema.projectedValue).textFieldStyle(.roundedBorder).disabled(model.usesMariaDBScope)
                     TextField("External owner table", text: repairTable.projectedValue).textFieldStyle(.roundedBorder)
                     Button("Load Owner") { Task { await model.loadRepairTarget(.init(schema: repairSchema.wrappedValue, table: repairTable.wrappedValue, create: false)) } }
                         .controlHover().disabled(!model.editable || repairSchema.wrappedValue.isEmpty || repairTable.wrappedValue.isEmpty)
@@ -225,8 +227,12 @@ struct MigrationComposerView: View {
 
 private struct MigrationObjectIntentView: View {
     @ObservedObject var editor: TableStructureEditorModel
+    let usesMariaDBScope: Bool
     let stage: () -> Void
     let cancel: () -> Void
+    private var columnName = SwiftUI.State(initialValue: "")
+    private var newName = SwiftUI.State(initialValue: "")
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Migration Object Intent").font(.title2)
@@ -235,12 +241,37 @@ private struct MigrationObjectIntentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let baseline = editor.baseline { DisclosureGroup("Loaded current structure") { TableStructureBaselineDetails(baseline: baseline) } }
-                    TableStructureDraftFields(model: editor, allowCrossDatabase: true)
+                    if usesMariaDBScope {
+                        TextField("Existing column name", text: columnName.projectedValue).textFieldStyle(.roundedBorder)
+                        TextField("New column name", text: newName.projectedValue).textFieldStyle(.roundedBorder)
+                    } else {
+                        TableStructureDraftFields(model: editor, allowCrossDatabase: true)
+                    }
                     if let error = editor.error { Text(error).foregroundStyle(.orange) }
                 }
             }.frame(minHeight: 260, idealHeight: 490, maxHeight: 620)
-            HStack { Spacer(); Button("Cancel", action: cancel).controlHover().keyboardShortcut(.cancelAction); Button("Stage Object Intent", action: stage).controlHover() }
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).controlHover().keyboardShortcut(.cancelAction)
+                Button("Stage Object Intent") {
+                    if usesMariaDBScope {
+                        editor.draft = .init(columns: [], changes: [.init(name: columnName.wrappedValue, renameTo: newName.wrappedValue)], authoringVersion: 2)
+                    }
+                    stage()
+                }.controlHover().disabled(usesMariaDBScope && !canStageRename)
+            }
         }.padding(20).frame(width: 850).interactiveDismissDisabled()
+            .onAppear {
+                if usesMariaDBScope, let change = editor.draft.changes?.first {
+                    columnName.wrappedValue = change.name
+                    newName.wrappedValue = change.renameTo ?? ""
+                }
+            }
+    }
+    private var canStageRename: Bool {
+        StructureTarget.identifier(newName.wrappedValue) &&
+            !StructureTarget.sameIdentifier(columnName.wrappedValue, newName.wrappedValue) &&
+            editor.baseline?.columns.contains { StructureTarget.sameIdentifier(columnName.wrappedValue, $0.name) } == true
     }
 }
 

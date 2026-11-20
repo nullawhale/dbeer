@@ -147,6 +147,19 @@ struct StructureMigrationPlan: Codable, Equatable, Sendable {
     var `risks`: [String]
     var `destructive`: Bool
 }
+
+extension StructureDraft {
+    func isMariaDBMigrationUnit(schema: String) -> Bool {
+        guard columns.isEmpty, (indexes ?? []).isEmpty, renameTable == nil, !requiresDestructiveAuthoring,
+              !requiresReconstructionAuthoring, (changes?.count ?? 0) + (keys?.count ?? 0) == 1 else { return false }
+        if let change = changes?.first {
+            return change.renameTo != nil && change == StructureColumnChange(name: change.name, renameTo: change.renameTo)
+        }
+        guard let key = keys?.first, key.kind == "foreign" else { return false }
+        return key.action == "drop" || (key.action == "add" && key.reference.map { StructureTarget.sameIdentifier(schema, $0.schema) } == true)
+    }
+}
+
 extension StructureMigrationPlan {
     private enum CodingKeys: String, CodingKey { case `id`, `digest`, `engine`, `draft`, `baselines`, `steps`, `risks`, `destructive` }
     init(from decoder: any Decoder) throws {
@@ -300,6 +313,10 @@ extension StructureMigrationPlan {
     var valid: Bool {
         guard migrationID(id), StructureBaseline.digest(digest), ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine), draft.valid, !baselines.isEmpty, baselines.count <= 32, baselines.allSatisfy(\.valid), baselines.allSatisfy({ $0.engine == engine }), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count, risks.count <= 64, risks.allSatisfy({ migrationText($0) }) else { return false }
         guard (StructureTarget.intentBytes(self)?.count ?? Int.max) <= 6 * 1_048_576 else { return false }
+        if engine == "mariadb" {
+            guard steps.allSatisfy({ !$0.target.create && !$0.atomic && $0.sql.count == 1 &&
+                $0.draft.isMariaDBMigrationUnit(schema: $0.target.schema) }) else { return false }
+        }
         let ids = Set(draft.objects.map(\.id) + draft.repairs.map(\.id))
         let targets = baselines.map { migrationTargetKey($0.target) }
         guard Set(targets).count == targets.count, steps.allSatisfy({ ids.contains($0.objectId) }), steps.flatMap(\.sql).reduce(0, { $0 + $1.utf8.count }) <= 1_048_576 else { return false }

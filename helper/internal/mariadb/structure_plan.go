@@ -43,7 +43,7 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 				return nil, nil, tableedit.ErrInvalid
 			}
 		}
-		if err := mariaDBCheckNewGeneration(c); err != nil {
+		if err := mariaDBCheckNewGeneration(c, b.Target.Create); err != nil {
 			return nil, nil, err
 		}
 		x, e := mariaDBStructureColumn(c)
@@ -68,16 +68,16 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 func (s *Session) StructurePrepare(ctx context.Context, b tableedit.Baseline, d tableedit.Draft) (tableedit.Prepared, error) {
 	return s.prepareMariaDBStructure(ctx, b, d, func(t tableedit.Target) (tableedit.Baseline, error) { return s.StructureLoad(ctx, t) }, false)
 }
-func (s *Session) StructurePrepareMigration(ctx context.Context, b tableedit.Baseline, d tableedit.Draft, load func(tableedit.Target) (tableedit.Baseline, error)) (tableedit.Prepared, error) {
-	return tableedit.Prepared{}, errors.New("Guarded MariaDB multi-table migrations are deferred in this partial implementation. Use separately reviewed native SQL; no repair is generated.")
-}
 func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Baseline, d tableedit.Draft, load func(tableedit.Target) (tableedit.Baseline, error), migration bool) (tableedit.Prepared, error) {
 	out := tableedit.Prepared{Risks: []string{mariaDBDDLRisk, "Preview reads catalog metadata and validates expression boundaries; authored defaults and generated expressions execute only during Apply or subsequent native writes."}, ResultTarget: tableedit.ResultTarget(b.Target, d), DroppedTarget: d.DropTable}
 	if b.Engine != "mariadb" || !tableedit.ValidBaseline(b) || d.ValidateForEngine("mariadb") != nil {
 		return out, tableedit.ErrInvalid
 	}
 	if d.NeedsAuthoringV4() {
-		return out, errors.New("Destructive column/table removal and type/encoding conversion are deferred for MariaDB. Use separately reviewed native SQL.")
+		if migration || !d.AllowDestructive || d.AuthoringVersion != 4 || d.DropTable || d.RenameTable != nil ||
+			len(d.Columns)+len(d.Keys)+len(d.Indexes) != 0 || len(d.Changes) != 1 || !d.Changes[0].Drop {
+			return out, errors.New("MariaDB can review one independent column removal at a time. Table removal, type or encoding conversion, and mixed destructive drafts are deferred.")
+		}
 	}
 	for _, mode := range strings.Split(mariaDBStructureMode(b), ",") {
 		if mode == "EMPTY_STRING_IS_NULL" || mode == "ORACLE" {
@@ -92,7 +92,7 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		return out, err
 	}
 	for _, column := range d.Columns {
-		if err := mariaDBCheckNewGeneration(column); err != nil {
+		if err := mariaDBCheckNewGeneration(column, b.Target.Create); err != nil {
 			return out, err
 		}
 	}
@@ -100,6 +100,9 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		if change.Generated != nil || change.Identity != nil {
 			return out, errors.New("Generated-column and AUTO_INCREMENT authoring are deferred in this partial MariaDB workflow; use separately reviewed native SQL.")
 		}
+	}
+	if err := mariaDBCheckGeneratedPrimaryKey(b, d); err != nil {
+		return out, err
 	}
 	if b.Advanced != nil {
 		return out, errors.New("This native storage, partition or history kind needs its operation-specific preservation proof before this planner can prepare changes.")
@@ -110,8 +113,11 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		}
 	}
 	for _, column := range d.Columns {
-		if column.Generated != nil && column.Generated.Storage == "virtual" {
-			out.Risks = append(out.Risks, "MariaDB computes virtual columns from the reviewed expressions. Preview does not evaluate them. When appending, ALGORITHM=NOCOPY forbids a table rebuild and MariaDB can reject the operation.")
+		if column.Generated != nil && column.Generated.Storage != "none" {
+			out.Risks = append(out.Risks, "MariaDB computes generated values from the reviewed expressions. Preview does not evaluate them. Stored generated values occupy table storage.")
+			if !b.Target.Create {
+				out.Risks = append(out.Risks, "When appending a virtual column, ALGORITHM=NOCOPY forbids a table rebuild and MariaDB can reject the operation.")
+			}
 			break
 		}
 	}
@@ -140,6 +146,11 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	ops, refs, e := planner(b, d, "mariadb", load)
 	if e != nil {
 		return out, e
+	}
+	if d.NeedsAuthoringV4() {
+		if err := mariaDBCheckDropColumn(b, d.Changes[0].Name); err != nil {
+			return out, err
+		}
 	}
 	ops = mariaDBIdentityOperations(ops, identityEnable)
 	for _, edit := range d.Keys {
@@ -199,8 +210,9 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 			}
 			sql = mariaDBAppendColumnSQL(q, v, *op.Column)
 		case "dropColumn":
-			sql = "ALTER TABLE " + q + " DROP COLUMN " + QuoteIdentifier(op.Change.Name) + ";"
-			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "dataLoss", Object: b.Target.Table + "." + op.Change.Name, Message: "The selected column and all of its stored values are permanently removed after native acknowledgement."})
+			sql = "ALTER TABLE " + q + " DROP COLUMN " + QuoteIdentifier(op.Change.Name) + ", ALGORITHM=INSTANT, LOCK=NONE;"
+			out.Risks = append(out.Risks, "ALGORITHM=INSTANT prohibits a table rebuild and has no fallback. The server may still need brief metadata locks. Old bytes can remain in the tablespace; the operation does not erase them.")
+			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "dataLoss", Object: b.Target.Table + "." + op.Change.Name, Message: "The selected column and its existing values become unavailable to SQL after native acknowledgement."})
 		case "dropTable":
 			sql = "DROP TABLE " + q + ";"
 			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "dataLoss", Object: b.Target.Table, Message: "The complete target table and its rows are permanently removed after native acknowledgement."})

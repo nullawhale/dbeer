@@ -26,12 +26,14 @@ struct MariaDBNativeAdmissionTests {
         .init(host: "synthetic.invalid", port: engine.defaultPort, database: "synthetic", user: "synthetic", password: "",
               sslMode: "disable", engine: engine, sqlite: engine == .sqlite ? .init(path: "/synthetic/unused.sqlite") : nil)
     }
-    private func client(baselineScale: Int = 30, mariaDBVirtualColumns: Bool = false, mariaDBAutoIncrementCreate: Bool = false) -> BackendClient {
+    private func client(baselineScale: Int = 30, mariaDBGeneratedColumns: Bool = false, mariaDBAutoIncrementCreate: Bool = false,
+                        mariaDBDropColumn: Bool = false) -> BackendClient {
         BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json,sys
         cap='tableStructurePhysicalV1';owners={};serial=0;scale=int(sys.argv[1])
-        virtual=sys.argv[2]=='1';virtual_cap='tableStructureMariaDBVirtualColumnsV1'
+        virtual=sys.argv[2]=='1';virtual_cap='tableStructureMariaDBGeneratedColumnsV1'
         identity=sys.argv[3]=='1';identity_cap='tableStructureMariaDBAutoIncrementCreateV1'
+        drop=sys.argv[4]=='1';drop_cap='tableStructureMariaDBDropColumnV1'
         def send(v): print(json.dumps(v),flush=True)
         for line in sys.stdin:
             c=json.loads(line);typ=c['type'];base=dict(requestId=c['requestId'])
@@ -42,6 +44,7 @@ struct MariaDBNativeAdmissionTests {
                 caps=[cap] if engine!='sqlite' else []
                 if virtual and engine=='mariadb' and serial==1:caps.append(virtual_cap)
                 if identity and engine=='mariadb' and serial==1:caps.append(identity_cap)
+                if drop and engine=='mariadb' and serial==1:caps.append(drop_cap)
                 send(dict(base,type='connect.result',sessionId=session,engine=engine,transactionStatus='idle',connected=True,capabilities=caps));continue
             base['sessionId']=c['sessionId']
             if typ=='disconnect':send(dict(base,type='disconnect.ack'));continue
@@ -54,7 +57,7 @@ struct MariaDBNativeAdmissionTests {
                 baseline=dict(id='baseline',target=c['structure']['target'],engine=owners[c['sessionId']],fingerprint='a'*64,columns=[column],limitations=[])
                 send(dict(base,type=typ+'.result',connected=True,transactionStatus='idle',structure=dict(baseline=baseline)));continue
             send(dict(base,type='error',category='syntheticPreviewReached',message='Typed preview reached private peer',connected=True,outcomeUnknown=False,sqlNotExecuted=True))
-        """, String(baselineScale), mariaDBVirtualColumns ? "1" : "0", mariaDBAutoIncrementCreate ? "1" : "0"])
+        """, String(baselineScale), mariaDBGeneratedColumns ? "1" : "0", mariaDBAutoIncrementCreate ? "1" : "0", mariaDBDropColumn ? "1" : "0"])
     }
     private func expectPreview(_ client: BackendClient, _ command: BackendCommand, admitted: Bool) async throws {
         if admitted {
@@ -127,8 +130,8 @@ struct MariaDBNativeAdmissionTests {
     }
 
     @Test(arguments: [true, false])
-    func mariaDBVirtualColumnsRequireTheirOwnLiveCapability(_ supported: Bool) async throws {
-        let client = client(mariaDBVirtualColumns: supported)
+    func mariaDBGeneratedColumnsRequireTheirOwnLiveCapability(_ supported: Bool) async throws {
+        let client = client(mariaDBGeneratedColumns: supported)
         do {
             try await client.start()
             let session = try #require(await client.request(.connect(settings(.mariadb))).sessionId)
@@ -140,7 +143,8 @@ struct MariaDBNativeAdmissionTests {
             try await expectPreview(client, preview(session: otherSession, draft: draft), admitted: false)
             var stored = draft
             stored.columns[0].generated?.storage = "stored"
-            try await expectPreview(client, preview(session: session, draft: stored), admitted: false)
+            try await expectPreview(client, preview(session: session, draft: stored), admitted: supported)
+            #expect(!stored.mariaDBColumnAuthoringPermitted(generatedColumnsSupported: supported, allowStoredGeneration: false, autoIncrementCreateSupported: false))
             let existing = StructureDraft(columns: [], changes: [.init(name: "total", generated: column.generated)], authoringVersion: 2)
             try await expectPreview(client, preview(session: session, draft: existing), admitted: false)
             #expect(await client.shutdown().acknowledged)
@@ -148,8 +152,48 @@ struct MariaDBNativeAdmissionTests {
     }
 
     @Test(arguments: [true, false])
+    func mariaDBColumnDropCapabilityAdmitsOnlyOneIndependentDrop(_ supported: Bool) async throws {
+        let client = client(mariaDBDropColumn: supported)
+        do {
+            try await client.start()
+            let session = try #require(await client.request(.connect(settings(.mariadb))).sessionId)
+            let other = try #require(await client.request(.connect(settings(.mariadb))).sessionId)
+            let exact = StructureDraft(columns: [], changes: [.init(name: "unused", drop: true)], allowDestructive: true, authoringVersion: 4)
+            try await expectPreview(client, preview(session: session, draft: exact), admitted: supported)
+            try await expectPreview(client, preview(session: other, draft: exact), admitted: false)
+            var mixed = exact
+            mixed.changes?.append(.init(name: "other", drop: true))
+            var unselected = exact
+            unselected.allowDestructive = nil
+            let table = StructureDraft(columns: [], allowDestructive: true, authoringVersion: 4, dropTable: true)
+            let conversion = StructureDraft(columns: [], changes: [.init(name: "unused", type: .init(kind: "text"))], allowDestructive: true, authoringVersion: 4)
+            for draft in [mixed, unselected, table, conversion] {
+                try await expectPreview(client, preview(session: session, draft: draft), admitted: false)
+            }
+            #expect(await client.shutdown().acknowledged)
+        } catch { _ = await client.shutdown(); throw error }
+    }
+
+    @Test func mariaDBColumnDropReplyCannotSubstituteTheDropTargetOrAddValidation() {
+        let draft = StructureDraft(columns: [], changes: [.init(name: "quoted`name", drop: true)], allowDestructive: true, authoringVersion: 4)
+        let exact = StructurePlan(id: "plan", baselineId: "baseline", digest: String(repeating: "0", count: 64), target: target,
+            sql: ["SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `fixture`.`owned` DROP COLUMN `quoted``name`, ALGORITHM=INSTANT, LOCK=NONE;"],
+            risks: [], destructive: true, consequences: [.init(kind: "dataLoss", object: "owned.quoted`name", message: "Explicit removal.")])
+        #expect(exact.matchesMariaDBColumnDrop(draft))
+        var otherSQL = exact
+        otherSQL.sql[0] = "DROP TABLE `fixture`.`owned`;"
+        #expect(!otherSQL.matchesMariaDBColumnDrop(draft))
+        var validation = exact
+        validation.validationChecks = [.init(id: "synthetic", summary: "Unrelated check", risks: [], unavailableReason: "Unavailable.")]
+        #expect(!validation.matchesMariaDBColumnDrop(draft))
+        var otherColumn = draft
+        otherColumn.changes?[0].name = "other"
+        #expect(!exact.matchesMariaDBColumnDrop(otherColumn))
+    }
+
+    @Test(arguments: [true, false])
     func mariaDBCreateIdentityRequiresItsOwnCapabilityAndExplicitKey(_ supported: Bool) async throws {
-        let client = client(mariaDBVirtualColumns: true, mariaDBAutoIncrementCreate: supported)
+        let client = client(mariaDBGeneratedColumns: true, mariaDBAutoIncrementCreate: supported)
         do {
             try await client.start()
             let session = try #require(await client.request(.connect(settings(.mariadb))).sessionId)

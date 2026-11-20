@@ -261,6 +261,11 @@ actor BackendClient {
     private func supportsDestructiveStructure(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         destructiveStructureSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains("tableStructureDestructiveV1") == true
     }
+    private func admitsMariaDBColumnDrop(_ command: BackendCommand) -> Bool {
+        guard command.type == "structure.preview", let session = command.sessionId, sessionEngines[session] == .mariadb,
+              sessionCapabilities[session]?.contains(structureMariaDBDropColumnCapability) == true else { return false }
+        return command.structure?.draft?.isMariaDBSingleColumnDrop == true
+    }
     private func supportsReconstruction(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         reconstructionSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains("tableStructureReconstructionV1") == true
     }
@@ -523,12 +528,14 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
             if command.structure?.draft?.requiresDestructiveAuthoring == true || command.structure?.draft?.authoringVersion == 4 || command.type == "structure.validate",
-               !supportsDestructiveStructure(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
+               !supportsDestructiveStructure(sessionId: command.sessionId), !admitsMariaDBColumnDrop(command) { throw BackendRequestError.invalidCommand }
             // Only a live MariaDB owner admits its extensions; unknown owners retain legacy syntax.
             let engine = command.sessionId.flatMap { sessionEngines[$0] }
             if engine == .mariadb, let draft = command.structure?.draft {
                 let capabilities = command.sessionId.flatMap { sessionCapabilities[$0] } ?? []
-                guard draft.mariaDBColumnAuthoringPermitted(virtualColumnsSupported: capabilities.contains(structureMariaDBVirtualColumnsCapability),
+                // The helper binds stored generation to the loaded create target.
+                guard draft.mariaDBColumnAuthoringPermitted(generatedColumnsSupported: capabilities.contains(structureMariaDBGeneratedColumnsCapability),
+                                                           allowStoredGeneration: true,
                     autoIncrementCreateSupported: capabilities.contains(structureMariaDBAutoIncrementCreateCapability)) else { throw BackendRequestError.invalidCommand }
             }
             guard command.structure?.valid(for: command.type) == true,
@@ -1027,7 +1034,12 @@ actor BackendClient {
                 if reply.structure?.baseline?.requiresIndexAuthoring == true || reply.structure?.outcome?.observed?.requiresIndexAuthoring == true {
                     guard indexAuthoringAdmitted else { throw BackendTransportError(.invalidMessage) }
                 }
-                if reply.structure?.baseline?.requiresDestructiveAuthoring == true || reply.structure?.plan?.requiresDestructiveAuthoring == true || reply.structure?.outcome?.requiresDestructiveAuthoring == true || reply.structure?.validation != nil {
+                if reply.structure?.baseline?.requiresDestructiveAuthoring == true || reply.structure?.outcome?.requiresDestructiveAuthoring == true || reply.structure?.validation != nil {
+                    guard destructiveStructureAdmitted else { throw BackendTransportError(.invalidMessage) }
+                }
+                if admitsMariaDBColumnDrop(command), let draft = command.structure?.draft {
+                    guard reply.structure?.plan?.matchesMariaDBColumnDrop(draft) == true else { throw BackendTransportError(.invalidMessage) }
+                } else if reply.structure?.plan?.requiresDestructiveAuthoring == true {
                     guard destructiveStructureAdmitted else { throw BackendTransportError(.invalidMessage) }
                 }
                 if let validation = command.structure?.validation {

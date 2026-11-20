@@ -25,7 +25,7 @@ struct TableStructureDraftFields: View {
             }
             ForEach(model.draft.columns.indices, id: \.self) { i in
                 TableStructureNewColumnEditor(column: columnBinding(i), number: i + 1, engine: model.profile.engine,
-                    create: model.create, authoringAvailable: model.authoringAvailable, mariaDBVirtualColumnsAvailable: model.mariaDBVirtualColumnsAvailable,
+                    create: model.create, authoringAvailable: model.authoringAvailable, mariaDBGeneratedColumnsAvailable: model.mariaDBGeneratedColumnsAvailable,
                     mariaDBAutoIncrementCreateAvailable: model.mariaDBAutoIncrementCreateAvailable, canRemove: !model.create || model.draft.columns.count > 1) {
                     guard canEdit, model.draft.columns.indices.contains(i) else { return }
                     let removed = model.draft.columns.remove(at: i)
@@ -36,7 +36,7 @@ struct TableStructureDraftFields: View {
                 }
             }
             if !model.mariaDBColumnAuthoringPermitted {
-                Text(model.mariaDBAutoIncrementCreateAvailable ? "MariaDB Preview supports new nullable virtual columns and one AUTO_INCREMENT column with an explicit single-column primary key. Review any unsupported generation or identity intent." : model.mariaDBVirtualColumnsAvailable ? "MariaDB Preview supports generation for new nullable virtual columns. Remove stored generation, identity, or generation changes to existing columns to continue." : "Remove generation and identity changes from this draft to use it with the connected MariaDB helper.")
+                Text(model.mariaDBAutoIncrementCreateAvailable ? "A new MariaDB table supports nullable virtual and stored generated columns and one AUTO_INCREMENT with an explicit single-column primary key." : model.mariaDBGeneratedColumnsAvailable ? "Append supports nullable virtual generated columns. Remove stored generation, identity, and changes to existing generated columns." : "Remove generation and identity changes from this draft to use it with the connected MariaDB helper.")
                     .font(.caption).appSecondaryText()
             }
             if model.create {

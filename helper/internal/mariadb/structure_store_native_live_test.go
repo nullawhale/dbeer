@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func TestMariaDBNormalStructureStoreVirtualColumnsLive(t *testing.T) {
+func TestMariaDBNormalStructureStoreGeneratedColumnsLive(t *testing.T) {
 	s := dataIntegrationSession(t)
 	schema := dataIntegrationSettings(t).Database
 	name := fmt.Sprintf("g1_virtual_%d", time.Now().UnixNano())
@@ -32,7 +32,7 @@ func TestMariaDBNormalStructureStoreVirtualColumnsLive(t *testing.T) {
 		}
 		preview, err := store.PreviewContext(context.Background(), s, loaded.Baseline.ID, tableedit.Draft{AuthoringVersion: 2, Columns: columns})
 		if err != nil || preview.Plan == nil || len(preview.Plan.SQL) != 1 || !strings.HasSuffix(preview.Plan.SQL[0], sqlSuffix) || !preview.Plan.Destructive {
-			t.Fatalf("virtual column did not produce exact explicitly reviewed DDL: %v", err)
+			t.Fatalf("generated column did not produce exact explicitly reviewed DDL: %v", err)
 		}
 		p := preview.Plan
 		result, err := store.Apply(context.Background(), s, tableedit.Apply{ExecutionID: tableedit.Token(), PlanID: p.ID, Digest: p.Digest})
@@ -46,17 +46,21 @@ func TestMariaDBNormalStructureStoreVirtualColumnsLive(t *testing.T) {
 			t.Fatalf("apply preservation: %s", step.Message)
 		}
 	}
-	run([]tableedit.Column{column("n", nil), column("doubled", &tableedit.Generation{Storage: "virtual", Expression: "`n` * 2"})}, " VIRTUAL) ENGINE=InnoDB;")
+	run([]tableedit.Column{
+		column("n", nil),
+		column("doubled", &tableedit.Generation{Storage: "virtual", Expression: "`n` * 2"}),
+		column("tripled", &tableedit.Generation{Storage: "stored", Expression: "`n` * 3"}),
+	}, " STORED) ENGINE=InnoDB;")
 	dataRun(t, s, "INSERT INTO "+q+" (`n`) VALUES (21), (NULL)")
 	target.Create = false
 	run([]tableedit.Column{column("shifted", &tableedit.Generation{Storage: "virtual", Expression: "`n` + 2"})}, " VIRTUAL, ALGORITHM=NOCOPY;")
-	result := dataRun(t, s, "SELECT n, doubled, shifted FROM "+q+" ORDER BY n")
-	if len(result.Rows) != 2 || !reflect.DeepEqual(result.Rows[0], []*string{nil, nil, nil}) {
-		t.Fatal("virtual column changed retained NULL row")
+	result := dataRun(t, s, "SELECT n, doubled, tripled, shifted FROM "+q+" ORDER BY n")
+	if len(result.Rows) != 2 || !reflect.DeepEqual(result.Rows[0], []*string{nil, nil, nil, nil}) {
+		t.Fatal("generated column changed retained NULL row")
 	}
-	for i, value := range []string{"21", "42", "23"} {
+	for i, value := range []string{"21", "42", "63", "23"} {
 		if result.Rows[1][i] == nil || *result.Rows[1][i] != value {
-			t.Fatal("virtual column altered original or computed the wrong result")
+			t.Fatal("generated column altered original or computed the wrong result")
 		}
 	}
 }

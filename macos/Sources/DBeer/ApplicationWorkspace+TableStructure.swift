@@ -71,10 +71,12 @@ extension ApplicationWorkspace {
                 return try await self.authorizeOperations([.init(type: "structure.apply", structure: apply)],
                     sessionID: session, profile: profile, client: client,
                     generatedPreview: plan.sql.joined(separator: "\n") + "\n\n" + plan.risks.joined(separator: "\n"))
-            }, bindingIsCurrent: current, authoringSupported: { [weak service] in service?.capabilities.contains("tableStructureAuthoringV2") == true }, indexAuthoringSupported: { [weak service] in service?.capabilities.contains("tableStructureIndexAuthoringV1") == true }, destructiveSupported: { [weak service] in service?.capabilities.contains("tableStructureDestructiveV1") == true }, reconstructionSupported: { [weak service] in service?.capabilities.contains("tableStructureReconstructionV1") == true }, mariaDBVirtualColumnsSupported: { [weak service] in
-                service?.capabilities.contains(structureMariaDBVirtualColumnsCapability) == true
+            }, bindingIsCurrent: current, authoringSupported: { [weak service] in service?.capabilities.contains("tableStructureAuthoringV2") == true }, indexAuthoringSupported: { [weak service] in service?.capabilities.contains("tableStructureIndexAuthoringV1") == true }, destructiveSupported: { [weak service] in service?.capabilities.contains("tableStructureDestructiveV1") == true }, reconstructionSupported: { [weak service] in service?.capabilities.contains("tableStructureReconstructionV1") == true }, mariaDBGeneratedColumnsSupported: { [weak service] in
+                service?.capabilities.contains(structureMariaDBGeneratedColumnsCapability) == true
             }, mariaDBAutoIncrementCreateSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBAutoIncrementCreateCapability) == true
+            }, mariaDBDropColumnSupported: { [weak service] in
+                service?.capabilities.contains(structureMariaDBDropColumnCapability) == true
             }, confirmPlan: { [weak self] plan, _ in
                 guard let self, current() else { return false }
                 let consequences = plan.consequences.map { $0.object + ": " + $0.message }

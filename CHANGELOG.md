@@ -3,9 +3,12 @@
 ## Unreleased
 
 - Extend the native MariaDB adapter with reviewed updates from eligible
-  single-table SQL results, new virtual generated columns, atomic creation of
+  single-table SQL results, new virtual and stored generated columns, atomic creation of
   an AUTO_INCREMENT primary key, and reviewed online creation and removal of
   plain non-unique InnoDB indexes.
+- Review independent column removal and selected same-schema foreign-key
+  repair around a column rename in MariaDB. Retain acknowledgements and stop
+  before subsequent statements when observed metadata differs from the plan.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

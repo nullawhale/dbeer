@@ -65,10 +65,12 @@ cannot undo earlier acknowledged work. Lost acknowledgements require reconciliat
 without automatic retry or replay. Bounded metadata observations cannot close every
 concurrent DDL/DML race.
 
-New nullable virtual generated columns can be created or appended through
-Structure Preview. Append requires `ALGORITHM=NOCOPY`. A new InnoDB table can
-create one `AUTO_INCREMENT` integer together with its explicit single-column
-primary key in the same reviewed statement.
+Structure Preview supports nullable virtual and stored generated columns on new
+tables. Append supports virtual generation with `ALGORITHM=NOCOPY`. A new InnoDB
+table can create one `AUTO_INCREMENT` integer together with its explicit
+single-column primary key in the same reviewed statement. MariaDB rejects a
+generated column as a primary key and an `AUTO_INCREMENT` reference in a stored
+generation expression.
 
 The Online Indexes action reviews creation or removal of a plain non-unique
 index on an ordinary InnoDB table with strict SQL mode and complete catalog
@@ -77,11 +79,20 @@ metadata locks and may scan the table to build the index. Removal requires an
 independent index and complete evidence that no foreign key or dependent object
 needs it.
 
-Stored generation, changes to existing generated or AUTO_INCREMENT columns,
-required-value backfill, physical reordering/reconstruction, destructive
-column/table removal, general type/encoding conversion, multi-table foreign-key
-repair, advanced partition/MyISAM/Aria/history authoring, and other physical
-operations remain outside the native review workflow.
+Structure Preview supports removing one independent ordinary column from an
+InnoDB table with complete catalog visibility. Apply permanently removes the
+column with `ALGORITHM=INSTANT, LOCK=NONE`. The Migration Composer can review
+selected same-schema foreign-key repairs around a column rename on existing
+ordinary InnoDB tables. It requires retained supporting indexes. MariaDB commits
+each statement independently. The composer retains acknowledgements and stops
+before the next step if the new source or related metadata differs from the
+reviewed transition.
+
+Stored generation on existing tables, changes to existing generated or
+AUTO_INCREMENT columns, required-value backfill, physical reordering or
+reconstruction, table removal, general type or encoding conversion, advanced
+partition/MyISAM/Aria/history authoring, and other physical operations remain
+outside the native review workflow.
 
 Schema comparison, guarded synchronization drafts, selected metadata observation,
 offline schema bundles and data comparison/transfer use captured facts and dedicated

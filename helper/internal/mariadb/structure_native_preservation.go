@@ -241,6 +241,37 @@ func mariaDBNativeNullableSlot(ts []mariaIndexMetadataToken) ([]mariaIndexMetada
 	return out, level == 0
 }
 
+// Only the first native token of each top-level key part denotes its column.
+// Index names, comments, expression tokens and modifiers remain untouched.
+func mariaDBNativeRenameIndexColumn(tokens []mariaIndexMetadataToken, old, renamed string) bool {
+	depth := 0
+	first := false
+	for i, token := range tokens {
+		if token.kind == "punct" {
+			switch token.value {
+			case "(":
+				depth++
+				first = depth == 1
+			case ")":
+				depth--
+				if depth == 0 {
+					return true
+				}
+			case ",":
+				first = depth == 1
+			}
+			continue
+		}
+		if depth == 1 && first {
+			if token.kind == "identifier" && token.value == old {
+				tokens[i].value = renamed
+			}
+			first = false
+		}
+	}
+	return false
+}
+
 func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableedit.Condition) bool {
 	a, ok := mariaDBNativeStructure(before.NativeDefinition, mariaDBStructureMode(before), before.Target.Table)
 	if !ok {
@@ -377,6 +408,12 @@ func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableed
 		x.name = *op.Change.RenameTo
 		x.tokens[0].value = x.name
 		a.columns[x.name] = x
+		for _, object := range a.objects {
+			if (object.kind == "key" || object.kind == "index") &&
+				!mariaDBNativeRenameIndexColumn(object.tokens, op.Change.Name, x.name) {
+				return false
+			}
+		}
 	case "backfill":
 		// A reviewed UPDATE changes no native schema slot. Every clause remains exact.
 	case "reorder":

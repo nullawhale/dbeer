@@ -29,8 +29,16 @@ import Testing
     func normalHelperBasicStructureCreatesAppendsDefaultsAndIndexes() async throws {
         try await exercise(basicStructureWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperMigrationRepairsOnlySelectedForeignKey() async throws {
+        try await exercise(migrationWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperDropsOnlyTheReviewedIndependentColumn() async throws {
+        try await exercise(dropColumnWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -107,6 +115,12 @@ import Testing
             } else if basicStructureWorkflow {
                 try await basicStructure(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_basic", setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if migrationWorkflow {
+                try await repairForeignKey(workspace, target: sql, observer: other, profile: profile, schema: settings.database, table: table,
+                    setAcceptance: { accept = $0 }, confirmations: { confirmations })
+            } else if dropColumnWorkflow {
+                try await dropIndependentColumn(workspace, sql: sql, profile: profile, schema: settings.database, table: table,
+                    retainedRows: originalRows, setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
             } else if transferWorkflow {
                 try await transfer(workspace, target: sql, other: other, profile: profile, settings: settings,
                     table: table, folder: folder, executable: executable, expected: originalRows)
@@ -134,6 +148,102 @@ import Testing
             throw error
         }
         await workspace.shutdown()
+    }
+
+    private func repairForeignKey(_ workspace: ApplicationWorkspace, target: SQLDocument, observer: SQLDocument,
+                                  profile: UUID, schema: String, table: String, setAcceptance: (Bool) -> Void,
+                                  confirmations: () -> [OperationConfirmation]) async throws {
+        let child = table + "_child"
+        let keyName = table + "_fk"
+        let parentTarget = StructureTarget(schema: schema, table: table, create: false)
+        let childTarget = StructureTarget(schema: schema, table: child, create: false)
+        await workspace.run(observer, sql: "CREATE TABLE \(child)(id INT PRIMARY KEY,parent_id BIGINT,KEY keep_support(parent_id),CONSTRAINT \(keyName) FOREIGN KEY(parent_id) REFERENCES \(table)(id)) ENGINE=InnoDB")
+        do {
+            try #require(observer.runtime?.queryFailure == nil)
+            await workspace.run(observer, sql: "INSERT INTO \(child) VALUES(2,1),(3,NULL)")
+            try #require(observer.runtime?.queryFailure == nil)
+            let node = CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, object: table, objectKind: "table")
+            try #require(workspace.canComposeMigration(node))
+            workspace.openMigration(node)
+            let model = try #require(workspace.migrationComposer)
+            await model.editObject(nil, target: parentTarget)
+            let editor = try #require(model.objectEditor)
+            editor.draft = .init(columns: [], changes: [.init(name: "id", renameTo: "renamed_id")], authoringVersion: 2)
+            model.stageObject()
+            try #require(model.canPreview)
+            await model.preparePreview()
+            #expect(model.preview == nil && model.error?.contains("individually selected repair") == true)
+
+            await model.loadRepairTarget(childTarget)
+            let key = try #require(model.repairBaseline?.keys?.first { $0.name == keyName && $0.kind == "foreign" })
+            model.selectRepair(key: key)
+            try #require(model.draft.repairs.count == 1)
+            model.draft.repairs[0].replacement?.referenceColumns = ["renamed_id"]
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.engine == "mariadb" && plan.steps.map(\.phase) == ["repairDrop", "object", "repairAdd"])
+            let confirmationCount = confirmations().count
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.preview == plan && model.report == nil && confirmations().count == confirmationCount + 1)
+            await workspace.run(target, sql: "SELECT HEX(b) FROM \(table) WHERE id=1")
+            #expect(target.runtime?.result?.rows == [["00FF"]])
+
+            setAcceptance(true)
+            await model.apply()
+            let report = try #require(model.report)
+            try #require(report.outcome.state == "applied")
+            #expect(report.outcome.steps.map(\.state) == ["applied", "applied", "applied"])
+            let reopened = try MigrationExecutionDocument.decode(report.encoded())
+            #expect(reopened == report)
+            await model.apply()
+            #expect(model.report == report && confirmations().count == confirmationCount + 2)
+            await workspace.run(target, sql: "SELECT HEX(b) FROM \(table) WHERE renamed_id=1")
+            #expect(target.runtime?.result?.rows == [["00FF"]])
+            await workspace.run(observer, sql: "SELECT COLUMN_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(child)' AND CONSTRAINT_NAME='\(keyName)'")
+            #expect(observer.runtime?.result?.rows == [["parent_id", "renamed_id"]])
+            await workspace.closeMigration()
+            await workspace.run(observer, sql: "DROP TABLE \(child)")
+            try #require(observer.runtime?.queryFailure == nil)
+        } catch {
+            await workspace.closeMigration()
+            await workspace.run(observer, sql: "DROP TABLE IF EXISTS \(child)")
+            throw error
+        }
+    }
+
+    private func dropIndependentColumn(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                                       retainedRows: [[String?]], setAcceptance: (Bool) -> Void, confirmationCount: () -> Int) async throws {
+        await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+        let model = try #require(workspace.structureEditor)
+        try #require(model.columnDropAvailable && !model.destructiveAvailable && !model.conversionAvailable)
+        model.draft = .init(columns: [], allowDestructive: true, dropTable: true)
+        #expect(!model.canPreview)
+        model.draft = .init(columns: [], changes: [.init(name: "calls", type: .init(kind: "text"))], allowDestructive: true, authoringVersion: 4)
+        #expect(!model.canPreview)
+        model.draft = .init(columns: [], changes: [.init(name: "calls", drop: true)])
+        #expect(!model.canPreview)
+        model.draft.allowDestructive = true
+        try #require(model.canPreview && model.draft.authoringVersion == 4)
+        let count = confirmationCount()
+        await model.preparePreview()
+        let plan = try #require(model.preview)
+        #expect(plan.matchesMariaDBColumnDrop(model.draft) && !model.canValidateData && confirmationCount() == count)
+        setAcceptance(false)
+        await model.apply()
+        #expect(model.outcome == nil && model.preview == plan && confirmationCount() == count + 1)
+        await workspace.run(sql, sql: "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(table)' AND COLUMN_NAME='calls'")
+        #expect(sql.runtime?.result?.rows == [["1"]])
+        setAcceptance(true)
+        await model.apply()
+        let outcome = try #require(model.outcomeReview?.outcome)
+        #expect(outcome.state == "applied" && outcome.observed?.columns.contains { $0.name == "calls" } == false && !model.canApply)
+        #expect(outcome.observed?.requiresDestructiveAuthoring == false && confirmationCount() == count + 3)
+        await model.checkExecutionStatus()
+        #expect(model.outcomeReview?.outcome.planId == plan.id)
+        await workspace.closeTableStructure()
+        await workspace.run(sql, sql: "SELECT id,payload,n,HEX(b),j FROM \(table) ORDER BY id")
+        #expect(sql.runtime?.result?.rows == retainedRows)
     }
 
     private func editSQLResult(_ workspace: ApplicationWorkspace, target: SQLDocument, observer: SQLDocument,
@@ -216,9 +326,10 @@ import Testing
             try await apply(.init(columns: [
                 .init(name: "id", type: .init(kind: "bigint"), nullable: false, default: .init(kind: "none"), identity: .init(kind: "autoIncrement")),
                 .init(name: "payload", type: .init(kind: "varchar", length: 40), nullable: true, default: .init(kind: "none")),
-                .init(name: "doubled", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"), generated: .init(storage: "virtual", expression: "`id` * 2"))
-            ], keys: [.init(action: "add", kind: "primary", name: "PRIMARY", columns: ["id"])]), stage: "create table with identity and a virtual column", declineFirst: true)
-            #expect(model.mariaDBVirtualColumnsAvailable && !model.mariaDBAutoIncrementCreateAvailable)
+                .init(name: "doubled", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"), generated: .init(storage: "virtual", expression: "`id` * 2")),
+                .init(name: "payload_size", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"), generated: .init(storage: "stored", expression: "CHAR_LENGTH(`payload`)"))
+            ], keys: [.init(action: "add", kind: "primary", name: "PRIMARY", columns: ["id"])]), stage: "create table with identity and generated columns", declineFirst: true)
+            #expect(model.mariaDBGeneratedColumnsAvailable && !model.mariaDBAutoIncrementCreateAvailable)
             let createSQL = try #require(model.outcomeReview?.plan.sql)
             #expect(createSQL.count == 1 && createSQL.first?.contains("AUTO_INCREMENT") == true && createSQL.first?.contains("PRIMARY KEY (`id`)") == true)
             await workspace.run(target, sql: "INSERT INTO \(table)(payload) VALUES('kept')")
@@ -234,8 +345,8 @@ import Testing
             #expect(indexes.contains(where: { $0.name == "native_payload_idx" && $0.columns == ["payload"] }))
             await workspace.run(target, sql: "INSERT INTO \(table)() VALUES()")
             try #require(target.runtime?.queryFailure == nil)
-            await workspace.run(target, sql: "SELECT id,payload,extra,doubled,shifted FROM \(table) ORDER BY id")
-            #expect(target.runtime?.result?.rows == [["1", "kept", nil, "2", "3"], ["2", "NULL", nil, "4", "4"]])
+            await workspace.run(target, sql: "SELECT id,payload,extra,doubled,payload_size,shifted FROM \(table) ORDER BY id")
+            #expect(target.runtime?.result?.rows == [["1", "kept", nil, "2", "4", "3"], ["2", "NULL", nil, "4", "4", "4"]])
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE \(table)")
             try #require(target.runtime?.queryFailure == nil)

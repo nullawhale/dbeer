@@ -82,9 +82,9 @@ MariaDB uses a separate, partial adapter. It supports native SQL sessions,
 TLS/SSH, table-grid editing/import, Explain/Analyze, monitoring, reviewed tuning,
 guarded schema/data comparisons and transfer, native SQL backup/restore, and
 ordinary InnoDB table authoring. The development version also supports reviewed
-updates from eligible SQL results, new virtual generated columns, atomic
-creation of an AUTO_INCREMENT primary key, and online creation and removal of
-plain non-unique indexes. See
+updates from eligible SQL results, generated columns, atomic creation of an
+AUTO_INCREMENT primary key, online index creation and removal, independent
+column removal, and selected same-schema foreign-key repair. See
 [MariaDB scope and requirements](GUIDE.md#mariadb-partial-support).
 
 The packaged macOS release is **0.5.0 · build 14**. See the [guide](GUIDE.md)
