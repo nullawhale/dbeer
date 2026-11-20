@@ -24,7 +24,11 @@ type mariaDBStructureRows struct {
 // retain NULL separately; additional native storage projections retain floating
 // and timestamp representations that ordinary display text cannot identify.
 func (s *Session) captureMariaDBStructureRows(b tableedit.Baseline, excluded ...string) (proof *mariaDBStructureRows, err error) {
-	if b.Facts == nil || !b.Facts.Table.Columns.Complete || b.Advanced != nil {
+	return s.captureMariaDBStructureRowsForPartition(b, "", mariaDBStructureRowLimit, mariaDBStructureRowBytes, excluded...)
+}
+
+func (s *Session) captureMariaDBStructureRowsForPartition(b tableedit.Baseline, partition string, rowLimit, byteLimit int, excluded ...string) (proof *mariaDBStructureRows, err error) {
+	if b.Facts == nil || !b.Facts.Table.Columns.Complete || (b.Advanced != nil) != (partition != "") {
 		return nil, tableedit.ErrUnsupported
 	}
 	proof = &mariaDBStructureRows{rows: map[string]int{}}
@@ -87,7 +91,11 @@ func (s *Session) captureMariaDBStructureRows(b tableedit.Baseline, excluded ...
 			s.Close()
 		}
 	}()
-	sql := "SELECT " + strings.Join(projection, ",") + " FROM " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table) + " LIMIT 100001"
+	sql := "SELECT " + strings.Join(projection, ",") + " FROM " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	if partition != "" {
+		sql += " PARTITION (" + QuoteIdentifier(partition) + ")"
+	}
+	sql += " LIMIT " + strconv.Itoa(rowLimit+1)
 	if e = s.sendTextQuery(sql); e != nil {
 		return nil, e
 	}
@@ -147,7 +155,7 @@ func (s *Session) captureMariaDBStructureRows(b tableedit.Baseline, excluded ...
 		}
 		size += len(encoded)
 		rows++
-		if rows > mariaDBStructureRowLimit || size > mariaDBStructureRowBytes {
+		if rows > rowLimit || size > byteLimit {
 			return nil, errors.New("The native preservation proof exceeds its bounded row/byte limit; no further DDL is sent.")
 		}
 		proof.rows[string(encoded)]++

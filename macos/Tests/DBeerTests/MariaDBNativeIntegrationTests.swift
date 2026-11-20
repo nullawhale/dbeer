@@ -34,11 +34,15 @@ import Testing
         try await exercise(migrationWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperRangePartitionAppendKeepsIndexesAndRows() async throws {
+        try await exercise(rangeAppendWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperDropsOnlyTheReviewedIndependentColumn() async throws {
         try await exercise(dropColumnWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -118,6 +122,9 @@ import Testing
             } else if migrationWorkflow {
                 try await repairForeignKey(workspace, target: sql, observer: other, profile: profile, schema: settings.database, table: table,
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
+            } else if rangeAppendWorkflow {
+                try await appendRangeColumn(workspace, target: sql, profile: profile, schema: settings.database, table: table + "_range",
+                    setAcceptance: { accept = $0 })
             } else if dropColumnWorkflow {
                 try await dropIndependentColumn(workspace, sql: sql, profile: profile, schema: settings.database, table: table,
                     retainedRows: originalRows, setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
@@ -148,6 +155,52 @@ import Testing
             throw error
         }
         await workspace.shutdown()
+    }
+
+    private func appendRangeColumn(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID,
+                                   schema: String, table: String, setAcceptance: (Bool) -> Void) async throws {
+        await workspace.run(target, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY,b VARBINARY(8),KEY keep_b(b)) ENGINE=InnoDB PARTITION BY RANGE(id) (PARTITION p1 VALUES LESS THAN(10),PARTITION p2 VALUES LESS THAN(MAXVALUE))")
+        do {
+            try #require(target.runtime?.queryFailure == nil)
+            await workspace.run(target, sql: "INSERT INTO \(table) VALUES(1,X'00FF'),(10,X''),(11,NULL)")
+            try #require(target.runtime?.queryFailure == nil)
+            let node = CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, object: table, objectKind: "table")
+            await workspace.openTableStructure(node, create: false)
+            let model = try #require(workspace.structureEditor)
+            let baseline = try #require(model.baseline)
+            try #require(model.mariaDBRangeAppendAvailable && baseline.admitsMariaDBRangeAppend)
+            #expect(model.permitsAdvanced("addColumn") && !model.permitsAdvanced("index") && !model.permitsAdvanced("reconstruction"))
+            let column = StructureColumn(name: "appended", type: .init(kind: "integer"), nullable: true, default: .init(kind: "none"))
+            var wrong = column
+            wrong.type = .init(kind: "bigint")
+            model.draft = .init(columns: [wrong])
+            #expect(!model.canPreview)
+            model.draft = .init(columns: [column])
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let preview = try #require(model.preview)
+            #expect(preview.matchesMariaDBRangeAppend(model.draft, baseline: baseline))
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.preview == preview && model.outcome == nil)
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcomeReview?.outcome)
+            try #require(outcome.state == "applied" && outcome.steps.allSatisfy { $0.state == "applied" && ($0.message ?? "").isEmpty })
+            let final = try #require(outcome.observed)
+            #expect(final.admitsMariaDBRangeAppend && final.indexes == baseline.indexes && final.columns.last?.name == "appended")
+            await workspace.run(target, sql: "SELECT id,HEX(b),appended FROM \(table) PARTITION (p1) ORDER BY id")
+            #expect(target.runtime?.result?.rows == [["1", "00FF", nil]])
+            await workspace.run(target, sql: "SELECT id,HEX(b),appended FROM \(table) PARTITION (p2) ORDER BY id")
+            #expect(target.runtime?.result?.rows == [["10", "", nil], ["11", nil, nil]])
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE \(table)")
+            try #require(target.runtime?.queryFailure == nil)
+        } catch {
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
     }
 
     private func repairForeignKey(_ workspace: ApplicationWorkspace, target: SQLDocument, observer: SQLDocument,

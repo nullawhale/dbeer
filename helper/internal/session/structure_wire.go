@@ -12,7 +12,7 @@ import (
 // original fingerprint, preservation conditions and execution acknowledgement.
 func structureWireReply(retained tableedit.Reply) tableedit.Reply {
 	project := func(b *tableedit.Baseline) *tableedit.Baseline {
-		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureAdvancedKindsCapability) {
+		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() {
 			return nil
 		}
 		if b == nil || slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureDestructiveCapability) {

@@ -7,6 +7,31 @@ struct TableStructureDraftFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let support = model.baseline?.advanced { TableStructureAdvancedKindDetails(support: support) }
+            if model.mariaDBRangeAppendAvailable { mariaDBRangeAppendFields } else { ordinaryFields }
+        }.disabled(!canEdit)
+    }
+    private var mariaDBRangeAppendFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Append one nullable INT column to this InnoDB RANGE partitioned table. Existing partition bounds, indexes and row values are checked after Apply.")
+                .font(.caption).appSecondaryText()
+            if model.draft.isMariaDBRangeAppend {
+                HStack {
+                    TextField("New column name", text: Binding(get: { model.draft.columns.first?.name ?? "" }, set: {
+                        guard canEdit, model.draft.isMariaDBRangeAppend else { return }
+                        model.draft.columns[0].name = $0
+                    })).textFieldStyle(.roundedBorder)
+                    ControlIconButton(systemName: "minus.circle") { model.draft.columns = [] }.accessibilityLabel("Remove new column")
+                }
+            } else if model.draft == StructureDraft(columns: []) {
+                Button("Add Nullable INT Column") { model.draft.columns = [TableStructureEditorModel.emptyColumn] }.controlHover()
+            } else {
+                Text("This draft contains edits outside the supported append. Remove them before previewing.").font(.caption).appSecondaryText()
+                Button("Clear Draft") { model.draft = StructureDraft(columns: []) }.controlHover()
+            }
+        }
+    }
+    private var ordinaryFields: some View {
+        Group {
             if !model.create && (model.destructiveAvailable || model.draft.dropTable) {
                 Toggle("Drop table and all its stored data", isOn: Binding(get: { model.draft.dropTable }, set: {
                     model.draft.dropTable = $0; model.draft.allowDestructive = nil
@@ -51,7 +76,7 @@ struct TableStructureDraftFields: View {
             if model.draft.dropTable {
                 Toggle("Include table deletion in Preview", isOn: Binding(get: { model.draft.allowDestructive == true }, set: { model.draft.allowDestructive = $0 })).controlHover()
             }
-        }.disabled(!canEdit)
+        }
     }
     private func columnBinding(_ i: Int) -> Binding<StructureColumn> {
         Binding(get: { model.draft.columns.indices.contains(i) ? model.draft.columns[i] : TableStructureEditorModel.emptyColumn }, set: {

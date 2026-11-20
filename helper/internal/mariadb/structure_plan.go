@@ -105,7 +105,14 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		return out, err
 	}
 	if b.Advanced != nil {
-		return out, errors.New("This native storage, partition or history kind needs its operation-specific preservation proof before this planner can prepare changes.")
+		sql, err := mariaDBPartitionAppendSQL(b, d)
+		if err != nil {
+			return out, err
+		}
+		out.SQL = []string{sql}
+		out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: "addColumn", Column: &d.Columns[0]}}}
+		out.Risks = append(out.Risks, "Apply compares retained rows per partition before and after this metadata-only operation. ALGORITHM=INSTANT and LOCK=NONE prevent fallback. MariaDB may use a noncanonical tablespace format that older servers cannot import.")
+		return out, nil
 	}
 	if !b.Target.Create {
 		if _, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table); !ok {
@@ -377,6 +384,27 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			}
 		}
 		var retained *mariaDBStructureRows
+		var retainedPartitions map[string]*mariaDBStructureRows
+		if b.Advanced != nil {
+			if len(conditions) != 1 || conditions[0].Operation.Kind != "addColumn" || conditions[0].Operation.Column == nil {
+				return tableedit.ErrUnsupported
+			}
+			expected, err := mariaDBPartitionAppendSQL(b, tableedit.Draft{Columns: []tableedit.Column{*conditions[0].Operation.Column}})
+			if err != nil || sql[0] != expected {
+				return tableedit.ErrUnsupported
+			}
+			retainedPartitions, err = s.captureMariaDBPartitionRows(b)
+			if err != nil {
+				return err
+			}
+			fresh, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
+			if err != nil {
+				return err
+			}
+			if fresh.Fingerprint != b.Fingerprint {
+				return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
+			}
+		}
 		excluded := []string{}
 		if len(conditions) == 1 && conditions[0].Operation.Kind == "backfill" {
 			if conditions[0].Operation.Name == nil {
@@ -428,6 +456,15 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				proofMessage = "Native DDL was acknowledged, but exact retained rows, AUTO_INCREMENT or current-session LAST_INSERT_ID preservation could not be verified. Reconcile without rollback or retry assumptions."
 				if e != nil {
 					return e
+				}
+			}
+		}
+		if retainedPartitions != nil {
+			after, err := s.captureMariaDBPartitionRows(b)
+			for name, before := range retainedPartitions {
+				if err != nil || !before.preserved(after[name]) {
+					proofMessage = "Native DDL was acknowledged, but exact retained rows could not be verified for every partition. Reconcile before further work."
+					return err
 				}
 			}
 		}

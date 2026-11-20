@@ -139,6 +139,8 @@ actor BackendClient {
     private var reconstructionSupported = false
     private var migrationsSupported = false
     private var advancedKindsSupported = false
+    private var mariaDBRangeAppendSupported = false
+    private var mariaDBRangeAppendBaselines: [String: StructureBaseline] = [:]
     private var physicalStructureSupported = false
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -513,6 +515,10 @@ actor BackendClient {
                   command.insert == nil, command.sshTrust == nil else { throw BackendRequestError.invalidCommand }
         } else if command.explain != nil { throw BackendRequestError.invalidCommand }
         if command.type.hasPrefix("structure.") {
+            if command.type == "structure.preview", let session = command.sessionId, let baseline = mariaDBRangeAppendBaselines[session] {
+                guard command.structure?.baselineId == baseline.id,
+                      command.structure?.draft?.isMariaDBRangeAppend == true else { throw BackendRequestError.invalidCommand }
+            }
             if command.type.hasPrefix("structure.physical.") {
                 guard supportsPhysicalStructure(sessionId: command.sessionId, retainedStatus: ["structure.physical.status", "structure.physical.close"].contains(command.type)) else { throw BackendRequestError.invalidCommand }
             }
@@ -916,6 +922,7 @@ actor BackendClient {
             nativeResultValuesSupported = reply.capabilities?.contains(NativeValue.capability) == true
             destructiveStructureSupported = reply.capabilities?.contains("tableStructureDestructiveV1") == true
             advancedKindsSupported = reply.capabilities?.contains("tableStructureAdvancedKindsV1") == true
+            mariaDBRangeAppendSupported = reply.capabilities?.contains(structureMariaDBRangeAppendCapability) == true
             indexAuthoringSupported = reply.capabilities?.contains("tableStructureIndexAuthoringV1") == true
             reconstructionSupported = reply.capabilities?.contains("tableStructureReconstructionV1") == true
             migrationsSupported = reply.capabilities?.contains(structureMigrationsCapability) == true
@@ -953,6 +960,7 @@ actor BackendClient {
             } else { sessionDiagnosticSupport.removeValue(forKey: session) }
         }
         if reply.type == "disconnect.ack", let session = reply.sessionId {
+            mariaDBRangeAppendBaselines.removeValue(forKey: session)
             retainedStructureCapabilities.removeValue(forKey: session)
             reconstructionSessions.removeValue(forKey: session)
         }
@@ -1028,8 +1036,18 @@ actor BackendClient {
             } else if reply.type != "error", command.type.hasPrefix("structure.") {
                 guard request.started, reply.structure?.valid(for: reply.type) == true,
                       !reconstructionRequired || reconstructionAdmitted else { throw BackendTransportError(.invalidMessage) }
-                if reply.structure?.baseline?.advanced != nil || reply.structure?.outcome?.observed?.advanced != nil {
-                    guard advancedKindsSupported, command.sessionId.flatMap({ (command.type == "structure.status" ? retainedStructureCapabilities[$0] : sessionCapabilities[$0]) })?.contains("tableStructureAdvancedKindsV1") == true else { throw BackendTransportError(.invalidMessage) }
+                let ownerCapabilities = command.sessionId.flatMap { (command.type == "structure.status" ? retainedStructureCapabilities[$0] : sessionCapabilities[$0]) } ?? []
+                for baseline in [reply.structure?.baseline, reply.structure?.outcome?.observed].compactMap({ $0 }) where baseline.advanced != nil {
+                    if baseline.engine == "mariadb" {
+                        guard mariaDBRangeAppendSupported, ownerCapabilities.contains(structureMariaDBRangeAppendCapability),
+                              baseline.admitsMariaDBRangeAppend else { throw BackendTransportError(.invalidMessage) }
+                    } else {
+                        guard advancedKindsSupported, ownerCapabilities.contains("tableStructureAdvancedKindsV1") else { throw BackendTransportError(.invalidMessage) }
+                    }
+                }
+                if reply.type == "structure.preview.result", let session = command.sessionId, let baseline = mariaDBRangeAppendBaselines[session],
+                   let draft = command.structure?.draft {
+                    guard reply.structure?.plan?.matchesMariaDBRangeAppend(draft, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
                 }
                 if reply.structure?.baseline?.requiresIndexAuthoring == true || reply.structure?.outcome?.observed?.requiresIndexAuthoring == true {
                     guard indexAuthoringAdmitted else { throw BackendTransportError(.invalidMessage) }
@@ -1063,6 +1081,10 @@ actor BackendClient {
         if reply.type == "structure.preview.result", command.structure?.draft?.requiresReconstructionAuthoring == true,
            let session = command.sessionId {
             reconstructionSessions[session] = true
+        }
+        if let session = command.sessionId, reply.type == "structure.load.result" || reply.type == "structure.close.result" {
+            let baseline = reply.structure?.baseline
+            mariaDBRangeAppendBaselines[session] = baseline?.admitsMariaDBRangeAppend == true ? baseline : nil
         }
         pending.removeValue(forKey: reply.requestId)
         if terminal.type == "error" {
@@ -1259,6 +1281,7 @@ actor BackendClient {
     private func outputEnded() {
         retainedStructureCapabilities.removeAll()
         reconstructionSessions.removeAll()
+        mariaDBRangeAppendBaselines.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()
@@ -1287,6 +1310,7 @@ actor BackendClient {
         ready = false
         retainedStructureCapabilities.removeAll()
         reconstructionSessions.removeAll()
+        mariaDBRangeAppendBaselines.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()

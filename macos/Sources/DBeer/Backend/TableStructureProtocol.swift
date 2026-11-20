@@ -3,6 +3,7 @@ import Foundation
 let structureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 let structureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 let structureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
+let structureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 
 // Exact typed table edits and immutable helper plan identities.
 
@@ -1085,6 +1086,22 @@ extension StructureDraft {
 }
 extension StructureBaseline {
     var requiresDestructiveAuthoring: Bool { columns.contains { $0.unsigned != nil || $0.charset != nil || $0.collation != nil } }
+    var admitsMariaDBRangeAppend: Bool {
+        guard engine == "mariadb", dependencyProof == true, !target.create, let advanced, advanced.valid(engine: engine),
+              advanced.scope == "operation", advanced.kinds == ["mariaDBPartitions"], advanced.familyCount == 1, !advanced.nontransactional,
+              let relations = advanced.relations, relations.count == 1, let relation = relations.first,
+              relation.target == target, relation.kind == "partitionedTable", relation.storageEngine == "InnoDB",
+              !relation.partitionMember, relation.parents.isEmpty else { return false }
+        return advanced.operations.filter(\.available).map(\.kind) == ["addColumn"]
+    }
+}
+extension StructureDraft {
+    var isMariaDBRangeAppend: Bool {
+        guard columns.count == 1, let column = columns.first, column.type == StructureDataType(kind: "integer"),
+              column.nullable, column.default.kind == "none", column.generated == nil, column.identity == nil else { return false }
+        return renameTable == nil && !requiresDestructiveAuthoring && !requiresReconstructionAuthoring &&
+            (changes ?? []).isEmpty && (keys ?? []).isEmpty && (indexes ?? []).isEmpty
+    }
 }
 extension StructurePlan {
     var requiresDestructiveAuthoring: Bool { droppedTarget || !consequences.isEmpty || !validationChecks.isEmpty }
@@ -1097,6 +1114,15 @@ extension StructurePlan {
         let qualified = quoted(target.schema) + "." + quoted(target.table)
         let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(qualified) DROP COLUMN \(quoted(column)), ALGORITHM=INSTANT, LOCK=NONE;"
         return consequences.first?.object.utf8.elementsEqual(object.utf8) == true && sql[0].utf8.elementsEqual(expected.utf8)
+    }
+    func matchesMariaDBRangeAppend(_ draft: StructureDraft, baseline: StructureBaseline) -> Bool {
+        guard baseline.admitsMariaDBRangeAppend, draft.isMariaDBRangeAppend, let column = draft.columns.first,
+              target == baseline.target, destructive != true, !droppedTarget, resultTarget == nil,
+              validationChecks.isEmpty, consequences.isEmpty, sql.count == 1 else { return false }
+        let quote = { (identifier: String) in "`" + identifier.replacingOccurrences(of: "`", with: "``", options: .literal) + "`" }
+        let qualified = quote(target.schema) + "." + quote(target.table)
+        let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(qualified) ADD COLUMN \(quote(column.name)) INT, ALGORITHM=INSTANT, LOCK=NONE;"
+        return sql[0].utf8.elementsEqual(expected.utf8)
     }
 }
 extension StructureOutcome {

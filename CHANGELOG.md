@@ -9,6 +9,8 @@
 - Review independent column removal and selected same-schema foreign-key
   repair around a column rename in MariaDB. Retain acknowledgements and stop
   before subsequent statements when observed metadata differs from the plan.
+- Append a nullable integer column to eligible MariaDB RANGE-partitioned InnoDB
+  tables with `ALGORITHM=INSTANT, LOCK=NONE` and retained per-partition row checks.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

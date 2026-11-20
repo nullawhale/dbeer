@@ -78,7 +78,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 	r.TransactionStatus = physical.TransactionStatus()
 	r.Connected = r.TransactionStatus != "unknown"
 	if err == nil {
-		if result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.Advanced != nil {
+		if result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.Advanced != nil && !result.Baseline.AdmitsMariaDBRangeAppend() {
 			return reject("unsupported", "This MariaDB storage, partition or history table requires a separately reviewed native SQL workflow; advanced structure authoring is deferred.")
 		}
 		wireReply := structureWireReply(result)

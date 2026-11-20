@@ -112,7 +112,11 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         !draft.requiresDestructiveAuthoring || destructiveAvailable || mariaDBDropColumnAvailable && draft.isMariaDBSingleColumnDrop
     }
     func permitsAdvanced(_ kind: String) -> Bool { baseline?.advanced?.permits(kind) ?? true }
-    var advancedDraftPermitted: Bool { baseline?.advanced?.permits(draft) ?? true }
+    var mariaDBRangeAppendAvailable: Bool { profile.engine == .mariadb && !create && baseline?.admitsMariaDBRangeAppend == true }
+    var advancedDraftPermitted: Bool {
+        if mariaDBRangeAppendAvailable { return draft.isMariaDBRangeAppend }
+        return baseline?.advanced?.permits(draft) ?? true
+    }
     var reconstructionAvailable: Bool { permitsAdvanced("reconstruction") && [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine) && reconstructionSupported() }
     var conversionAvailable: Bool { baseline?.advanced == nil && [.postgresql, .mysql, .mariadb].contains(profile.engine) && destructiveAvailable }
     var targetWasDropped: Bool { outcomeReview?.plan.droppedTarget == true && outcome?.state == "applied" }

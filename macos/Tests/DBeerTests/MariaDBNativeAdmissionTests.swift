@@ -27,17 +27,20 @@ struct MariaDBNativeAdmissionTests {
               sslMode: "disable", engine: engine, sqlite: engine == .sqlite ? .init(path: "/synthetic/unused.sqlite") : nil)
     }
     private func client(baselineScale: Int = 30, mariaDBGeneratedColumns: Bool = false, mariaDBAutoIncrementCreate: Bool = false,
-                        mariaDBDropColumn: Bool = false) -> BackendClient {
+                        mariaDBDropColumn: Bool = false, rangeSupport: (helper: Bool, owner: Bool, broad: Bool)? = nil) -> BackendClient {
         BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json,sys
         cap='tableStructurePhysicalV1';owners={};serial=0;scale=int(sys.argv[1])
         virtual=sys.argv[2]=='1';virtual_cap='tableStructureMariaDBGeneratedColumnsV1'
         identity=sys.argv[3]=='1';identity_cap='tableStructureMariaDBAutoIncrementCreateV1'
         drop=sys.argv[4]=='1';drop_cap='tableStructureMariaDBDropColumnV1'
+        send_range,range_helper,range_owner,broader=[v=='1' for v in sys.argv[5:]]
+        range_cap='tableStructureMariaDBRangeAppendV1'
+        operations=['renameTable','renameColumn','addColumn','dropColumn','default','nullable','type','index','key','foreignKey','generation','reconstruction','hierarchy']
         def send(v): print(json.dumps(v),flush=True)
         for line in sys.stdin:
             c=json.loads(line);typ=c['type'];base=dict(requestId=c['requestId'])
-            if typ=='hello':send(dict(base,type='hello.ack',protocolVersion=6,capabilities=[cap]));continue
+            if typ=='hello':send(dict(base,type='hello.ack',protocolVersion=6,capabilities=[cap]+([range_cap] if range_helper else [])));continue
             if typ=='shutdown':send(dict(base,type='shutdown.ack'));break
             if typ=='connect':
                 serial+=1;session='owner-'+str(serial);engine=c['connection']['engine'];owners[session]=engine
@@ -45,6 +48,7 @@ struct MariaDBNativeAdmissionTests {
                 if virtual and engine=='mariadb' and serial==1:caps.append(virtual_cap)
                 if identity and engine=='mariadb' and serial==1:caps.append(identity_cap)
                 if drop and engine=='mariadb' and serial==1:caps.append(drop_cap)
+                if range_owner and engine=='mariadb' and serial==1:caps.append(range_cap)
                 send(dict(base,type='connect.result',sessionId=session,engine=engine,transactionStatus='idle',connected=True,capabilities=caps));continue
             base['sessionId']=c['sessionId']
             if typ=='disconnect':send(dict(base,type='disconnect.ack'));continue
@@ -55,9 +59,16 @@ struct MariaDBNativeAdmissionTests {
             if typ=='structure.load':
                 column=dict(name='amount',nativeType='numeric(65,'+str(scale)+')',nullable=True,editableType=dict(kind='numeric',precision=65,scale=scale))
                 baseline=dict(id='baseline',target=c['structure']['target'],engine=owners[c['sessionId']],fingerprint='a'*64,columns=[column],limitations=[])
+                if send_range:
+                    baseline['dependencyProof']=True
+                    baseline['advanced']=dict(kinds=['mariaDBPartitions'],scope='operation',familyCount=1,nontransactional=False,
+                        operations=[dict(kind=op,available=(op=='addColumn' or broader and op=='index'),reason='fixture') for op in operations],
+                        relations=[dict(target=baseline['target'],kind='partitionedTable',persistence='permanent',partitionMember=False,
+                            storageEngine='InnoDB',parents=[],rowSecurity=False,forceRowSecurity=False,policies=[])])
                 send(dict(base,type=typ+'.result',connected=True,transactionStatus='idle',structure=dict(baseline=baseline)));continue
             send(dict(base,type='error',category='syntheticPreviewReached',message='Typed preview reached private peer',connected=True,outcomeUnknown=False,sqlNotExecuted=True))
-        """, String(baselineScale), mariaDBGeneratedColumns ? "1" : "0", mariaDBAutoIncrementCreate ? "1" : "0", mariaDBDropColumn ? "1" : "0"])
+        """, String(baselineScale), mariaDBGeneratedColumns ? "1" : "0", mariaDBAutoIncrementCreate ? "1" : "0", mariaDBDropColumn ? "1" : "0"] +
+            [rangeSupport != nil, rangeSupport?.helper == true, rangeSupport?.owner == true, rangeSupport?.broad == true].map { $0 ? "1" : "0" })
     }
     private func expectPreview(_ client: BackendClient, _ command: BackendCommand, admitted: Bool) async throws {
         if admitted {
@@ -69,6 +80,31 @@ struct MariaDBNativeAdmissionTests {
             do { _ = try await client.request(command); Issue.record("Foreign or unknown owner admitted MariaDB structure syntax.") }
             catch { #expect(error as? BackendRequestError == .invalidCommand) }
         }
+    }
+
+    @Test(arguments: [(true, true, false), (false, true, false), (true, false, false), (true, true, true)])
+    func mariaDBRangeAppendRequiresBothCapabilitiesAndExactShape(flags: (Bool, Bool, Bool)) async throws {
+        let client = client(rangeSupport: (flags.0, flags.1, flags.2))
+        do {
+            try await client.start()
+            let session = try #require(await client.request(.connect(settings(.mariadb))).sessionId)
+            let command = BackendCommand(type: "structure.load", requestId: UUID().uuidString, sessionId: session,
+                queryId: UUID().uuidString, structure: .init(target: target))
+            let supported = flags.0 && flags.1 && !flags.2
+            do {
+                let reply = try await client.request(command)
+                #expect(supported && reply.structure?.baseline?.admitsMariaDBRangeAppend == true)
+                if supported {
+                    let wrong = numericDraft(scale: 20)
+                    try await expectPreview(client, preview(session: session, draft: wrong), admitted: false)
+                    let column = StructureColumn(name: "added", type: .init(kind: "integer"), nullable: true, default: .init(kind: "none"))
+                    try await expectPreview(client, preview(session: session, draft: .init(columns: [column])), admitted: true)
+                }
+            } catch {
+                #expect(!supported && error is BackendTransportError)
+            }
+            _ = await client.shutdown()
+        } catch { _ = await client.shutdown(); throw error }
     }
 
     @Test(arguments: [DatabaseEngine.postgresql, .mysql, .mariadb, .sqlite])

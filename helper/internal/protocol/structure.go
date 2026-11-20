@@ -16,6 +16,7 @@ const StructureReconstructionCapability = tableedit.ReconstructionCapability
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
+const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 
 func parseStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
 	var r tableedit.Request

@@ -147,6 +147,22 @@ func (a *AdvancedKindSupport) Permits(kind string) bool {
 	}
 	return false
 }
+
+func (b Baseline) AdmitsMariaDBRangeAppend() bool {
+	a := b.Advanced
+	if b.Engine != "mariadb" || !b.DependencyProof || b.Target.Create || a == nil || !a.Valid(b.Engine) ||
+		a.Scope != "operation" || a.Nontransactional || a.FamilyCount != 1 ||
+		len(a.Kinds) != 1 || a.Kinds[0] != "mariaDBPartitions" || len(a.Relations) != 1 ||
+		a.Relations[0].Target != b.Target || a.Relations[0].Kind != "partitionedTable" || a.Relations[0].StorageEngine != "InnoDB" {
+		return false
+	}
+	for _, op := range a.Operations {
+		if op.Available != (op.Kind == "addColumn") {
+			return false
+		}
+	}
+	return true
+}
 func (a *AdvancedKindSupport) Reason(kind string) string {
 	if a != nil {
 		for _, o := range a.Operations {

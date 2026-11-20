@@ -1,6 +1,7 @@
 package mariadb
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -160,6 +161,21 @@ func (s *Session) readMariaDBStructure(target tableedit.Target, readFacts mariaD
 		reasons := map[string]string{}
 		for _, operation := range tableedit.AdvancedOperationKinds {
 			reasons[operation] = "This MariaDB operation requires a complete native preservation proof for the selected storage/partition/history model."
+		}
+		if len(kinds) == 1 && kinds[0] == "mariaDBPartitions" && props[1] == "InnoDB" &&
+			(mariaDBStructureModeHas(baseline, "STRICT_ALL_TABLES") || mariaDBStructureModeHas(baseline, "STRICT_TRANS_TABLES")) {
+			layout, err := s.readMariaDBRangeLayout(baseline, count)
+			if err != nil {
+				return baseline, err
+			}
+			if len(layout.Partitions) > 0 {
+				data, err := json.Marshal(layout)
+				if err != nil {
+					return baseline, err
+				}
+				baseline.Facts.EngineContext = append(baseline.Facts.EngineContext, sc.Option{Name: mariaDBRangeLayoutFact, Value: string(data)})
+				delete(reasons, "addColumn")
+			}
 		}
 		baseline.Advanced = tableedit.NewAdvancedSupport(kinds, "operation", 1, props[1] != "InnoDB", reasons)
 		kind := "table"
