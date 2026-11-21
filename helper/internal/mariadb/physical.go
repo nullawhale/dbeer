@@ -62,18 +62,30 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 				Objects: []tableedit.PhysicalObject{object}, Operations: []string{tableedit.MariaDBListAppendOperation}}, nil
 		}
 	}
-	if options.ResizeHash {
-		if layout, _, ready := mariaDBHashSource(b); ready {
-			ids, err := s.mariaDBHashInspection(ctx, b, layout)
+	for _, scope := range []struct {
+		enabled           bool
+		method, operation string
+	}{
+		{options.ResizeHash, mariaDBHashMethod, tableedit.MariaDBHashResizeOperation},
+		{options.ResizeKey, mariaDBKeyMethod, tableedit.MariaDBKeyResizeOperation},
+	} {
+		if !scope.enabled {
+			continue
+		}
+		if layout, _, ready := mariaDBDefaultPartitionSource(b, scope.method); ready {
+			ids, err := s.mariaDBDefaultPartitionInspection(ctx, b, layout)
 			if err != nil {
 				return tableedit.PhysicalInspection{}, err
 			}
 			return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
-				Objects: []tableedit.PhysicalObject{mariaDBHashObject(b, layout, ids)}, Operations: []string{tableedit.MariaDBHashResizeOperation}}, nil
+				Objects: []tableedit.PhysicalObject{mariaDBDefaultPartitionObject(b, layout, ids)}, Operations: []string{scope.operation}}, nil
 		}
-		if options == (tableedit.MariaDBPhysicalInspectionOptions{ResizeHash: true}) {
-			return tableedit.PhysicalInspection{}, errMariaDBHashResize
-		}
+	}
+	if options == (tableedit.MariaDBPhysicalInspectionOptions{ResizeHash: true}) {
+		return tableedit.PhysicalInspection{}, mariaDBDefaultPartitionRefusal(mariaDBHashMethod, false)
+	}
+	if options == (tableedit.MariaDBPhysicalInspectionOptions{ResizeKey: true}) {
+		return tableedit.PhysicalInspection{}, mariaDBDefaultPartitionRefusal(mariaDBKeyMethod, false)
 	}
 	if options.StorageConversion && s.mariaDBStorageConversionInspectable(ctx, b) {
 		operations := []string{"storageEngine"}
@@ -190,11 +202,21 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 			}
 		}
 	}
-	if options.CreateHash {
-		if column, known := s.mariaDBHashCreateInspection(ctx, b); known {
+	if options.CreateHash || options.CreateKey {
+		method := mariaDBKeyMethod
+		if options.CreateHash {
+			method = mariaDBHashMethod
+		}
+		if column, known := s.mariaDBDefaultPartitionCreateInspection(ctx, b, method); known {
 			object.Identity = tableedit.Fingerprint(b.NativeTargetID)
-			object.MariaDBHashCreateColumn = column
-			operations = append(operations, tableedit.MariaDBHashCreateOperation)
+			if options.CreateHash {
+				object.MariaDBHashCreateColumn = column
+				operations = append(operations, tableedit.MariaDBHashCreateOperation)
+			}
+			if options.CreateKey {
+				object.MariaDBKeyCreateColumn = column
+				operations = append(operations, tableedit.MariaDBKeyCreateOperation)
+			}
 		}
 	}
 	return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
@@ -202,14 +224,14 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
-	if d.Intent.Kind == tableedit.MariaDBHashCreateOperation {
-		return s.prepareMariaDBHashCreate(ctx, d)
+	if method, create := mariaDBDefaultPartitionIntent(d.Intent.Kind); method != "" {
+		if create {
+			return s.prepareMariaDBDefaultPartitionCreate(ctx, d, method)
+		}
+		return s.prepareMariaDBDefaultPartitionResize(ctx, d, method)
 	}
 	if d.Intent.Kind == tableedit.MariaDBListCreateOperation || d.Intent.Kind == tableedit.MariaDBListAppendOperation {
 		return s.prepareMariaDBList(ctx, d)
-	}
-	if d.Intent.Kind == tableedit.MariaDBHashResizeOperation {
-		return s.prepareMariaDBHashResize(ctx, d)
 	}
 	if d.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return s.prepareMariaDBRangeExchange(ctx, d)
@@ -293,8 +315,8 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 	if p.Draft.Intent.Kind == tableedit.MariaDBListCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBListAppendOperation {
 		return []tableedit.Execution{s.applyMariaDBList(ctx, p, progress)}
 	}
-	if p.Draft.Intent.Kind == tableedit.MariaDBHashCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
-		return []tableedit.Execution{s.applyMariaDBHashChange(ctx, p, progress)}
+	if method, _ := mariaDBDefaultPartitionIntent(p.Draft.Intent.Kind); method != "" {
+		return []tableedit.Execution{s.applyMariaDBDefaultPartitionChange(ctx, p, progress)}
 	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return []tableedit.Execution{s.applyMariaDBRangeExchange(ctx, p, progress)}
@@ -320,8 +342,8 @@ func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan)
 	if p.Draft.Intent.Kind == tableedit.MariaDBListCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBListAppendOperation {
 		return s.observeMariaDBList(ctx, p)
 	}
-	if p.Draft.Intent.Kind == tableedit.MariaDBHashCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
-		return s.observeMariaDBHashChange(ctx, p)
+	if method, _ := mariaDBDefaultPartitionIntent(p.Draft.Intent.Kind); method != "" {
+		return s.observeMariaDBDefaultPartitionChange(ctx, p)
 	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return s.observeMariaDBRangeExchange(ctx, p)

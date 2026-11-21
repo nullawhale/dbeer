@@ -1386,6 +1386,82 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "key-create-inspect",
+      "sessionId": "key-create-owner",
+      "queryId": "key-create-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "sandbox",
+            "table": "key_create_items",
+            "create": false
+          },
+          "mariaDBKeyCreate": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "key-create-preview",
+      "sessionId": "key-create-owner",
+      "queryId": "key-create-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "key_create_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBKeyCreate",
+              "count": 3
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "key-resize-inspect",
+      "sessionId": "key-resize-owner",
+      "queryId": "key-resize-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "sandbox",
+            "table": "key_resize_items",
+            "create": false
+          },
+          "mariaDBKeyResize": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "key-resize-preview",
+      "sessionId": "key-resize-owner",
+      "queryId": "key-resize-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "key_resize_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBKeyResize",
+              "count": 4
+            }
+          }
+        }
+      }
     }
   ],
   "invalid": [
@@ -4310,6 +4386,532 @@
       "sessionId": "hash-create-owner",
       "queryId": "hash-create-query",
       "requestId": "hash-create-apply"
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "key_create_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `key_create_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [],
+                "mariaDBKeyCreateColumn": "id"
+              }
+            ],
+            "operations": [
+              "onlineIndex",
+              "mariaDBKeyCreate"
+            ]
+          }
+        }
+      },
+      "sessionId": "key-create-owner",
+      "queryId": "key-create-query",
+      "requestId": "key-create-inspect"
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "key_create_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBKeyCreate",
+              "count": 3
+            }
+          },
+          "plan": {
+            "id": "key-create-plan",
+            "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "sandbox",
+                "table": "key_create_items",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBKeyCreate",
+                "count": 3
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "key_create_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `key_create_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [],
+                "mariaDBKeyCreateColumn": "id"
+              }
+            ],
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `sandbox`.`key_create_items` ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY KEY (`id`) PARTITIONS 3;"
+            ],
+            "destructive": true,
+            "transactionMode": "implicitCommit",
+            "locking": "Apply holds the original owner's exclusive WRITE lock through COPY and verification. Lock waits are bounded to five seconds.",
+            "prerequisites": [
+              "An idle standalone MariaDB owner with native defaults, LOCK TABLES and complete InnoDB dictionary access."
+            ],
+            "risks": [
+              "MariaDB DDL implicitly commits.",
+              "COPY replaces the original InnoDB dictionary identity, can block concurrent access and may require extra disk space. Apply verifies at most 8,192 rows and 2 MiB overall.",
+              "MariaDB determines KEY partition placement. Apply verifies the exact row multiset across all resulting partitions under the original write lock."
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "key_create_items",
+                "message": "Copy the ordinary InnoDB table into exactly 3 default KEY partitions on id."
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "key-create-owner",
+      "queryId": "key-create-query",
+      "requestId": "key-create-preview"
+    },
+    {
+      "type": "structure.physical.apply.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "key_create_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBKeyCreate",
+              "count": 3
+            }
+          },
+          "outcome": {
+            "executionId": "key-create-original",
+            "planId": "key-create-plan",
+            "state": "applied",
+            "phase": "finished",
+            "steps": [
+              {
+                "state": "applied"
+              }
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "key_create_items",
+                "message": "Copy the ordinary InnoDB table into exactly 3 default KEY partitions on id."
+              }
+            ],
+            "reconciled": true,
+            "observed": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "key_create_items",
+                  "create": false
+                },
+                "identity": "4444444444444444444444444444444444444444444444444444444444444444",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+                "definition": "CREATE TABLE `key_create_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY KEY (`id`)\nPARTITIONS 3",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "key",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "key",
+                    "description": "2"
+                  },
+                  {
+                    "name": "p2",
+                    "method": "key",
+                    "description": "3"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "The original ordinary InnoDB identity was replaced by the verified default KEY partitions.",
+                  "MariaDB determines KEY partition placement. Apply verifies the exact row multiset across all resulting partitions under the original write lock."
+                ],
+                "partitionMethod": "key",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "key-create-owner",
+      "queryId": "key-create-query",
+      "requestId": "key-create-apply"
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "key_resize_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `key_resize_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY KEY (`id`)\nPARTITIONS 2",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "key",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "key",
+                    "description": "2"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Native KEY resize redistributes existing rows and replaces the original partition identities.",
+                  "MariaDB determines KEY partition placement. Apply verifies the exact row multiset across all resulting partitions under the original write lock."
+                ],
+                "partitionMethod": "key",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "operations": [
+              "mariaDBKeyResize"
+            ]
+          }
+        }
+      },
+      "sessionId": "key-resize-owner",
+      "queryId": "key-resize-query",
+      "requestId": "key-resize-inspect"
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "key_resize_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBKeyResize",
+              "count": 4
+            }
+          },
+          "plan": {
+            "id": "key-resize-plan",
+            "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "sandbox",
+                "table": "key_resize_items",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBKeyResize",
+                "count": 4
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "key_resize_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `key_resize_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY KEY (`id`)\nPARTITIONS 2",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "key",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "key",
+                    "description": "2"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Native KEY resize redistributes existing rows and replaces the original partition identities.",
+                  "MariaDB determines KEY partition placement. Apply verifies the exact row multiset across all resulting partitions under the original write lock."
+                ],
+                "partitionMethod": "key",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `sandbox`.`key_resize_items` ADD PARTITION PARTITIONS 2;"
+            ],
+            "destructive": true,
+            "transactionMode": "implicitCommit",
+            "locking": "Apply holds an exclusive table WRITE lock during native resize and exact verification.",
+            "prerequisites": [
+              "An idle standalone MariaDB owner with native defaults, LOCK TABLES and complete InnoDB dictionary access."
+            ],
+            "risks": [
+              "MariaDB DDL implicitly commits.",
+              "Reads and writes can block. The bounded proof captures at most 8,192 rows and 2 MiB across the entire table.",
+              "MariaDB determines KEY partition placement. Apply verifies the exact row multiset across all resulting partitions under the original write lock."
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "key_resize_items",
+                "message": "Redistribute the existing rows into exactly 4 default KEY partitions."
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "key-resize-owner",
+      "queryId": "key-resize-query",
+      "requestId": "key-resize-preview"
+    },
+    {
+      "type": "structure.physical.apply.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "key_resize_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBKeyResize",
+              "count": 4
+            }
+          },
+          "outcome": {
+            "executionId": "key-resize-original",
+            "planId": "key-resize-plan",
+            "state": "applied",
+            "phase": "finished",
+            "steps": [
+              {
+                "state": "applied"
+              }
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "key_resize_items",
+                "message": "Redistribute the existing rows into exactly 4 default KEY partitions."
+              }
+            ],
+            "reconciled": true,
+            "observed": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "key_resize_items",
+                  "create": false
+                },
+                "identity": "4444444444444444444444444444444444444444444444444444444444444444",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+                "definition": "CREATE TABLE `key_resize_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY KEY (`id`)\nPARTITIONS 4",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "key",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "key",
+                    "description": "2"
+                  },
+                  {
+                    "name": "p2",
+                    "method": "key",
+                    "description": "3"
+                  },
+                  {
+                    "name": "p3",
+                    "method": "key",
+                    "description": "4"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Native KEY resize redistributes existing rows and replaces the original partition identities.",
+                  "MariaDB determines KEY partition placement. Apply verifies the exact row multiset across all resulting partitions under the original write lock."
+                ],
+                "partitionMethod": "key",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "key-resize-owner",
+      "queryId": "key-resize-query",
+      "requestId": "key-resize-apply"
     }
   ],
   "invalidReplies": [

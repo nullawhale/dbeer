@@ -38,6 +38,10 @@ extension PhysicalStructureReport {
         if plan.draft.intent.kind == structureMariaDBHashCreateOperation || plan.objects.contains(where: { $0.mariaDBHashCreateColumn != nil }) {
             guard plan.matchesMariaDBHashCreate else { return false }
         }
+        if plan.draft.intent.kind == structureMariaDBKeyCreateOperation || plan.objects.contains(where: { $0.mariaDBKeyCreateColumn != nil }) {
+            guard plan.draft.intent.kind == structureMariaDBKeyCreateOperation, plan.matchesMariaDBKey else { return false }
+        }
+        if plan.draft.intent.kind == structureMariaDBKeyResizeOperation && !plan.matchesMariaDBKey { return false }
         if plan.draft.intent.usesMariaDBListReceipt && !plan.matchesMariaDBList { return false }
         return PhysicalTransportAdmission.matches(outcome, plan: plan)
     }

@@ -24,6 +24,8 @@ const MariaDBFiniteRangeRemoveOperation = "mariaDBFiniteRangeRemove"
 const MariaDBRangeExchangeOperation = "mariaDBRangeExchange"
 const MariaDBHashResizeOperation = "mariaDBHashResize"
 const MariaDBHashCreateOperation = "mariaDBHashCreate"
+const MariaDBKeyCreateOperation = "mariaDBKeyCreate"
+const MariaDBKeyResizeOperation = "mariaDBKeyResize"
 const MariaDBListCreateOperation = "mariaDBListCreate"
 const MariaDBListAppendOperation = "mariaDBListAppend"
 
@@ -150,7 +152,7 @@ func (x PhysicalIntent) Valid() bool {
 	switch x.Kind {
 	case "exchangePartition":
 		return x.Child != nil && len(x.Partitions) == 1 && x.Bound == nil && x.Index == nil && x.Engine == "" && len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent && physicalAlgorithm(x.Algorithm, x.Lock)
-	case MariaDBHashCreateOperation, MariaDBHashResizeOperation:
+	case MariaDBHashCreateOperation, MariaDBHashResizeOperation, MariaDBKeyCreateOperation, MariaDBKeyResizeOperation:
 		return x.Count >= 2 && x.Count <= 8 && x.Child == nil && x.Bound == nil && x.Index == nil &&
 			x.Engine == "" && x.Algorithm == "" && x.Lock == "" && len(x.Partitions)+len(x.Definitions)+len(x.ColumnOrder) == 0 && !x.Concurrent
 	case MariaDBRangeExchangeOperation:
@@ -303,6 +305,8 @@ func (d PhysicalDraft) Valid() bool {
 }
 
 type PhysicalRequest struct {
+	MariaDBKeyCreate         *bool `json:"mariaDBKeyCreate,omitempty"`
+	MariaDBKeyResize         *bool `json:"mariaDBKeyResize,omitempty"`
 	MariaDBHashCreate        *bool `json:"mariaDBHashCreate,omitempty"`
 	MariaDBHashResize        *bool `json:"mariaDBHashResize,omitempty"`
 	MariaDBList              *bool `json:"mariaDBList,omitempty"`
@@ -329,11 +333,12 @@ func (r PhysicalRequest) Valid(c string) bool {
 			(r.MariaDBFiniteRangeRemove == nil || *r.MariaDBFiniteRangeRemove) &&
 			(r.MariaDBRangeTruncate == nil || *r.MariaDBRangeTruncate) && (r.MariaDBRangeExchange == nil || *r.MariaDBRangeExchange) &&
 			(r.MariaDBRangeInteriorDrop == nil || *r.MariaDBRangeInteriorDrop) && (r.MariaDBHashResize == nil || *r.MariaDBHashResize) &&
-			(r.MariaDBHashCreate == nil || *r.MariaDBHashCreate) && (r.MariaDBList == nil || *r.MariaDBList)
+			(r.MariaDBHashCreate == nil || *r.MariaDBHashCreate) && (r.MariaDBList == nil || *r.MariaDBList) &&
+			(r.MariaDBKeyCreate == nil || *r.MariaDBKeyCreate) && (r.MariaDBKeyResize == nil || *r.MariaDBKeyResize)
 	}
 	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil || r.MariaDBStorageConversion != nil ||
 		r.MariaDBRangeTailSplit != nil || r.MariaDBFiniteRangeCreate != nil || r.MariaDBFiniteRangeRemove != nil ||
-		r.MariaDBRangeTruncate != nil || r.MariaDBRangeExchange != nil || r.MariaDBRangeInteriorDrop != nil || r.MariaDBHashResize != nil || r.MariaDBHashCreate != nil || r.MariaDBList != nil {
+		r.MariaDBRangeTruncate != nil || r.MariaDBRangeExchange != nil || r.MariaDBRangeInteriorDrop != nil || r.MariaDBHashResize != nil || r.MariaDBHashCreate != nil || r.MariaDBList != nil || r.MariaDBKeyCreate != nil || r.MariaDBKeyResize != nil {
 		return false
 	}
 	switch c {
@@ -361,6 +366,7 @@ type PhysicalIndexState struct {
 	Live  bool   `json:"live"`
 }
 type PhysicalObject struct {
+	MariaDBKeyCreateColumn   string               `json:"mariaDBKeyCreateColumn,omitempty"`
 	MariaDBHashCreateColumn  string               `json:"mariaDBHashCreateColumn,omitempty"`
 	MariaDBFiniteRangeColumn string               `json:"mariaDBFiniteRangeColumn,omitempty"`
 	Columns                  []ObservedColumn     `json:"columns"`
@@ -651,7 +657,8 @@ func (p PhysicalPlan) retainsMariaDBPhysicalObservation() bool {
 		p.Draft.Intent.Kind == MariaDBFiniteRangeRemoveOperation || p.Draft.Intent.Kind == MariaDBRangeTruncateOperation ||
 		p.Draft.Intent.Kind == MariaDBRangeExchangeOperation || p.Draft.Intent.Kind == MariaDBRangeInteriorDropOperation ||
 		p.Draft.Intent.Kind == MariaDBHashResizeOperation || p.Draft.Intent.Kind == MariaDBHashCreateOperation ||
-		p.Draft.Intent.Kind == MariaDBListCreateOperation || p.Draft.Intent.Kind == MariaDBListAppendOperation)
+		p.Draft.Intent.Kind == MariaDBListCreateOperation || p.Draft.Intent.Kind == MariaDBListAppendOperation ||
+		p.Draft.Intent.Kind == MariaDBKeyCreateOperation || p.Draft.Intent.Kind == MariaDBKeyResizeOperation)
 }
 
 func (p PhysicalPlan) matchesMariaDBRangeExchangeTargets(objects []PhysicalObject) bool {

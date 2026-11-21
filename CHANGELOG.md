@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Review creating and resizing default MariaDB KEY partitions on an eligible
+  signed integer InnoDB primary key.
+
 - Review creating finite LIST partitions and adding a disjoint empty LIST
   partition on an eligible signed MariaDB primary key.
 

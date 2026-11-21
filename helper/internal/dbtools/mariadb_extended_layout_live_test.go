@@ -37,6 +37,11 @@ func TestMariaDBExtendedLayoutNativeRestoreLive(t *testing.T) {
 		"INSERT INTO `layout_hash` VALUES (-9223372036854775808,X'00FF'),(-1,X''),(0,NULL),(1,X'FF00'),(9223372036854775807,X'0020')",
 		"ALTER TABLE `layout_hash` ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY HASH (`id`) PARTITIONS 2",
 		"ALTER TABLE `layout_hash` ADD PARTITION PARTITIONS 2",
+		"CREATE TABLE `layout_key` (`id` BIGINT PRIMARY KEY, `payload` VARBINARY(12), KEY `kept` (`payload`)) ENGINE=InnoDB",
+		"INSERT INTO `layout_key` VALUES (-9223372036854775808,X'00FF'),(-1,X''),(0,NULL),(1,X'FF00'),(9223372036854775807,X'0020')",
+		"ALTER TABLE `layout_key` ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY KEY (`id`) PARTITIONS 3",
+		"ALTER TABLE `layout_key` ADD PARTITION PARTITIONS 1",
+		"ALTER TABLE `layout_key` COALESCE PARTITION 2",
 		"CREATE TABLE `layout_list` (`id` BIGINT PRIMARY KEY, `amount` DECIMAL(65,38), `payload` VARBINARY(12)) ENGINE=InnoDB",
 		"INSERT INTO `layout_list` VALUES (-9223372036854775808,0.12345678901234567890123456789012345678,X'FE00'),(0,-0.12345678901234567890123456789012345678,X''),(5,NULL,NULL),(9223372036854775807,0,X'00FF')",
 		"ALTER TABLE `layout_list` ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY LIST (`id`) (PARTITION `p_low` VALUES IN (-9223372036854775808,0), PARTITION `p_high` VALUES IN (5,9223372036854775807))",
@@ -56,7 +61,7 @@ func TestMariaDBExtendedLayoutNativeRestoreLive(t *testing.T) {
 	} {
 		run(sql)
 	}
-	const drop = "DROP TABLE IF EXISTS `layout_range`,`layout_aria`,`layout_myisam`,`layout_stored`,`layout_hash`,`layout_list`,`layout_history`"
+	const drop = "DROP TABLE IF EXISTS `layout_range`,`layout_aria`,`layout_myisam`,`layout_stored`,`layout_hash`,`layout_key`,`layout_list`,`layout_history`"
 	defer run(drop)
 	queries := map[string]string{
 		"range-definition":   "SHOW CREATE TABLE `layout_range`",
@@ -74,6 +79,10 @@ func TestMariaDBExtendedLayoutNativeRestoreLive(t *testing.T) {
 		"hash-layout":        "SELECT PARTITION_NAME, PARTITION_EXPRESSION, PARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='layout_hash' ORDER BY PARTITION_ORDINAL_POSITION",
 		"hash-even":          "SELECT CAST(id AS CHAR),HEX(payload) FROM `layout_hash` PARTITION (p0) ORDER BY id",
 		"hash-odd":           "SELECT CAST(id AS CHAR),HEX(payload) FROM `layout_hash` PARTITION (p1,p3) ORDER BY id",
+		"key-definition":     "SHOW CREATE TABLE `layout_key`",
+		"key-layout":         "SELECT PARTITION_NAME, PARTITION_METHOD, PARTITION_EXPRESSION, PARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='layout_key' ORDER BY PARTITION_ORDINAL_POSITION",
+		"key-first":          "SELECT CAST(id AS CHAR),HEX(payload) FROM `layout_key` PARTITION (p0) ORDER BY id",
+		"key-second":         "SELECT CAST(id AS CHAR),HEX(payload) FROM `layout_key` PARTITION (p1) ORDER BY id",
 		"list-definition":    "SHOW CREATE TABLE `layout_list`",
 		"list-layout":        "SELECT PARTITION_NAME, PARTITION_DESCRIPTION, PARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='layout_list' ORDER BY PARTITION_ORDINAL_POSITION",
 		"list-low":           "SELECT CAST(id AS CHAR),CAST(amount AS CHAR),HEX(payload) FROM `layout_list` PARTITION (p_low) ORDER BY id",
@@ -91,6 +100,7 @@ func TestMariaDBExtendedLayoutNativeRestoreLive(t *testing.T) {
 	}
 	before := capture()
 	if len(before["history-rows"]) != 3 || len(before["hash-even"]) != 2 || len(before["hash-odd"]) != 3 ||
+		len(before["key-first"])+len(before["key-second"]) != 5 ||
 		len(before["list-low"]) != 2 || len(before["list-high"]) != 2 {
 		t.Fatal("native fixture lost expected history or exact per-group rows before dump")
 	}

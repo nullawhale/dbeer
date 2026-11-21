@@ -190,6 +190,8 @@ private struct PhysicalIntentEditor: View {
                 } else if intent.kind == structureMariaDBHashCreateOperation {
                     Text("MariaDB copies the existing table into default HASH partitions on its signed integer primary key. COPY replaces the original table identity and can block reads and writes.")
                         .font(.caption).appSecondaryText()
+                } else if intent.usesMariaDBKeyReceipt {
+                    Text(mariaDBKeyPlacementRisk).font(.caption).appSecondaryText()
                 } else if intent.usesMariaDBListReceipt {
                     Text("Apply verifies the exact rows and keys under an exclusive WRITE lock.")
                         .font(.caption).appSecondaryText()
@@ -282,11 +284,11 @@ private struct PhysicalIntentEditor: View {
         } else if intent.usesMariaDBListReceipt {
             listDefinitions
         } else if intent.definitions != nil { definitions }
-        if [structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation].contains(intent.kind) {
+        if intent.usesMariaDBDefaultPartitionCount {
             LabeledContent("Current partition count", value: String(partitions.count))
             Picker("New partition count", selection: $intent.count) {
                 Text("Select a count").tag(nil as Int?)
-                ForEach(mariaDBHashPartitionCounts.filter { $0 != partitions.count }, id: \.self) { count in
+                ForEach(mariaDBDefaultPartitionCounts.filter { $0 != partitions.count }, id: \.self) { count in
                     Text(String(count)).tag(Optional(count))
                 }
             }.controlHover()

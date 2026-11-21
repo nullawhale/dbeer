@@ -308,6 +308,15 @@ verifies exact row placement within the 8,192-row and 2 MiB proof limits.
 After a lost acknowledgement, an explicit catalog read on the original owner
 can show the current layout while preserving the original outcome.
 
+**Create default KEY partitions** copies an eligible ordinary InnoDB table
+using one signed `INT` or `BIGINT` primary key and two through eight partitions.
+**Resize KEY partitions** changes an existing default KEY layout to a different
+count within that range. MariaDB chooses individual row placement. The reviewed
+operation verifies the exact retained rows across all partitions and checks the
+replacement dictionary identities under the write lock. The same 8,192-row and
+2 MiB proof limits apply. Later catalog observation preserves the original
+execution outcome.
+
 Choose **Create finite LIST partitions** for an eligible ordinary InnoDB table
 with a single signed `INT` or `BIGINT` primary key. Supply two through four
 named partitions with at most eight distinct integer keys per partition. Each

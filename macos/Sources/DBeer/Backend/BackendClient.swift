@@ -206,6 +206,8 @@ actor BackendClient {
     private var mariaDBHashResizeSupported = false
     private var mariaDBHashCreateSupported = false
     private var mariaDBListSupported = false
+    private var mariaDBKeyCreateSupported = false
+    private var mariaDBKeyResizeSupported = false
     private var mariaDBFiniteRangeLeases: [String: MariaDBFiniteRangeLease] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -469,6 +471,20 @@ actor BackendClient {
             (retainedStatus || sessionEngines[sessionId] == .mariadb)
     }
 
+    func supportsMariaDBKeyCreate(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBKeyCreateSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBKeyCreateCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
+    func supportsMariaDBKeyResize(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBKeyResizeSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBKeyResizeCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
     private func supportsMariaDBFiniteRangeScope(_ intent: StructurePhysicalIntent, session: String, retained: Bool = false) -> Bool {
         switch intent.kind {
         case structureMariaDBFiniteRangeCreateOperation: supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained)
@@ -479,6 +495,8 @@ actor BackendClient {
         case structureMariaDBHashResizeOperation: supportsMariaDBHashResize(sessionId: session, retainedStatus: retained)
         case structureMariaDBHashCreateOperation: supportsMariaDBHashCreate(sessionId: session, retainedStatus: retained)
         case structureMariaDBListCreateOperation, structureMariaDBListAppendOperation: supportsMariaDBList(sessionId: session, retainedStatus: retained)
+        case structureMariaDBKeyCreateOperation: supportsMariaDBKeyCreate(sessionId: session, retainedStatus: retained)
+        case structureMariaDBKeyResizeOperation: supportsMariaDBKeyResize(sessionId: session, retainedStatus: retained)
         default: false
         }
     }
@@ -1848,6 +1866,8 @@ actor BackendClient {
             mariaDBHashResizeSupported = reply.capabilities?.contains(structureMariaDBHashResizeCapability) == true
             mariaDBHashCreateSupported = reply.capabilities?.contains(structureMariaDBHashCreateCapability) == true
             mariaDBListSupported = reply.capabilities?.contains(structureMariaDBListCapability) == true
+            mariaDBKeyCreateSupported = reply.capabilities?.contains(structureMariaDBKeyCreateCapability) == true
+            mariaDBKeyResizeSupported = reply.capabilities?.contains(structureMariaDBKeyResizeCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -1993,6 +2013,14 @@ actor BackendClient {
             if mariaDBListSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                 capabilities.contains(structureMariaDBListCapability) {
                 structureCapabilities.insert(structureMariaDBListCapability)
+            }
+            if mariaDBKeyCreateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBKeyCreateCapability) {
+                structureCapabilities.insert(structureMariaDBKeyCreateCapability)
+            }
+            if mariaDBKeyResizeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBKeyResizeCapability) {
+                structureCapabilities.insert(structureMariaDBKeyResizeCapability)
             }
             if mariaDBHashResizeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                capabilities.contains(structureMariaDBHashResizeCapability) {
@@ -2710,6 +2738,12 @@ actor BackendClient {
         if payload.mariaDBList != nil {
             guard command.type == "structure.physical.inspect", supportsMariaDBList(sessionId: session) else { throw BackendRequestError.invalidCommand }
         }
+        if payload.mariaDBKeyCreate != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBKeyCreate(sessionId: session) else { throw BackendRequestError.invalidCommand }
+        }
+        if payload.mariaDBKeyResize != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBKeyResize(sessionId: session) else { throw BackendRequestError.invalidCommand }
+        }
         if payload.mariaDBHashResize != nil {
             guard command.type == "structure.physical.inspect", supportsMariaDBHashResize(sessionId: session) else {
                 throw BackendRequestError.invalidCommand
@@ -2730,6 +2764,7 @@ actor BackendClient {
             case structureMariaDBHashResizeOperation: source.admitsMariaDBHashResizeDraft(draft)
             case structureMariaDBHashCreateOperation: source.admitsMariaDBHashCreateDraft(draft)
             case structureMariaDBListCreateOperation, structureMariaDBListAppendOperation: source.admitsMariaDBListDraft(draft)
+            case structureMariaDBKeyCreateOperation, structureMariaDBKeyResizeOperation: source.admitsMariaDBKeyDraft(draft)
             case structureMariaDBFiniteRangeRemoveOperation: source.admitsMariaDBFiniteRangeRemoveDraft(draft)
             default: source.admitsMariaDBFiniteRangeDraft(draft)
             }
@@ -2779,6 +2814,18 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
+        if reply.inspection?.operations.contains(structureMariaDBKeyCreateOperation) == true {
+            guard supportsMariaDBKeyCreate(sessionId: session), command.structure?.physical?.mariaDBKeyCreate == true,
+                  reply.inspection?.objects.first?.target == command.structure?.physical?.target else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if reply.inspection?.operations.contains(structureMariaDBKeyResizeOperation) == true {
+            guard supportsMariaDBKeyResize(sessionId: session), command.structure?.physical?.mariaDBKeyResize == true,
+                  reply.inspection?.objects.first?.target == command.structure?.physical?.target else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         if reply.inspection?.operations.contains(structureMariaDBHashResizeOperation) == true {
             guard supportsMariaDBHashResize(sessionId: session), command.structure?.physical?.mariaDBHashResize == true else {
                 throw BackendTransportError(.invalidMessage)
@@ -2796,9 +2843,9 @@ actor BackendClient {
             // Exact SQL, effect and plan shape were verified by PhysicalTransportAdmission.
             let kind = plan.draft.intent.kind
             let sameSource = switch kind {
-            case structureMariaDBFiniteRangeCreateOperation, structureMariaDBHashCreateOperation, structureMariaDBListCreateOperation:
+            case structureMariaDBFiniteRangeCreateOperation, structureMariaDBHashCreateOperation, structureMariaDBListCreateOperation, structureMariaDBKeyCreateOperation:
                 planned.matchesMariaDBPartitionCreateInspection(source, kind: kind)
-            case structureMariaDBListAppendOperation:
+            case structureMariaDBListAppendOperation, structureMariaDBKeyResizeOperation:
                 planned == source
             default:
                 planned.matchesMariaDBFiniteRangeRemoveSource(source)
@@ -2819,7 +2866,7 @@ actor BackendClient {
                     throw BackendTransportError(.invalidMessage)
                 }
             } else if scopedDraft || sessionEngines[session] == .mariadb &&
-                reply.outcome?.observed?.contains(where: { $0.partitionMethod == "list" }) == true {
+                reply.outcome?.observed?.contains(where: { ["list", "key"].contains($0.partitionMethod ?? "") }) == true {
                 throw BackendTransportError(.invalidMessage)
             }
         default:
@@ -2837,7 +2884,8 @@ actor BackendClient {
             let scoped = Set([structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation,
                               structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation,
                               structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation,
-                              structureMariaDBListCreateOperation, structureMariaDBListAppendOperation])
+                              structureMariaDBListCreateOperation, structureMariaDBListAppendOperation,
+                              structureMariaDBKeyCreateOperation, structureMariaDBKeyResizeOperation])
             lease.operations = scoped.intersection(result?.inspection?.operations ?? [])
             lease.source = lease.operations.isEmpty ? nil : result?.inspection?.objects.first
         case "structure.physical.preview":

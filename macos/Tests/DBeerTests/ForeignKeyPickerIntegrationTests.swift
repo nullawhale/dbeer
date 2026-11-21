@@ -11,6 +11,10 @@ struct ForeignKeyPickerIntegrationTests {
     func postgresPickerStagesCompositeTypedKeyThroughNormalApply() async throws { try await exercise(.postgresql) }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MYSQL_PORT"] ?? "").isEmpty))
     func mysqlPickerStagesCompositeTypedKeyThroughNormalApply() async throws { try await exercise(.mysql) }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1" ||
+        !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty))
+    func mariaDBPickerStagesCompositeTypedKeyThroughNormalApply() async throws { try await exercise(.mariadb) }
     @Test func sqlitePickerStagesStorageValuesThroughNormalApply() async throws { try await exercise(.sqlite) }
 
     private func exercise(_ engine: DatabaseEngine) async throws {
@@ -30,6 +34,12 @@ struct ForeignKeyPickerIntegrationTests {
             settings = .init(host: env["DBEER_TEST_MYSQL_HOST"] ?? "localhost", port: try #require(Int(env["DBEER_TEST_MYSQL_PORT"] ?? "")),
                 database: env["DBEER_TEST_MYSQL_DATABASE"] ?? "dbeer", user: env["DBEER_TEST_MYSQL_USER"] ?? "dbeer",
                 password: env["DBEER_TEST_MYSQL_PASSWORD"] ?? "", sslMode: "disable", engine: .mysql)
+        } else if engine == .mariadb {
+            settings = .init(host: env["DBEER_TEST_MARIADB_HOST"] ?? "localhost",
+                port: try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? "")),
+                database: env["DBEER_TEST_MARIADB_DATABASE"] ?? "dbeer", user: env["DBEER_TEST_MARIADB_USER"] ?? "dbeer",
+                password: env["DBEER_TEST_MARIADB_PASSWORD"] ?? "", sslMode: env["DBEER_TEST_MARIADB_SSLMODE"] ?? "disable",
+                sslRootCert: env["DBEER_TEST_MARIADB_CA_FILE"], engine: .mariadb)
         } else {
             let url = try #require(URLComponents(string: env["DBEER_TEST_DSN"] ?? ""))
             settings = .init(host: try #require(url.host), port: url.port ?? 5432, database: String(url.path.dropFirst()),
@@ -47,7 +57,7 @@ struct ForeignKeyPickerIntegrationTests {
             let schema = engine == .postgresql ? "public" : engine == .sqlite ? "main" : settings.database
             let sql = workspace.newDocument(profileID: profile)
             let numeric = engine == .sqlite ? "INTEGER" : "DECIMAL(30,10)"
-            let binary = engine == .postgresql ? "bytea" : engine == .mysql ? "VARBINARY(8)" : "BLOB"
+            let binary = engine == .postgresql ? "bytea" : engine.usesMySQLSyntax ? "VARBINARY(8)" : "BLOB"
             let chosenTenant = engine == .sqlite ? "9223372036854775807" : "12345678901234567890.1234567890"
             let firstBytes = engine == .postgresql ? "decode('01','hex')" : "X'01'"
             let chosenBytes = engine == .postgresql ? "decode('00ff','hex')" : "X'00ff'"

@@ -49,6 +49,49 @@ import Testing
             if let reply = try? JSONDecoder().decode(Reply.self, from: Data(raw.utf8)) { #expect(!reply.structure.valid(for: reply.type), "Invalid physical reply fixture \(index) was admitted") }
         }
     }
+    @Test(arguments: [structureMariaDBKeyCreateOperation, structureMariaDBKeyResizeOperation])
+    func mariaDBKeyBindsDefaultLayoutAndExactNativeEffect(operation: String) throws {
+        let replies = try fixture().validReplies.compactMap(\.structure.physical)
+        let plan = try #require(replies.first { $0.plan?.draft.intent.kind == operation }?.plan)
+        let inspection = try #require(replies.first { $0.inspection?.operations.contains(operation) == true }?.inspection)
+        let source = try #require(inspection.objects.first)
+        let outcome = try #require(replies.first { $0.draft?.intent.kind == operation && $0.outcome != nil }?.outcome)
+        #expect(plan.matchesMariaDBKey && inspection.valid && source.admitsMariaDBKeyDraft(plan.draft))
+        #expect(!plan.draft.valid(for: .mysql) && !plan.draft.valid(for: .postgresql))
+        for count in [1, 9, source.partitions.count] {
+            var changed = plan.draft
+            changed.intent.count = count
+            #expect(!source.admitsMariaDBKeyDraft(changed))
+        }
+        var changed = plan
+        changed.risks.removeAll()
+        #expect(!changed.matchesMariaDBKey)
+        changed = plan
+        changed.sql[0] = changed.sql[0].replacingOccurrences(of: "PARTITION", with: "PARTITIONS")
+        #expect(!changed.matchesMariaDBKey)
+        #expect(PhysicalTransportAdmission.matches(outcome, plan: plan))
+        var unrelated = outcome
+        unrelated.observed?[0].identity = source.identity
+        #expect(!PhysicalTransportAdmission.matches(unrelated, plan: plan))
+        unrelated = outcome
+        unrelated.observed?[0].partitions[0].method = "hash"
+        #expect(!PhysicalTransportAdmission.matches(unrelated, plan: plan))
+        let document = PhysicalStructureIntentDocument(engine: .mariadb, draft: plan.draft)
+        let saved = try document.encoded()
+        #expect(try PhysicalStructureIntentDocument.decode(saved) == document)
+        #expect(!saved.contains("identity") && !saved.contains("planId"))
+
+        if operation == structureMariaDBKeyCreateOperation {
+            var all = inspection
+            all.objects[0].mariaDBFiniteRangeColumn = "id"
+            all.objects[0].mariaDBHashCreateColumn = "id"
+            all.operations.insert(contentsOf: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBListCreateOperation, structureMariaDBHashCreateOperation], at: 1)
+            #expect(all.valid && source.matchesMariaDBPartitionCreateInspection(all.objects[0], kind: operation))
+            all.operations.removeLast()
+            #expect(!all.valid)
+        }
+    }
+
     @Test func mariaDBInitialHashBindsTheOrdinaryIdentityAndFixedCopy() throws {
         let replies = try fixture().validReplies.compactMap(\.structure.physical)
         let op = structureMariaDBHashCreateOperation

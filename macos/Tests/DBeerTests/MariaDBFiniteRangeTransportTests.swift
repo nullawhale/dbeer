@@ -33,6 +33,8 @@ struct MariaDBFiniteRangeTransportTests {
         case structureMariaDBRangeInteriorDropOperation: structureMariaDBRangeInteriorDropCapability
         case structureMariaDBHashResizeOperation: structureMariaDBHashResizeCapability
         case structureMariaDBHashCreateOperation: structureMariaDBHashCreateCapability
+        case structureMariaDBKeyCreateOperation: structureMariaDBKeyCreateCapability
+        case structureMariaDBKeyResizeOperation: structureMariaDBKeyResizeCapability
         default: structureMariaDBFiniteRangeCreateCapability
         }
         let fixture = try replies(operation: operation)
@@ -74,6 +76,12 @@ struct MariaDBFiniteRangeTransportTests {
                     body['inspection']['operations']=['onlineIndex'] if op.endswith('Create') else []
                     body['inspection']['objects'][0].pop('mariaDBFiniteRangeColumn',None)
                     body['inspection']['objects'][0].pop('mariaDBHashCreateColumn',None)
+                    body['inspection']['objects'][0].pop('mariaDBKeyCreateColumn',None)
+                    if op=='mariaDBKeyResize':
+                        obj=body['inspection']['objects'][0]
+                        for key in ('partitionMethod','partitionColumns','partitionKeyCount'):
+                            obj.pop(key,None)
+                        obj['partitions']=[]
             elif kind==route+'preview':
                 body=copy.deepcopy(plan)
                 if \(replacedPlan ? "True" : "False"): body['plan']['objects'][0]['identity']='f'*64
@@ -111,11 +119,11 @@ struct MariaDBFiniteRangeTransportTests {
         return (client, draft)
     }
 
-    private func open(_ client: BackendClient, engine: DatabaseEngine = .mariadb) async throws {
+    private func open(_ client: BackendClient, engine: DatabaseEngine = .mariadb, dedicated: Bool = true) async throws {
         try await client.start()
         var settings = ConnectionSettings(host: "fixture.invalid", port: 3306, database: "fixture", user: "fixture",
             password: "", sslMode: "disable", engine: engine)
-        settings.sessionPurpose = "structure"
+        settings.sessionPurpose = dedicated ? "structure" : nil
         _ = try await client.request(.connect(settings))
     }
 
@@ -132,15 +140,17 @@ struct MariaDBFiniteRangeTransportTests {
                      mariaDBRangeExchange: operation == structureMariaDBRangeExchangeOperation ? true : nil,
                      mariaDBRangeInteriorDrop: operation == structureMariaDBRangeInteriorDropOperation ? true : nil,
                      mariaDBHashResize: operation == structureMariaDBHashResizeOperation ? true : nil,
-                     mariaDBHashCreate: operation == structureMariaDBHashCreateOperation ? true : nil, target: draft.target)
+                     mariaDBHashCreate: operation == structureMariaDBHashCreateOperation ? true : nil,
+                     mariaDBKeyCreate: operation == structureMariaDBKeyCreateOperation ? true : nil,
+                     mariaDBKeyResize: operation == structureMariaDBKeyResizeOperation ? true : nil, target: draft.target)
     }
 
-    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation])
+    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation, structureMariaDBKeyCreateOperation, structureMariaDBKeyResizeOperation])
     func legacyCapabilityAndOtherEngineCannotOptIn(missing: Int, operation: String) async throws {
         let (client, draft) = try peer(hello: missing != 0, owner: missing != 1, operation: operation)
         try await open(client, engine: missing == 2 ? .mysql : .mariadb)
         let plain = try await client.request(request("inspect", .init(target: draft.target)))
-        #expect(plain.structure?.physical?.inspection?.operations == ([structureMariaDBFiniteRangeCreateOperation, structureMariaDBHashCreateOperation].contains(operation) ? ["onlineIndex"] : []))
+        #expect(plain.structure?.physical?.inspection?.operations == (operation.hasSuffix("Create") ? ["onlineIndex"] : []))
         await #expect(throws: BackendRequestError.invalidCommand) {
             try await client.request(request("inspect", optIn(draft)))
         }
@@ -148,7 +158,7 @@ struct MariaDBFiniteRangeTransportTests {
         _ = await client.shutdown()
     }
 
-    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation])
+    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation, structureMariaDBKeyCreateOperation, structureMariaDBKeyResizeOperation])
     func markerMustBeRequestedAndPreviewMustPreserveTheInspectedIdentity(operation: String) async throws {
         let (unsolicited, draft) = try peer(unsolicited: true, operation: operation)
         try await open(unsolicited)
@@ -197,13 +207,41 @@ struct MariaDBFiniteRangeTransportTests {
         try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBHashCreateOperation)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func keyCreateRetainsOriginalReceiptAcrossStatusAndExplicitReconciliation(lost: Bool, changed: Bool) async throws {
+        try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBKeyCreateOperation)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func keyResizeRetainsOriginalReceiptAcrossStatusAndExplicitReconciliation(lost: Bool, changed: Bool) async throws {
+        try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBKeyResizeOperation)
+    }
+
+    @Test(arguments: [structureMariaDBKeyCreateOperation, structureMariaDBKeyResizeOperation])
+    func genericMariaDBOwnerCannotAcquireKeyInspection(operation: String) async throws {
+        let (client, draft) = try peer(operation: operation)
+        try await open(client, dedicated: false)
+        await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(request("inspect", optIn(draft))) }
+        await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(request("preview", .init(draft: draft))) }
+        _ = await client.shutdown()
+    }
+
     @Test func disconnectedInteriorDropRetainsUnknownAcknowledgementThroughStatus() async throws {
-        let (client, draft) = try peer(lost: true, operation: structureMariaDBRangeInteriorDropOperation, detached: true)
+        try await verifyDisconnectedReceipt(structureMariaDBRangeInteriorDropOperation)
+    }
+
+    @Test(arguments: [structureMariaDBKeyCreateOperation, structureMariaDBKeyResizeOperation])
+    func disconnectedKeyOwnerRetainsUnknownAcknowledgementThroughStatus(operation: String) async throws {
+        try await verifyDisconnectedReceipt(operation)
+    }
+
+    private func verifyDisconnectedReceipt(_ operation: String) async throws {
+        let (client, draft) = try peer(lost: true, operation: operation, detached: true)
         try await open(client)
         _ = try await client.request(request("inspect", optIn(draft)))
         let reviewed = try await client.request(request("preview", .init(draft: draft)))
         let plan = try #require(reviewed.structure?.physical?.plan)
-        let binding = StructureApply(planId: plan.id, digest: plan.digest, executionId: "interior-detached")
+        let binding = StructureApply(planId: plan.id, digest: plan.digest, executionId: "physical-detached")
         let write = request("apply", .init(apply: binding), authorization: "fixture-grant")
         let terminal = try await client.request(write)
         let receipt = try #require(terminal.structure?.physical?.outcome)

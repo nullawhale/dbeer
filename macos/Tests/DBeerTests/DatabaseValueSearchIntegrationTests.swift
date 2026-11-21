@@ -10,6 +10,10 @@ struct DatabaseValueSearchIntegrationTests {
     func postgresSearchUsesTypedReadonlyPredicatesAndFilteredNavigation() async throws { try await exercise(.postgresql) }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MYSQL_PORT"] ?? "").isEmpty))
     func mysqlSearchUsesTypedReadonlyPredicatesAndFilteredNavigation() async throws { try await exercise(.mysql) }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1" ||
+        !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty))
+    func mariaDBSearchUsesTypedReadonlyPredicatesAndFilteredNavigation() async throws { try await exercise(.mariadb) }
     @Test func sqliteSearchKeepsStorageClassesAndTabTransactionsIndependent() async throws { try await exercise(.sqlite) }
 
     private func exercise(_ engine: DatabaseEngine) async throws {
@@ -30,6 +34,12 @@ struct DatabaseValueSearchIntegrationTests {
                 port: try #require(Int(environment["DBEER_TEST_MYSQL_PORT"] ?? "")), database: environment["DBEER_TEST_MYSQL_DATABASE"] ?? "dbeer",
                 user: environment["DBEER_TEST_MYSQL_USER"] ?? "dbeer", password: environment["DBEER_TEST_MYSQL_PASSWORD"] ?? "",
                 sslMode: "disable", engine: .mysql)
+        } else if engine == .mariadb {
+            settings = .init(host: environment["DBEER_TEST_MARIADB_HOST"] ?? "localhost",
+                port: try #require(Int(environment["DBEER_TEST_MARIADB_PORT"] ?? "")),
+                database: environment["DBEER_TEST_MARIADB_DATABASE"] ?? "dbeer", user: environment["DBEER_TEST_MARIADB_USER"] ?? "dbeer",
+                password: environment["DBEER_TEST_MARIADB_PASSWORD"] ?? "", sslMode: environment["DBEER_TEST_MARIADB_SSLMODE"] ?? "disable",
+                sslRootCert: environment["DBEER_TEST_MARIADB_CA_FILE"], engine: .mariadb)
         } else {
             let url = try #require(URLComponents(string: environment["DBEER_TEST_DSN"] ?? ""))
             settings = .init(host: try #require(url.host), port: url.port ?? 5432, database: String(url.path.dropFirst()),
@@ -47,7 +57,7 @@ struct DatabaseValueSearchIntegrationTests {
             let sql = workspace.newDocument(profileID: profileID)
             let numericType = engine == .sqlite ? "INTEGER" : "DECIMAL(30,12)"
             let number = engine == .sqlite ? "9223372036854775807" : "9007199254740993.000000000001"
-            let binaryType = engine == .postgresql ? "bytea" : engine == .mysql ? "VARBINARY(8)" : "BLOB"
+            let binaryType = engine == .postgresql ? "bytea" : engine.usesMySQLSyntax ? "VARBINARY(8)" : "BLOB"
             let bytes = engine == .postgresql ? "decode('00ff','hex')" : "X'00ff'"
             let uuidType = engine == .postgresql ? "uuid" : "VARCHAR(36)"
             let identifier = "12000000-0000-0000-0000-000000000001"

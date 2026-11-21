@@ -4,7 +4,7 @@ let structureMariaDBHashResizeCapability = "tableStructureMariaDBHashResizeV1"
 let structureMariaDBHashResizeOperation = "mariaDBHashResize"
 let structureMariaDBHashCreateCapability = "tableStructureMariaDBHashCreateV1"
 let structureMariaDBHashCreateOperation = "mariaDBHashCreate"
-let mariaDBHashPartitionCounts = 2...8
+let mariaDBDefaultPartitionCounts = 2...8
 
 extension StructurePhysicalObject {
     var admitsMariaDBHashCreateSource: Bool {
@@ -19,8 +19,11 @@ extension StructurePhysicalObject {
 
     func matchesMariaDBPartitionCreateInspection(_ source: StructurePhysicalObject, kind: String) -> Bool {
         var expected = source
-        if kind == structureMariaDBHashCreateOperation { expected.mariaDBFiniteRangeColumn = nil }
-        else { expected.mariaDBHashCreateColumn = nil }
+        if kind != structureMariaDBFiniteRangeCreateOperation && kind != structureMariaDBListCreateOperation {
+            expected.mariaDBFiniteRangeColumn = nil
+        }
+        if kind != structureMariaDBHashCreateOperation { expected.mariaDBHashCreateColumn = nil }
+        if kind != structureMariaDBKeyCreateOperation { expected.mariaDBKeyCreateColumn = nil }
         return self == expected
     }
 
@@ -29,7 +32,7 @@ extension StructurePhysicalObject {
               mariaDBRangeTailName(target.schema), mariaDBRangeTailName(target.table),
               StructureBaseline.digest(identity), definition?.isEmpty == false, mariaDBFiniteRangeColumn == nil, mariaDBHashCreateColumn == nil,
               partitionMethod == "hash", partitionKeyCount == 1, let keys = partitionColumns, keys.count == 1,
-              hasMariaDBFiniteRangeKey(keys[0]), mariaDBHashPartitionCounts.contains(partitions.count) else { return false }
+              hasMariaDBFiniteRangeKey(keys[0]), mariaDBDefaultPartitionCounts.contains(partitions.count) else { return false }
         return partitions.enumerated().allSatisfy { index, partition in
             partition.name == "p\(index)" && partition.description == String(index + 1) &&
                 partition.method == "hash" && partition.target == nil && partition.detachPending == nil

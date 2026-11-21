@@ -16,6 +16,8 @@ const StructureMariaDBRangeInteriorDropCapability = "tableStructureMariaDBRangeI
 const StructureMariaDBListCapability = "tableStructureMariaDBListV1"
 const StructureMariaDBHashResizeCapability = "tableStructureMariaDBHashResizeV1"
 const StructureMariaDBHashCreateCapability = "tableStructureMariaDBHashCreateV1"
+const StructureMariaDBKeyCreateCapability = "tableStructureMariaDBKeyCreateV1"
+const StructureMariaDBKeyResizeCapability = "tableStructureMariaDBKeyResizeV1"
 const StructureMariaDBRangeTailSplitCapability = "tableStructureMariaDBRangeTailSplitV1"
 const StructureMariaDBFiniteRangeCreateCapability = "tableStructureMariaDBFiniteRangeCreateV1"
 const StructureMariaDBFiniteRangeRemoveCapability = "tableStructureMariaDBFiniteRangeRemoveV1"
@@ -29,7 +31,7 @@ func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, b
 	if !ok {
 		return r, false
 	}
-	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit|mariaDBFiniteRangeCreate|mariaDBFiniteRangeRemove|mariaDBRangeTruncate|mariaDBRangeExchange|mariaDBRangeInteriorDrop|mariaDBHashResize|mariaDBHashCreate|mariaDBList")
+	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit|mariaDBFiniteRangeCreate|mariaDBFiniteRangeRemove|mariaDBRangeTruncate|mariaDBRangeExchange|mariaDBRangeInteriorDrop|mariaDBHashResize|mariaDBHashCreate|mariaDBList|mariaDBKeyCreate|mariaDBKeyResize")
 	if !ok {
 		return r, false
 	}
@@ -94,7 +96,7 @@ func physicalIntentShape(raw json.RawMessage) bool {
 	case tableedit.MariaDBListAppendOperation:
 		allowed += "|definitions"
 		required = append(required, "definitions")
-	case tableedit.MariaDBHashResizeOperation, tableedit.MariaDBHashCreateOperation:
+	case tableedit.MariaDBHashResizeOperation, tableedit.MariaDBHashCreateOperation, tableedit.MariaDBKeyCreateOperation, tableedit.MariaDBKeyResizeOperation:
 		allowed += "|count"
 		required = append(required, "count")
 	case tableedit.MariaDBRangeExchangeOperation:
