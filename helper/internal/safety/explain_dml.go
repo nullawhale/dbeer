@@ -19,7 +19,7 @@ func ClassifyExplainTarget(engine, sql string) (ExplainTarget, bool) {
 	} else if engine == "mariadb" {
 		engine = "mysql"
 	}
-	if engine != "postgres" && engine != "mysql" && engine != "sqlite" {
+	if engine != "postgres" && engine != "mysql" && engine != "sqlite" && engine != "duckdb" {
 		return ExplainTarget{}, false
 	}
 	l := lexer{sql: sql, engine: engine}
@@ -36,6 +36,10 @@ func ClassifyExplainTarget(engine, sql string) (ExplainTarget, bool) {
 	target, ok := explainTargetTokens(engine, ts, 0)
 	if !ok {
 		return target, false
+	}
+	if engine == "duckdb" {
+		statements := Classify(engine, sql)
+		return target, !target.DML() && len(statements) == 1 && statements[0].Kind == Read
 	}
 	// MariaDB's supported release series accept WITH before SELECT and
 	// inside read subqueries. The write may not follow a leading WITH.
@@ -95,13 +99,13 @@ func explainTargetTokens(engine string, ts []token, depth int) (ExplainTarget, b
 				return fail()
 			}
 			i++
-			if engine == "postgres" && i < len(ts) && ts[i].text == "NOT" {
+			if (engine == "postgres" || engine == "duckdb") && i < len(ts) && ts[i].text == "NOT" {
 				i++
 				if i >= len(ts) || ts[i].text != "MATERIALIZED" {
 					return fail()
 				}
 			}
-			if engine == "postgres" && i < len(ts) && ts[i].text == "MATERIALIZED" {
+			if (engine == "postgres" || engine == "duckdb") && i < len(ts) && ts[i].text == "MATERIALIZED" {
 				i++
 			}
 			if i >= len(ts) || ts[i].kind != group || ts[i].text != "(" {

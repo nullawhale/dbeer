@@ -168,6 +168,12 @@ func (s ExplainSupport) Valid() bool {
 	if s.DML != nil && (!s.DML.Valid(s.Engine) || len(s.Modes) == 0 || len(s.DML.Analyze) > 0 && !containsExplainString(s.Modes, "analyze")) {
 		return false
 	}
+	if s.Engine == "duckdb" {
+		return s.ServerVersion == "v2.0.0" && s.Format == "json" && len(s.Modes) == 2 &&
+			s.Modes[0] == "plan" && s.Modes[1] == "analyze" && s.UnavailableReason == "" &&
+			s.DiagnosticModel == "" && s.Options == nil && s.DML == nil && len(s.PlanKinds) == 0 &&
+			s.AnalyzeUnavailableReason == "" && len(s.Notices) == 0
+	}
 	if s.Engine != "postgresql" && s.Engine != "mysql" && s.Engine != "mariadb" && s.Engine != "sqlite" && s.Engine != "mongodb" && s.Engine != "cassandra" || len(s.ServerVersion) > 256 || len(s.Modes) > 2 {
 		return false
 	}

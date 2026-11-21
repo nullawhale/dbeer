@@ -112,6 +112,9 @@ func (o ExplainOptionSupport) Valid(engine string) bool {
 	return false
 }
 func validExplainFormat(engine, format string, result bool) bool {
+	if engine == "duckdb" {
+		return format == "json"
+	}
 	if format == "" {
 		return true
 	}

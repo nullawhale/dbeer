@@ -244,7 +244,7 @@ struct AppCommandInvocation {
         if [.explain, .explainAnalyze].contains(command) {
             guard document.isSQLDocument, !document.queryResultSelectionLocked,
                   let profile = workspace.library.savedConnections.first(where: { $0.id == document.profileID }),
-                  profile.engine.supportsExplain(command == .explainAnalyze ? .analyze : .plan) else { return false }
+                  profile.supportsExplain(command == .explainAnalyze ? .analyze : .plan) else { return false }
         }
         if descriptor.scope == .sqlDocument, document.table != nil { return false }
         if document.table != nil { return command == .runCurrent }

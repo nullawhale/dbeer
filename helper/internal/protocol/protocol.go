@@ -1108,7 +1108,7 @@ func (response Response) MarshalJSON() ([]byte, error) {
 		fields["tuningSetting"] = response.TuningSetting
 		fields["transactionStatus"] = response.TransactionStatus
 	case "explain.result":
-		if response.Explain != nil && response.Explain.DML != nil {
+		if response.Explain != nil && (response.Explain.DML != nil || response.Explain.Support.Engine == "duckdb") {
 			fields["connected"] = response.Connected
 		}
 		fields["explain"] = response.Explain

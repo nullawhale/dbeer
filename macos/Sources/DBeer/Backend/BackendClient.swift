@@ -104,6 +104,8 @@ actor BackendClient {
     private var duckDBReviewedWritesSupported = false
     private var duckDBAgentFileIdentitySupported = false
     private var duckDBCatalogCapabilities: Set<String> = []
+    private var duckDBExplainSupported = false
+    private var sessionDuckDBExplainSupport: [String: ExplainSupport] = [:]
     private var capturedExportSupported = false
     private var sshTunnelsSupported = false
     private var sshConfigurationSupported = false
@@ -963,6 +965,9 @@ actor BackendClient {
     func supportsExplainMetrics() -> Bool { explainMetricsSupported }
     func supportsExplainOptions() -> Bool { explainOptionsSupported }
     func supportsExplainParameters() -> Bool { explainParametersSupported }
+    func supportsDuckDBExplain(sessionId: String) -> Bool {
+        duckDBExplainSupported && sessionDuckDBExplainSupport[sessionId] != nil && sessionTuningTransaction[sessionId] == .idle
+    }
     func supportsEngineDiagnostics() -> Bool { engineDiagnosticsSupported }
     func supportsQueryParameters() -> Bool { queryParametersSupported }
     func supportsTableImport() -> Bool { tableImportSupported }
@@ -1255,6 +1260,14 @@ actor BackendClient {
         for explain in explainRequests {
             guard let session = command.sessionId, explain.valid,
                   explain.context.map({ $0.sessionId == session }) ?? true else { throw BackendRequestError.invalidCommand }
+            if sessionEngines[session] == .duckdb {
+                guard supportsDuckDBExplain(sessionId: session), DuckDBExplainAdmission.accepts(explain, sessionID: session),
+                      command.type == "explain.run" && command.authorization.map(BackendMessage.validID) == true ||
+                        command.type == "operation.assess" && command.operations?.count == 1 && command.operations?.first?.type == "explain.run" else {
+                    throw BackendRequestError.invalidCommand
+                }
+                continue
+            }
             if explain.writeIntent != nil || sessionExplainDMLSupport[session] != nil && ExplainDMLAdmission.possibleDML(explain.sql, engine: sessionExplainDMLSupport[session]!.engine) {
                 guard let owner = sessionExplainDMLSupport[session], ExplainDMLAdmission.validOwner(support: owner,
                     engine: owner.engine, capabilities: sessionCapabilities[session] ?? [], helperSupports: explainDMLSupported) else {
@@ -1678,11 +1691,17 @@ actor BackendClient {
         let capabilities = Set(reply.capabilities ?? [])
         let reviewedWrites = connection?.duckdb?.reviewedWrites == true
         let expectsAgentIdentity = connection?.duckdbFileIdentity != nil
+        let explains = capabilities.contains(DuckDBExplainAdmission.capability)
         return capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
             capabilities.contains(DuckDBAgentFileIdentity.capability) == expectsAgentIdentity &&
             (!capabilities.contains(DuckDBBackupRequest.capability) || (duckDBBackupSupported && !expectsAgentIdentity && !reviewedWrites)) &&
+            explains == capabilities.contains("visualExplainV1") &&
+            explains == (reply.explainSupport != nil) &&
+            (!explains || (duckDBExplainSupported && !reviewedWrites && !expectsAgentIdentity &&
+                connection?.sessionPurpose == nil && connection?.policy.readOnly == true && reply.transactionStatus == .idle &&
+                reply.explainSupport?.engine == .duckdb && reply.explainSupport?.valid == true)) &&
             capabilities.intersection(DuckDBCatalogAdmission.capabilities).isSubset(of: duckDBCatalogCapabilities)
     }
 
@@ -1858,7 +1877,14 @@ actor BackendClient {
             guard request.started, let result = reply.explain, result.mode == command.explain?.mode else {
                 throw BackendTransportError(.invalidMessage)
             }
-            if command.explain?.options != nil || result.options != nil || (result.format != nil && result.support.engine != .mariadb) || result.support.notices != nil {
+            if command.sessionId.flatMap({ sessionEngines[$0] }) == .duckdb || result.support.engine == .duckdb {
+                guard let session = command.sessionId, let request = command.explain,
+                      supportsDuckDBExplain(sessionId: session), DuckDBExplainAdmission.accepts(request, sessionID: session),
+                      sessionDuckDBExplainSupport[session] == result.support, reply.transactionStatus == .idle,
+                      reply.connected == true, result.format == "json", result.options == nil, result.dml == nil else {
+                    throw BackendTransportError(.invalidMessage)
+                }
+            } else if command.explain?.options != nil || result.options != nil || (result.format != nil && result.support.engine != .mariadb) || result.support.notices != nil {
                 guard let session = command.sessionId, let owner = sessionExplainOptionSupport[session], result.support == owner,
                       ExplainOptionsAdmission.validOwner(support: owner, engine: result.support.engine,
                         capabilities: sessionCapabilities[session] ?? [], helperSupports: explainOptionsSupported),
@@ -1884,9 +1910,18 @@ actor BackendClient {
         }
         if command.type == "operation.assess", let operations = command.operations, let assessment = reply.assessment {
             guard zip(operations, assessment.operations).allSatisfy({ $0.0.tuningSetting != nil || $0.1.tuningSetting == nil }) else { throw BackendTransportError(.invalidMessage) }
+            if let session = command.sessionId, sessionEngines[session] == .duckdb,
+               let request = operations.first?.explain {
+                guard operations.count == 1, supportsDuckDBExplain(sessionId: session),
+                      let owner = sessionDuckDBExplainSupport[session], DuckDBExplainAdmission.accepts(assessment, request: request, owner: owner) else {
+                    throw BackendTransportError(.invalidMessage)
+                }
+            }
             for (operation, assessed) in zip(operations, assessment.operations) {
                 guard let requested = operation.explain, let preview = assessed.explain else { continue }
                 guard let session = command.sessionId, let engine = sessionEngines[session] else { throw BackendTransportError(.invalidMessage) }
+                if engine == .duckdb { continue }
+                if preview.support.engine == .duckdb { throw BackendTransportError(.invalidMessage) }
                 if engine == .mariadb || requested.writeIntent != nil || preview.dml != nil || preview.support.dml != nil || preview.support.engine == .mariadb {
                     guard let owner = sessionExplainDMLSupport[session], preview.support == owner,
                           ExplainDMLAdmission.validOwner(support: owner, engine: engine,
@@ -1925,6 +1960,7 @@ actor BackendClient {
             duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.capabilities)
+            duckDBExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
             sshTunnelsSupported = reply.capabilities?.contains("sshTunnelsV1") == true
             sshConfigurationSupported = reply.capabilities?.contains("sshConfigV1") == true
@@ -2014,6 +2050,9 @@ actor BackendClient {
             mariaDBVarcharWidenExecutions.removeValue(forKey: session)
             sessionEngines[session] = command.connection?.engine
             sessionCapabilities[session] = Set(reply.capabilities ?? [])
+            if reply.engine == .duckdb && reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true {
+                sessionDuckDBExplainSupport[session] = reply.explainSupport
+            } else { sessionDuckDBExplainSupport.removeValue(forKey: session) }
             if command.connection?.sessionPurpose == nil,
                TuningTransportAdmission.validOwner(support: reply.explainSupport, engine: reply.engine,
                    capabilities: Set(reply.capabilities ?? []), helperSupports: tuningSupported) {
@@ -2198,6 +2237,7 @@ actor BackendClient {
             tuningGrants.retire(session)
             sessionEngines.removeValue(forKey: session)
             sessionCapabilities.removeValue(forKey: session)
+            sessionDuckDBExplainSupport.removeValue(forKey: session)
             sessionExplainDMLSupport.removeValue(forKey: session)
             explainDMLGrants = explainDMLGrants.filter { $0.value.session != session }
             sessionExplainOptionSupport.removeValue(forKey: session)
@@ -3487,6 +3527,7 @@ actor BackendClient {
         mariaDBTimestampHistoryAppendPlans.removeAll()
         mariaDBTimestampHistoryAppendExecutions.removeAll()
         sessionEngines.removeAll()
+        sessionDuckDBExplainSupport.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()
         if shuttingDown {
@@ -3543,6 +3584,7 @@ actor BackendClient {
         mariaDBTimestampHistoryAppendPlans.removeAll()
         mariaDBTimestampHistoryAppendExecutions.removeAll()
         sessionEngines.removeAll()
+        sessionDuckDBExplainSupport.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()
         failPending(error)

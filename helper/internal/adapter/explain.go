@@ -160,6 +160,14 @@ func PrepareExplain(s protocol.ExplainSupport, r protocol.ExplainRequest) (Prepa
 		if r.Mode == "analyze" {
 			p.Prefix = "ANALYZE FORMAT=JSON\n"
 		}
+	} else if s.Engine == "duckdb" {
+		if r.Context != nil && r.Context.TransactionStatus != "idle" {
+			return p, errors.New("DuckDB Explain requires its original idle read-only owner.")
+		}
+		p.Prefix = "EXPLAIN (FORMAT JSON)\n"
+		if r.Mode == "analyze" {
+			p.Prefix = "EXPLAIN (ANALYZE, FORMAT JSON)\n"
+		}
 	} else {
 		return p, errors.New("Unsupported relational Explain engine.")
 	}
@@ -193,6 +201,11 @@ func mysqlVersionAtLeast(version string, major, minor, patch int) bool {
 }
 func ExplainSupport(engine, version string) protocol.ExplainSupport {
 	s := protocol.ExplainSupport{Engine: engine, ServerVersion: version, Format: "tree", Modes: []string{}}
+	if engine == "duckdb" && version == "v2.0.0" {
+		s.Format = "json"
+		s.Modes = []string{"plan", "analyze"}
+		return s
+	}
 	m := explainVersion.FindStringSubmatch(version)
 	major := 0
 	if len(m) == 4 {

@@ -2160,13 +2160,14 @@ final class ApplicationWorkspace: ObservableObject {
         guard canStartOperation(document), !document.isRunning, document.isSQLDocument,
               !document.queryResultSelectionLocked, let profileID = document.profileID,
               let profile = library.savedConnections.first(where: { $0.id == profileID }),
+              profile.supportsExplain(mode),
               let binding = profileBinding ?? ExplainProfileBinding(profile), binding.matches(profile) else { return }
         do {
             let statements = try ExplainBatchStatement.candidates(text: document.text, selections: selections, engine: profile.engine)
             let targets = allOwnedSQLDocuments.compactMap { target -> ExplainBatchTarget? in
                 guard target.isSQLDocument, !target.isRunning, !target.queryResultSelectionLocked,
                       let targetProfile = library.savedConnections.first(where: { $0.id == target.profileID }),
-                      targetProfile.engine.supportsExplain(mode),
+                      targetProfile.supportsExplain(mode),
                       let targetBinding = ExplainProfileBinding(targetProfile) else { return nil }
                 let state = target.runtime?.connectionState == .connected ? "connected session" : "disconnected; connect explicitly"
                 return ExplainBatchTarget(id: target.id.uuidString, documentID: target.id, profile: targetProfile,
@@ -2174,7 +2175,7 @@ final class ApplicationWorkspace: ObservableObject {
                     transactionStatus: target.runtime?.transactionStatus,
                     title: "\(targetProfile.name) · \(target.title) · \(state)")
             } + library.savedConnections.compactMap { profile -> ExplainBatchTarget? in
-                guard profile.engine.supportsExplain(mode), let binding = ExplainProfileBinding(profile) else { return nil }
+                guard profile.supportsExplain(mode), let binding = ExplainProfileBinding(profile) else { return nil }
                 return ExplainBatchTarget(id: "new:" + profile.id.uuidString, documentID: nil, profile: profile,
                     binding: binding, sessionID: nil, transactionStatus: nil,
                     title: "\(profile.name) · new SQL tab and session")
@@ -2238,8 +2239,17 @@ final class ApplicationWorkspace: ObservableObject {
     private func executeExplainBatch(_ source: SQLDocument, draft: ExplainBatchDraft, statements: [ExplainBatchStatement],
                                      target choice: ExplainBatchTarget, planKind: ExplainPlanKind?) async throws {
         guard canStartOperation(source), !source.isRunning, !source.queryResultSelectionLocked,
-              choice.profile.engine.supportsExplain(draft.mode),
+              choice.profile.supportsExplain(draft.mode),
               pendingQueryParameterPrompt == nil, pendingExplainOptionsPrompt == nil else { return }
+        if choice.profile.engine == .duckdb {
+            guard draft.definitions.isEmpty, planKind == nil, statements.count == 1, let statement = statements.first,
+                  statement.action == .plan else {
+                throw ExecutionPolicyError(message: "DuckDB Explain accepts one read statement without setup or parameters.")
+            }
+            let fragment = SQLExecutionFragment(kind: .statement, sourceSQL: statement.sql, range: statement.range,
+                statements: [.init(sql: statement.sql, range: statement.range)], diagnostic: nil, firstLine: statement.line, lastLine: statement.line)
+            _ = try ExplainPlanModel.request(fragment: fragment, mode: draft.mode, engine: .duckdb)
+        }
         if choice.profile.engine.hasEngineDiagnostics {
             guard draft.definitions.isEmpty, planKind == nil, statements.allSatisfy({ $0.action == .plan }) else {
                 throw ExecutionPolicyError(message: "Engine diagnostics accept the original read query without parameters or setup commands.")
@@ -2333,6 +2343,13 @@ final class ApplicationWorkspace: ObservableObject {
                   let sessionID = runtime.sessionId else { throw CancellationError() }
             let helperSupportsExplainParameters = await client.supportsExplainParameters()
             let helperSupportsEngineDiagnostics = await client.supportsEngineDiagnostics()
+            let duckDBOwner = choice.profile.engine == .duckdb
+            if duckDBOwner {
+                guard runtime.policy.readOnly, runtime.transactionStatus == .idle,
+                      await client.supportsDuckDBExplain(sessionId: sessionID), targetValid() else {
+                    throw ExecutionPolicyError(message: "DuckDB Explain is unavailable for this read-only owner.")
+                }
+            }
             let diagnosticOwner = ExplainDiagnosticAdmission.validOwner(support: runtime.explainSupport,
                 capabilities: Set(runtime.capabilities), helperSupports: helperSupportsEngineDiagnostics,
                 transaction: runtime.transactionStatus, parameters: parameters, planKind: planKind)
@@ -2342,7 +2359,7 @@ final class ApplicationWorkspace: ObservableObject {
                     throw ExecutionPolicyError(message: "Engine diagnostics are unavailable for this connected session. Parameters and setup commands are unsupported.")
                 }
             }
-            let extended = diagnosticOwner || runtime.capabilities.contains("explainParametersV1") && helperSupportsExplainParameters
+            let extended = duckDBOwner || diagnosticOwner || runtime.capabilities.contains("explainParametersV1") && helperSupportsExplainParameters
             guard parameters == nil && planKind == nil || extended else {
                 throw ExecutionPolicyError(message: "This helper does not support parameterized Explain. Update the app and helper together.")
             }

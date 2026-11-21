@@ -357,9 +357,74 @@ struct DuckDBProfileTests {
         await workspace.shutdown()
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_EXPLAIN"] == "1"))
+    func normalWorkspaceDuckDBExplainKeepsReadOwnerAndReviewsAnalyze() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["DBEER_TEST_DUCKDB_CATALOG_PATH"])
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let executable = environment["DBEER_TEST_HELPER"].map { URL(fileURLWithPath: $0) }
+            ?? root.appendingPathComponent("build/DBeer.app/Contents/Helpers/dbeer-core")
+        let directory = root.appendingPathComponent("build/duckdb-explain-workspace/" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let defaultsName = "DBeer.DuckDBExplain." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName); try? FileManager.default.removeItem(at: directory) }
+        let profile = SavedConnection(name: "DuckDB Explain fixture", settings: settings(path))
+        let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
+        var decisions: [OperationConfirmation] = []
+        var authorizeAnalyze = false
+        let workspace = makeWorkspace(directory: directory, defaults: defaults, executable: executable,
+            connections: connections, credentials: MemoryConnectionCredentialStore(), documents: MemorySQLDocumentStore(),
+            executionDecision: { decision in decisions.append(decision); return authorizeAnalyze })
+        do {
+            await workspace.start()
+            let sql = #"SELECT label, count(*) FROM "g2 fixtures"."g2 Parent" GROUP BY label ORDER BY label"#
+            let document = workspace.newDocument(profileID: profile.id, text: sql)
+            await workspace.run(document, sql: sql)
+            let runtime = try #require(document.runtime)
+            let owner = try #require(runtime.sessionId)
+            let initialRows = try #require(runtime.result)
+            #expect(initialRows.rows == [["seed", "250"]])
+            #expect(runtime.capabilities.contains(DuckDBExplainAdmission.capability) && runtime.transactionStatus == .idle)
+            let fragment = try #require(SQLExecutionFragment.resolve(text: sql,
+                selection: NSRange(location: 0, length: sql.utf16.count), engine: .duckdb))
+
+            await workspace.explainResolved(document, fragment: fragment, mode: .plan)
+            let estimate = try #require(document.explainPlan)
+            let plan = try #require(estimate.result, Comment(rawValue: document.localError ?? "Estimated plan unavailable"))
+            #expect(plan.mode == .plan && plan.status == "tree" && plan.complete && decisions.isEmpty)
+            #expect(estimate.request.context?.sessionId == owner && estimate.request.context?.transactionStatus == "idle")
+            #expect(plan.nodes.allSatisfy { $0.execution == "estimated" && $0.metrics["operatorTime"] == nil })
+
+            await workspace.explainResolved(document, fragment: fragment, mode: .analyze)
+            #expect(decisions.count == 1 && document.explainPlan?.result == nil)
+            #expect(decisions.first?.assessment.operations.first?.explain?.sql == "EXPLAIN (ANALYZE, FORMAT JSON)\n" + sql)
+            #expect(document.explainPlan?.status.contains("review cancelled") == true)
+            authorizeAnalyze = true
+            await workspace.explainResolved(document, fragment: fragment, mode: .analyze)
+            let executed = try #require(document.explainPlan)
+            let analyzed = try #require(executed.result, Comment(rawValue: document.localError ?? "Analyzed plan unavailable"))
+            #expect(decisions.count == 2 && analyzed.mode == .analyze && analyzed.status == "tree" && analyzed.complete)
+            #expect(analyzed.nodes.contains { $0.metrics["operatorRows"]?.value == "250" })
+            #expect(analyzed.nodes.contains { $0.metrics["operatorTime"]?.unit == "ms" && $0.metrics["operatorTime"]?.basis == "total" })
+            #expect(ExplainRanking(analyzed).entries.isEmpty)
+            #expect(document.runtime === runtime && runtime.sessionId == owner && runtime.transactionStatus == .idle && runtime.result == initialRows)
+
+            let saved = try #require(await workspace.planArtifacts.save(executed, title: "DuckDB reviewed plan", baselineName: nil))
+            let reopened = try await workspace.planArtifacts.store.load(saved.id)
+            #expect(reopened.result == analyzed && reopened.request.context == nil && reopened.request.sql == sql)
+        } catch {
+            await workspace.shutdown()
+            throw error
+        }
+        await workspace.shutdown()
+    }
+
     private func makeWorkspace(directory: URL, defaults: UserDefaults, executable: URL,
                                connections: MemoryConnectionLibraryStore, credentials: MemoryConnectionCredentialStore,
-                               documents: MemorySQLDocumentStore) -> ApplicationWorkspace {
+                               documents: MemorySQLDocumentStore,
+                               executionDecision: @escaping @MainActor (OperationConfirmation) async -> Bool = { _ in true }) -> ApplicationWorkspace {
         let snapshots = ResultSnapshotStore(rootURL: directory.appendingPathComponent("snapshots"))
         let themes = EditorThemeStore(defaults: defaults, directory: directory.appendingPathComponent("themes"))
         return ApplicationWorkspace(connectionStore: connections, credentialStore: credentials, documentStore: documents,
@@ -371,7 +436,7 @@ struct DuckDBProfileTests {
             resultSnapshots: ResultSnapshotsModel(store: snapshots),
             planArtifacts: PlanArtifactsModel(store: PlanArtifactStore(rootURL: directory.appendingPathComponent("evidence"))),
             investigations: InvestigationLibraryModel(store: MemoryInvestigationStore(), snapshotStore: snapshots, autosaveDelay: nil),
-            automaticallyWatchFiles: false, closeDecision: { _ in .discard }, executionDecision: { _ in true },
+            automaticallyWatchFiles: false, closeDecision: { _ in .discard }, executionDecision: executionDecision,
             queryParameterDecision: { _, _ in nil }, explainOptionsDecision: { _ in nil },
             helperFactory: { BackendClient(executableURL: executable) })
     }

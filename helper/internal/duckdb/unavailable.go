@@ -11,6 +11,8 @@ import (
 
 func Available() bool { return false }
 
+func ExplainAvailable() bool { return false }
+
 func Create(context.Context, string) error {
 	return &adapter.ConnectionError{Category: "capability", Message: "DuckDB is unavailable in this helper build."}
 }

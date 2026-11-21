@@ -3,6 +3,30 @@ import Foundation
 enum ExplainMode: String, Codable, Sendable { case plan, analyze
     var title: String { self == .analyze ? "Explain Analyze" : "Explain" }
 }
+
+enum DuckDBExplainAdmission {
+    static let capability = "duckdbExplainV1"
+
+    static func accepts(_ request: ExplainRequest, sessionID: String) -> Bool {
+        request.valid && request.parameters == nil && request.planKind == nil &&
+            request.options == nil && request.writeIntent == nil &&
+            request.context?.sessionId == sessionID && request.context?.transactionStatus == "idle"
+    }
+
+    static func preparedSQL(_ request: ExplainRequest) -> String {
+        (request.mode == .plan ? "EXPLAIN (FORMAT JSON)\n" : "EXPLAIN (ANALYZE, FORMAT JSON)\n") + request.sql
+    }
+
+    static func accepts(_ assessment: OperationAssessment, request: ExplainRequest, owner: ExplainSupport) -> Bool {
+        guard assessment.policy.readOnly, assessment.operations.count == 1, let operation = assessment.operations.first,
+              operation.kind == "read", operation.statements.count == 1, operation.statements.first?.kind == "read",
+              assessment.decision == (request.mode == .plan ? "allow" : "confirm"),
+              assessment.authorization.map(BackendMessage.validID) == true,
+              let preview = operation.explain, preview.support == owner, preview.mode == request.mode,
+              preview.format == "json", preview.options == nil, preview.dml == nil else { return false }
+        return preview.sql.utf8.elementsEqual(preparedSQL(request).utf8)
+    }
+}
 enum ExplainPlanKind: String, Codable, CaseIterable, Sendable { case custom, generic
     var title: String { self == .generic ? "Generic (PostgreSQL 16+, estimated only)" : "Custom (bound values)" }
 }
@@ -95,7 +119,12 @@ struct ExplainSupport: Codable, Sendable, Equatable {
     var dml: ExplainDMLSupport? = nil
     private enum CodingKeys: String, CodingKey { case engine, serverVersion, format, modes, unavailableReason, planKinds, diagnosticModel, options, analyzeUnavailableReason, notices, dml }
     var valid: Bool {
-        (dml.map { $0.valid(engine: engine) && !modes.isEmpty && ($0.analyze.isEmpty || modes.contains(.analyze)) } ?? true) &&
+        if engine == .duckdb {
+            return serverVersion == "v2.0.0" && format == "json" && modes == [.plan, .analyze] &&
+                unavailableReason == nil && diagnosticModel == nil && options == nil && dml == nil &&
+                (planKinds?.isEmpty ?? true) && analyzeUnavailableReason == nil && (notices?.isEmpty ?? true)
+        }
+        return (dml.map { $0.valid(engine: engine) && !modes.isEmpty && ($0.analyze.isEmpty || modes.contains(.analyze)) } ?? true) &&
         [.postgresql, .mysql, .mariadb, .sqlite, .mongodb, .cassandra].contains(engine) && serverVersion.utf8.count <= 256 &&
         (engine == .mysql ? ["tree", "json"].contains(format) : format == ([.postgresql, .mariadb].contains(engine) ? "json" : engine == .sqlite ? "queryPlan" : engine == .mysql ? "tree" : engine == .mongodb ? "mongodbExplain" : "cassandraTrace")) &&
         (engine == .mongodb ? diagnosticModel == "mongodbExplain" : engine == .cassandra ? diagnosticModel == "cassandraTrace" && modes == [.analyze] : diagnosticModel == nil) && modes.count <= 2 &&

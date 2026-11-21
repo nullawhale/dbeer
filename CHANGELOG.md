@@ -15,6 +15,8 @@
   new destination without changing the source.
 - Enable reviewed grid updates on an opted-in DuckDB profile for eligible
   two-column BIGINT tables. Recheck exact original values in the native transaction.
+- Inspect native DuckDB estimated plans and confirm Analyze on the original
+  read-only query tab. Retain raw native output when profiling has no operator tree.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

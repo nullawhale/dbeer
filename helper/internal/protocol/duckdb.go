@@ -17,6 +17,7 @@ const (
 )
 
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
+const DuckDBExplainCapability = "duckdbExplainV1"
 
 type DuckDBSettings struct {
 	Path           string `json:"path"`

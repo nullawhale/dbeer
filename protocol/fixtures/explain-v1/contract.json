@@ -37,6 +37,50 @@
           }
         }
       ]
+    },
+    {
+      "type": "operation.assess",
+      "requestId": "duckdb-review",
+      "sessionId": "duckdb-owner",
+      "queryId": "duckdb-draft",
+      "operations": [
+        {
+          "type": "explain.run",
+          "explain": {
+            "sql": "SELECT 1",
+            "mode": "analyze",
+            "context": {
+              "documentId": "duckdb-doc",
+              "targetDocumentId": "duckdb-doc",
+              "rangeLocation": 0,
+              "rangeLength": 8,
+              "profileId": "duckdb-profile",
+              "sessionId": "duckdb-owner",
+              "transactionStatus": "idle"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "explain.run",
+      "requestId": "duckdb-confirmed",
+      "sessionId": "duckdb-owner",
+      "queryId": "duckdb-analyze",
+      "explain": {
+        "sql": "SELECT 1",
+        "mode": "analyze",
+        "context": {
+          "documentId": "duckdb-doc",
+          "targetDocumentId": "duckdb-doc",
+          "rangeLocation": 0,
+          "rangeLength": 8,
+          "profileId": "duckdb-profile",
+          "sessionId": "duckdb-owner",
+          "transactionStatus": "idle"
+        }
+      },
+      "authorization": "duckdb-review-once"
     }
   ],
   "invalidCommands": [
@@ -272,6 +316,73 @@
       "nodes": [],
       "metrics": {},
       "diagnostic": "Plan capture limit exceeded."
+    },
+    {
+      "support": {
+        "engine": "duckdb",
+        "serverVersion": "v2.0.0",
+        "format": "json",
+        "modes": [
+          "plan",
+          "analyze"
+        ]
+      },
+      "mode": "analyze",
+      "format": "json",
+      "status": "tree",
+      "raw": "{\"operator\":[{\"type\":\"TABLE_SCAN\",\"intermediate_rows\":2,\"timing\":4.1e-8}],\"query\":{\"total_time\":0.125}}",
+      "complete": true,
+      "roots": [
+        "1"
+      ],
+      "nodes": [
+        {
+          "id": "1",
+          "operation": "TABLE_SCAN",
+          "details": {},
+          "children": [],
+          "execution": "executed",
+          "metrics": {
+            "operatorTime": {
+              "value": "4.1e-5",
+              "unit": "ms",
+              "basis": "total"
+            },
+            "operatorRows": {
+              "value": "2",
+              "unit": "rows",
+              "basis": "total"
+            }
+          }
+        }
+      ],
+      "metrics": {
+        "queryElapsedTime": {
+          "value": "0.125e3",
+          "unit": "ms",
+          "basis": "total"
+        }
+      }
+    },
+    {
+      "support": {
+        "engine": "duckdb",
+        "serverVersion": "v2.0.0",
+        "format": "json",
+        "modes": [
+          "plan",
+          "analyze"
+        ]
+      },
+      "mode": "analyze",
+      "format": "json",
+      "status": "rawOnly",
+      "raw": "{\"result\":\"error\"}",
+      "complete": true,
+      "diagnostic": "DuckDB completed the query without a native operator profile. Raw Plan retains the native response.",
+      "roots": [],
+      "nodes": [],
+      "metrics": {}
     }
   ],
   "invalidResults": [
@@ -725,6 +836,29 @@
             }
           }
         ],
+        "metrics": {}
+      }
+    },
+    {
+      "id": "duckdb-unrecognized-native-version",
+      "result": {
+        "support": {
+          "engine": "duckdb",
+          "serverVersion": "v2.0.1",
+          "format": "json",
+          "modes": [
+            "plan",
+            "analyze"
+          ]
+        },
+        "mode": "analyze",
+        "format": "json",
+        "status": "rawOnly",
+        "raw": "{\"result\":\"error\"}",
+        "complete": true,
+        "diagnostic": "DuckDB completed the query without a native operator profile. Raw Plan retains the native response.",
+        "roots": [],
+        "nodes": [],
         "metrics": {}
       }
     }

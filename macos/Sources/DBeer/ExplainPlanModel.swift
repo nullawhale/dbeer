@@ -28,7 +28,8 @@ struct ExplainProfileBinding: Sendable {
             sslRootCert: runtime.sslRootCert.isEmpty && profile.sslRootCert == nil ? nil : runtime.sslRootCert,
             engine: runtime.engine, policy: runtime.policy, contactPoints: runtime.contactPoints,
             localDatacenter: runtime.localDatacenter, consistency: runtime.consistency,
-            ssh: runtime.ssh, passwordCommand: runtime.passwordCommand, mongodb: runtime.mongodb, sqlite: runtime.sqlite)
+            ssh: runtime.ssh, passwordCommand: runtime.passwordCommand, mongodb: runtime.mongodb,
+            sqlite: runtime.sqlite, duckdb: runtime.duckdb)
         return matches(SavedConnection(id: profile.id, name: profile.name, settings: settings))
     }
 }
@@ -90,8 +91,11 @@ struct ExplainPlanModel {
         }
         let parsed = SQLScriptParser.parse(request.sql, engine: engine)
         let tokens = parsed.tokens.filter { $0.kind != .comment }
+        let allowed: [String] = engine == .duckdb ? ["SELECT", "WITH"] :
+            engine == .cassandra ? ["SELECT"] : ["SELECT", "WITH", "INSERT", "UPDATE", "DELETE"]
         guard let first = tokens.first, first.kind == .keyword,
-              (engine == .cassandra ? ["SELECT"] : ["SELECT", "WITH", "INSERT", "UPDATE", "DELETE"]).contains((request.sql as NSString).substring(with: first.range).uppercased()) else {
+              allowed.contains((request.sql as NSString).substring(with: first.range).uppercased()) else {
+            if engine == .duckdb { throw ExecutionPolicyError(message: "DuckDB Explain requires one unwrapped SELECT, optionally with a read-only CTE.") }
             throw ExecutionPolicyError(message: "Explain requires one unwrapped SELECT, INSERT, UPDATE, DELETE or WITH statement.")
         }
         var prefix = (request.sql as NSString).substring(to: first.range.location)

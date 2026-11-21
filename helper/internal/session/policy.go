@@ -110,16 +110,27 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 	}
 	if engine == "duckdb" {
 		if len(command.Operations) != 1 || command.Operations[0].Export != nil {
-			return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read-only query or a reviewed grid update.")
+			return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read query, Explain request or reviewed grid update.")
 		}
-		if command.Operations[0].Type != "execute" {
-			if command.Operations[0].Type != "changes.apply" || policy.ReadOnly || len(sessions) == 0 {
-				return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read-only query or a reviewed grid update.")
+		switch command.Operations[0].Type {
+		case "execute":
+		case "explain.run":
+			if len(sessions) == 0 || !policy.ReadOnly {
+				return protocol.ErrorResponse(command, "capability", "DuckDB Explain requires its original idle read-only owner.")
+			}
+			if _, ok := duckDBExplainSupport(sessions[0]); !ok {
+				return protocol.ErrorResponse(command, "capability", "DuckDB Explain is unavailable for this owner.")
+			}
+		case "changes.apply":
+			if policy.ReadOnly || len(sessions) == 0 {
+				return protocol.ErrorResponse(command, "capability", "DuckDB reviewed updates require a managed owner.")
 			}
 			changes, ok := sessions[0].(adapter.DuckDBReviewedChangesSession)
 			if !ok || !changes.SupportsReviewedChanges() {
 				return protocol.ErrorResponse(command, "capability", "Native DuckDB reviewed updates are unavailable.")
 			}
+		default:
+			return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read query, Explain request or reviewed grid update.")
 		}
 	}
 	preparedSQL := []string{}

@@ -20,8 +20,14 @@ extension DatabaseEngine {
         switch self {
         case .postgresql, .mysql, .mariadb, .sqlite, .mongodb: true
         case .cassandra: mode == .analyze
-        case .duckdb: false
+        case .duckdb: true
         }
+    }
+}
+
+extension SavedConnection {
+    func supportsExplain(_ mode: ExplainMode) -> Bool {
+        engine.supportsExplain(mode) && (engine != .duckdb || policy.readOnly && duckdb?.reviewedWrites != true)
     }
 }
 

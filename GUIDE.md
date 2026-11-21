@@ -44,6 +44,12 @@ grid displays up to 200 rows per page. Tables with an eligible primary key can
 open additional pages. Views and keyless tables display their first page.
 Custom browse filters are outside this preview.
 
+Use **Explain** on an ordinary read-only DuckDB query to see its estimated
+plan. **Analyze** asks for confirmation before running the query on that same
+tab. Its elapsed time and accumulated operator time are separate measurements.
+When DuckDB completes a query without returning an operator profile, **Raw
+Plan** shows the native response and DBeer leaves the timing fields empty.
+
 To edit eligible DuckDB rows, enable **Allow Reviewed Changes** on the local
 profile. Disconnect other profiles and tabs on that file if changing its access
 mode. The grid can update the nullable value in a table with exactly two BIGINT

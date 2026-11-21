@@ -120,6 +120,9 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	case "catalog":
 		_, ok := physical.(adapter.DuckDBCatalogSession)
 		return ok && command.Catalog != nil
+	case "explain.run":
+		_, ok := duckDBExplainSupport(physical)
+		return ok && command.Explain != nil
 	case "duckdb.backup":
 		_, ok := physical.(adapter.DuckDBBackupSession)
 		return ok && command.DuckDBBackup != nil && command.DuckDBBackup.Valid()
@@ -129,6 +132,21 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	default:
 		return false
 	}
+}
+
+func duckDBExplainSupport(physical adapter.Session) (protocol.ExplainSupport, bool) {
+	if witnessed, ok := physical.(interface{ AgentFileIdentityVerified() bool }); ok && witnessed.AgentFileIdentityVerified() {
+		return protocol.ExplainSupport{}, false
+	}
+	if changes, ok := physical.(adapter.DuckDBReviewedChangesSession); ok && changes.SupportsReviewedChanges() {
+		return protocol.ExplainSupport{}, false
+	}
+	explain, ok := physical.(adapter.ExplainSession)
+	if !ok {
+		return protocol.ExplainSupport{}, false
+	}
+	support := explain.ExplainSupport()
+	return support, support.Engine == "duckdb" && support.Valid()
 }
 
 // Routing rejections happen before the adapter receives the submitted SQL.
@@ -666,6 +684,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						if _, ok := physical.(adapter.DuckDBCatalogSession); ok {
 							response.Capabilities = append(response.Capabilities, "catalog", protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability)
 						}
+						if support, ok := duckDBExplainSupport(physical); ok && ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" {
+							response.ExplainSupport = &support
+							response.Capabilities = append(response.Capabilities, protocol.VisualExplainCapability, protocol.DuckDBExplainCapability)
+						}
 						outgoing = append(outgoing, response)
 						continue
 					}
@@ -761,7 +783,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				outgoing = append(outgoing, response)
 				continue
 			}
-			if engine == "duckdb" && !duckDBAllowsCommand(physical, command) {
+			if engine == "duckdb" && (!duckDBAllowsCommand(physical, command) ||
+				command.Type == "explain.run" && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle")) {
 				owner.manager.forgetPending(command)
 				owner.invalidateGrant()
 				response := rejectedCommand(command, "capability", "This operation is unavailable for the selected DuckDB owner.")
