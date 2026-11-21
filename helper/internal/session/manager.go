@@ -278,6 +278,7 @@ type owner struct {
 	mariaDBNativeStorageAppendLoaded bool
 	mariaDBMixedRebuildLoaded        bool
 	mariaDBVarcharWidenLoaded        bool
+	mariaDBVarcharNarrowingLoaded    bool
 	mariaDBCharsetLoaded             bool
 	mariaDBIntegerNarrowingLoaded    bool
 	mariaDBAutoIncrementEnableLoaded bool
@@ -612,7 +613,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if !owner.structureOnly {
 						response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
-							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability || capability == protocol.StructureMariaDBCharsetCapability || capability == protocol.StructureMariaDBVarcharWidenCapability || capability == protocol.StructureMariaDBMixedRebuildCapability || capability == protocol.StructureMariaDBStorageConversionCapability || capability == protocol.StructureMariaDBHashResizeCapability
+							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability || capability == protocol.StructureMariaDBCharsetCapability || capability == protocol.StructureMariaDBVarcharWidenCapability || capability == protocol.StructureMariaDBVarcharNarrowingCapability || capability == protocol.StructureMariaDBMixedRebuildCapability || capability == protocol.StructureMariaDBMixedReorderCapability || capability == protocol.StructureMariaDBStorageConversionCapability || capability == protocol.StructureMariaDBHashResizeCapability
 						})
 					}
 					if support, ok := physical.(tableedit.AdvancedKindsAdapter); !ok || !support.SupportsAdvancedKinds() {

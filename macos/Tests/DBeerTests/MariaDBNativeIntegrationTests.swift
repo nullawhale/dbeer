@@ -117,8 +117,16 @@ import Testing
     func normalHelperMixedForceRetainsTextBinaryDecimalAndOriginalReceipt() async throws {
         try await exercise(mixedRebuildWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperMixedReorderRetainsTextBinaryDecimalAndOriginalReceipt() async throws {
+        try await exercise(mixedRebuildWorkflow: false)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperVarcharNarrowingSeparatesValidationAndRefusesLateLongValues() async throws {
+        try await exercise(varcharNarrowWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false, mixedRebuildWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false, varcharNarrowWorkflow: Bool = false, mixedRebuildWorkflow: Bool? = nil) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -208,9 +216,9 @@ import Testing
             } else if backfillWorkflow {
                 try await backfill(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_fill", setAcceptance: { accept = $0 }, confirmations: { confirmations })
-            } else if mixedRebuildWorkflow {
+            } else if let mixedRebuildWorkflow {
                 try await rebuildMixed(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_mixed",
-                    setAcceptance: { accept = $0 })
+                    changesOrder: !mixedRebuildWorkflow, setAcceptance: { accept = $0 })
             } else if reorderWorkflow || numericRebuildWorkflow {
                 let suffix = numericRebuildWorkflow ? "_rebuild" : "_reorder"
                 try await reconstructNumeric(workspace, target: sql, profile: profile, schema: settings.database, table: table + suffix,
@@ -221,6 +229,9 @@ import Testing
             } else if virtualExpressionWorkflow {
                 try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if varcharNarrowWorkflow {
+                try await narrowVarchar(workspace, sql: sql, peer: other, profile: profile, schema: settings.database,
+                    table: table + "_narrow_text", setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if varcharWidenWorkflow {
                 try await widenVarchar(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_widen",
                     setAcceptance: { accept = $0 })
@@ -802,9 +813,10 @@ import Testing
     }
 
     private func rebuildMixed(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
-                              setAcceptance: (Bool) -> Void) async throws {
+                              changesOrder: Bool, setAcceptance: (Bool) -> Void) async throws {
         let service = try #require(workspace.services[profile])
         #expect(!service.capabilities.contains(structureMariaDBMixedRebuildCapability))
+        #expect(!service.capabilities.contains(structureMariaDBMixedReorderCapability))
         do {
             await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, label VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL, notes TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL, b VARBINARY(16) DEFAULT NULL, amount DECIMAL(50,20), KEY amount_index(amount)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='retained definition'")
             try #require(sql.runtime?.queryFailure == nil)
@@ -821,11 +833,25 @@ import Testing
             let baseline = try #require(model.baseline)
             try #require(model.mariaDBMixedRebuildAvailable && !model.mariaDBNumericRebuildAvailable && !model.reconstructionAvailable)
             #expect(!model.draft.mariaDBMixedRebuild)
-            model.selectMariaDBMixedRebuild(true)
-            #expect(model.draft.mariaDBMixedRebuild && !model.canPreview)
+            let expectedOrder = ["id", "b", "label", "notes", "amount"]
+            if changesOrder {
+                try #require(model.mariaDBMixedReorderAvailable)
+                model.selectMariaDBMixedReorder(true)
+                #expect(model.draft.isMariaDBMixedReorder && !model.canPreview)
+                model.moveReconstructionColumn(at: 3, by: -1)
+                model.moveReconstructionColumn(at: 2, by: -1)
+                #expect(model.draft.columnOrder == expectedOrder)
+                let document = StructureDraftDocument(engine: .mariadb, target: model.target, draft: model.draft)
+                #expect(document.formatVersion == StructureDraftDocument.mariaDBMixedReorderFormatVersion)
+                let encoded = try StructureDraftStore.text(document)
+                #expect(try JSONDecoder().decode(StructureDraftDocument.self, from: Data(encoded.utf8)) == document)
+            } else {
+                model.selectMariaDBMixedRebuild(true)
+                #expect(model.draft.mariaDBMixedRebuild && !model.canPreview)
+            }
             model.draft.allowDestructive = true
             await model.preparePreview()
-            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Mixed FORCE preview missing"))
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Mixed layout preview missing"))
             #expect(plan.matchesMariaDBMixedRebuild(model.draft, baseline: baseline) && !model.canValidateData)
             setAcceptance(false)
             await model.apply()
@@ -833,14 +859,21 @@ import Testing
             setAcceptance(true)
             await model.apply()
             let outcome = try #require(model.outcome)
-            try #require(outcome.state == "applied" && outcome.observed?.fingerprint == baseline.fingerprint && outcome.refreshError == nil)
+            let observed = try #require(outcome.observed)
+            try #require(outcome.state == "applied" && (observed.fingerprint != baseline.fingerprint) == changesOrder && outcome.refreshError == nil)
             #expect(outcome.observed?.mariaDBMixedRebuildAvailable == nil)
             await model.checkExecutionStatus()
             #expect(model.outcome == outcome && model.error == nil)
             await workspace.run(sql, sql: rows)
             #expect(sql.runtime?.result?.rows == original)
-            await workspace.run(sql, sql: "SHOW CREATE TABLE \(table)")
-            #expect(sql.runtime?.result?.rows == definition)
+            if changesOrder {
+                #expect(observed.columns.map(\.name) == expectedOrder)
+                await workspace.run(sql, sql: "SELECT * FROM \(table) ORDER BY id")
+                #expect(sql.runtime?.result?.columns?.map(\.name) == expectedOrder)
+            } else {
+                await workspace.run(sql, sql: "SHOW CREATE TABLE \(table)")
+                #expect(sql.runtime?.result?.rows == definition)
+            }
             await workspace.closeTableStructure()
             await workspace.run(sql, sql: "DROP TABLE \(table)")
             try #require(sql.runtime?.queryFailure == nil)
@@ -1357,6 +1390,90 @@ import Testing
                 await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
                 throw error
             }
+        }
+    }
+
+    private func narrowVarchar(_ workspace: ApplicationWorkspace, sql: SQLDocument, peer: SQLDocument, profile: UUID,
+                               schema: String, table: String, setAcceptance: (Bool) -> Void,
+                               confirmations: () -> [OperationConfirmation]) async throws {
+        let service = try #require(workspace.services[profile])
+        #expect(!service.capabilities.contains(structureMariaDBVarcharNarrowingCapability))
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY,label VARCHAR(63) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL, payload VARBINARY(8), KEY keep_bytes(payload)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci")
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,REPEAT(_utf8mb4 0xF09F8C8D,32),X'00FF'),(2,NULL,NULL),(3,'',X''),(4,_utf8mb4 0x65CC810020,X'20')")
+            try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
+            let read = "SELECT id,HEX(label),HEX(payload) FROM \(table) ORDER BY id"
+            await workspace.run(sql, sql: read)
+            let original = try #require(sql.runtime?.result?.rows)
+            try #require(original.count == 4)
+            let node = CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb)
+
+            func prepare() async throws -> TableStructureEditorModel {
+                await workspace.openTableStructure(node, create: false)
+                let model = try #require(workspace.structureEditor)
+                try #require(model.error == nil && !model.destructiveAvailable && model.mariaDBVarcharNarrowingColumns.map(\.name) == ["label"])
+                #expect(model.mariaDBVarcharNarrowingColumns.first?.mariaDBVarcharNarrowingLengths == 1...62)
+                model.selectMariaDBVarcharNarrowingColumn("label")
+                model.draft.changes?[0].type?.length = 32
+                #expect(!model.canPreview)
+                model.draft.allowDestructive = true
+                try #require(model.canPreview)
+                let count = confirmations().count
+                await model.preparePreview()
+                let plan = try #require(model.preview)
+                #expect(confirmations().count == count && model.validation == nil)
+                #expect(plan.sql.first?.hasSuffix("varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL, ALGORITHM=COPY, LOCK=EXCLUSIVE;") == true)
+                #expect(plan.validationChecks.map(\.id) == [mariaDBVarcharNarrowingCheckID])
+                #expect(plan.validationChecks.first?.sql?.hasSuffix("WHERE CHAR_LENGTH(`label`) > 32;") == true)
+                return model
+            }
+
+            let stopped = try await prepare()
+            var count = confirmations().count
+            setAcceptance(false)
+            await stopped.validateData()
+            #expect(stopped.validation == nil && confirmations().count == count + 1)
+            #expect(confirmations().last?.operations.map(\.type) == ["structure.validate"])
+            #expect(confirmations().last?.assessment.operations.map(\.kind) == ["read"])
+            setAcceptance(true)
+            await stopped.validateData()
+            let passed = try #require(stopped.validation)
+            #expect(passed.checks.first?.state == "passed" && passed.checks.first?.invalidRows == "0")
+            await workspace.run(peer, sql: "INSERT INTO \(table) VALUES(5,REPEAT(' ',33),NULL)")
+            try #require(peer.runtime?.queryFailure == nil && peer.localError == nil)
+            count = confirmations().count
+            await stopped.apply()
+            let refused = try #require(stopped.outcome)
+            try #require(refused.state == "failed" && refused.steps.map(\.state) == ["notStarted"] && refused.observed == nil)
+            #expect(refused.steps.first?.message?.contains("character length") == true)
+            #expect(confirmations().count == count + 2)
+            #expect(confirmations().last?.operations.map(\.type) == ["structure.apply"])
+            await stopped.checkExecutionStatus()
+            #expect(stopped.error == nil && stopped.outcome == refused && stopped.outcomeReview?.validation == passed)
+            await workspace.closeTableStructure()
+            await workspace.run(peer, sql: "DELETE FROM \(table) WHERE id=5")
+            try #require(peer.runtime?.queryFailure == nil && peer.localError == nil)
+
+            let finished = try await prepare()
+            await finished.validateData()
+            let valid = try #require(finished.validation)
+            #expect(valid.checks.first?.invalidRows == "0")
+            await finished.apply()
+            let applied = try #require(finished.outcome)
+            try #require(applied.state == "applied" && applied.refreshError == nil && applied.observed?.columns[1].nativeType == "varchar(32)")
+            #expect(applied.observed?.hasMariaDBVarcharNarrowingEvidence == false)
+            await finished.checkExecutionStatus()
+            #expect(finished.error == nil && finished.outcome == applied && finished.outcomeReview?.validation == valid)
+            await workspace.run(sql, sql: read)
+            #expect(sql.runtime?.result?.rows == original)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
         }
     }
 

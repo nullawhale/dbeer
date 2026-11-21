@@ -54,7 +54,17 @@ struct TableStructureReconstructionEditor: View {
                     Text("Move one existing visible numeric non-primary column. Apply rebuilds the table and its indexes under an exclusive table lock.")
                         .font(.caption).appSecondaryText()
                 }
-                if let order = model.draft.columnOrder {
+                }
+                if model.mariaDBMixedReorderAvailable || model.draft.isMariaDBMixedReorder {
+                    Toggle("Reorder a binary column", isOn: Binding(get: { model.draft.isMariaDBMixedReorder }, set: {
+                        guard enabled else { return }
+                        model.selectMariaDBMixedReorder($0)
+                    })).controlHover().disabled(!model.draft.isMariaDBMixedReorder && model.hasDraft)
+                    Text("Move one existing unindexed VARBINARY column. Apply rebuilds the table and its indexes under an exclusive table lock.")
+                        .font(.caption).appSecondaryText()
+                }
+                if let order = model.draft.columnOrder,
+                   model.reconstructionAvailable || model.mariaDBNumericReorderAvailable || model.mariaDBMixedReorderAvailable && model.draft.isMariaDBMixedReorder {
                     ForEach(order.indices, id: \.self) { i in
                         HStack {
                             Text("\(i + 1). " + order[i]).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -71,7 +81,6 @@ struct TableStructureReconstructionEditor: View {
                         model.draft.columnOrder = model.reconstructionColumnNames; model.draft.allowDestructive = nil
                     }.controlHover()
                 }
-                }
                 if model.reconstructionAvailable || model.mariaDBNumericRebuildAvailable {
                 Toggle(model.mariaDBNumericRebuildAvailable ? "Force table rebuild" : "Explicitly reconstruct table", isOn: Binding(get: { model.draft.reconstruct == true }, set: {
                     guard enabled, !$0 || model.reconstructionAvailable || model.draft.canStageMariaDBNumericRebuild else { return }
@@ -80,16 +89,18 @@ struct TableStructureReconstructionEditor: View {
                 Text("Physical changes can rewrite stored data, lock the table and affect dependents. Preview blocks layouts whose data, constraints, indexes or dependent objects cannot be proven preserved. Partial or unknown outcomes retain this intent and require explicit reconciliation; no step is retried automatically.")
                     .font(.caption).appSecondaryText()
                 }
-                if model.mariaDBMixedRebuildAvailable || model.draft.mariaDBMixedRebuild {
-                    Toggle("Force mixed-type table rebuild", isOn: Binding(get: { model.draft.mariaDBMixedRebuild }, set: {
+                if model.mariaDBMixedRebuildAvailable || model.draft.mariaDBMixedRebuild && model.draft.reconstruct == true {
+                    let rebuilding = model.draft.mariaDBMixedRebuild && model.draft.reconstruct == true
+                    Toggle("Force mixed-type table rebuild", isOn: Binding(get: { rebuilding }, set: {
                         guard enabled else { return }
                         model.selectMariaDBMixedRebuild($0)
-                    })).controlHover().disabled(!model.draft.mariaDBMixedRebuild && model.hasDraft)
+                    })).controlHover().disabled(!rebuilding && model.hasDraft)
                     Text("Rebuild the table and its indexes under an exclusive lock. Preview reviews the exact FORCE and preservation checks.")
                         .font(.caption).appSecondaryText()
                 }
                 let rebuildAvailable = model.draft.mariaDBMixedRebuild ? model.mariaDBMixedRebuildAvailable : model.mariaDBNumericRebuildAvailable
-                if !model.reconstructionAvailable && ((!model.mariaDBNumericReorderAvailable && model.draft.columnOrder != nil) || !rebuildAvailable && model.draft.reconstruct == true) {
+                let orderAvailable = model.draft.isMariaDBMixedReorder ? model.mariaDBMixedReorderAvailable : model.mariaDBNumericReorderAvailable
+                if !model.reconstructionAvailable && ((!orderAvailable && model.draft.columnOrder != nil) || !rebuildAvailable && model.draft.reconstruct == true) {
                     Text("The connected helper does not support the physical layout intent in this draft.").font(.caption).foregroundStyle(.orange)
                 } else if !layoutAvailable && !model.mariaDBRequiredBackfillAvailable {
                     Text("Backfill and layout intent is retained. Reconnect with a helper supporting table reconstruction before Preview.").font(.caption).foregroundStyle(.orange)

@@ -311,6 +311,17 @@ text bytes, binary values and exact decimals under the write lock and keeps
 the original execution receipt. The table needs complete dependency metadata,
 native dictionary access and supported column and index properties.
 
+Reorder a binary column moves one visible, unindexed `VARBINARY` column in
+an eligible mixed InnoDB table. Preview shows its existing definition and
+exact destination. Apply holds the write lock through the native rebuild and
+checks the new native identity, target order, retained definitions and exact rows.
+
+Shorten VARCHAR reviews one independent `utf8mb4_bin` column with `DEFAULT NULL`
+on eligible DYNAMIC InnoDB. The original declared length must be between 2 and
+63. A separate read-only validation counts values beyond the new character
+limit, including trailing spaces. Apply repeats the check under its write lock
+before strict COPY and verifies the retained bytes and rebuilt identity.
+
 Remove AUTO_INCREMENT reviews one existing signed `INT` or `BIGINT` primary
 key on an eligible ordinary InnoDB table. Apply requires a dedicated write
 lock and complete InnoDB dictionary visibility. It uses `ALGORITHM=INSTANT,

@@ -44,6 +44,28 @@
           "mariaDBMixedRebuild": true
         }
       }
+    },
+    {
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "type": "structure.preview",
+      "structure": {
+        "baselineId": "baseline",
+        "draft": {
+          "columns": [],
+          "authoringVersion": 5,
+          "allowDestructive": true,
+          "mariaDBMixedRebuild": true,
+          "columnOrder": [
+            "id",
+            "b",
+            "label",
+            "notes",
+            "amount"
+          ]
+        }
+      }
     }
   ],
   "invalid": [

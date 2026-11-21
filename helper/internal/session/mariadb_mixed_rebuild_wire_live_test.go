@@ -14,6 +14,15 @@ import (
 )
 
 func TestMariaDBManagerReviewedMixedRebuildLive(t *testing.T) {
+	testMariaDBManagerMixedLayout(t, false)
+}
+
+func TestMariaDBManagerReviewedMixedReorderLive(t *testing.T) {
+	testMariaDBManagerMixedLayout(t, true)
+}
+
+func testMariaDBManagerMixedLayout(t *testing.T, reorder bool) {
+	t.Helper()
 	settings := mariaDBManagerSettings(t)
 	settings.User, settings.Password = os.Getenv("DBEER_TEST_MARIADB_ADMIN_USER"), os.Getenv("DBEER_TEST_MARIADB_ADMIN_PASSWORD")
 	if settings.User == "" {
@@ -40,7 +49,8 @@ func TestMariaDBManagerReviewedMixedRebuildLive(t *testing.T) {
 	defer manager.Close()
 	submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
 	generic := receive(t, manager)
-	if generic.Type != "connect.result" || slices.Contains(generic.Capabilities, protocol.StructureMariaDBMixedRebuildCapability) {
+	if generic.Type != "connect.result" || slices.Contains(generic.Capabilities, protocol.StructureMariaDBMixedRebuildCapability) ||
+		slices.Contains(generic.Capabilities, protocol.StructureMariaDBMixedReorderCapability) {
 		t.Fatal("ordinary SQL owner advertised the dedicated actuator")
 	}
 	settings.SessionPurpose = "structure"
@@ -48,6 +58,7 @@ func TestMariaDBManagerReviewedMixedRebuildLive(t *testing.T) {
 	submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
 	owner := receive(t, manager)
 	if owner.Type != "connect.result" || !slices.Contains(owner.Capabilities, protocol.StructureMariaDBMixedRebuildCapability) ||
+		!slices.Contains(owner.Capabilities, protocol.StructureMariaDBMixedReorderCapability) ||
 		slices.Contains(owner.Capabilities, protocol.StructureReconstructionCapability) {
 		t.Fatal("dedicated owner capabilities widened the generic reconstruction surface")
 	}
@@ -55,6 +66,10 @@ func TestMariaDBManagerReviewedMixedRebuildLive(t *testing.T) {
 		t.Helper()
 		c.SessionID, c.RequestID, c.QueryID = owner.SessionID, tableedit.Token(), tableedit.Token()
 		submit(t, manager, c)
+		if c.Type == "structure.apply" && c.Authorization != "" {
+			// The native WRITE lock can wait five seconds before the exact row proof.
+			return mariaDBManagerTerminalWithin(t, manager, 10*time.Second)
+		}
 		return mariaDBManagerTerminal(t, manager)
 	}
 	load := func(opted bool) *tableedit.Baseline {
@@ -67,7 +82,13 @@ func TestMariaDBManagerReviewedMixedRebuildLive(t *testing.T) {
 		return reply.Structure.Baseline
 	}
 	b := load(false)
-	draft := tableedit.Draft{AuthoringVersion: 5, Reconstruct: true, AllowDestructive: true, MariaDBMixedRebuild: true}
+	draft := tableedit.Draft{AuthoringVersion: 5, Reconstruct: !reorder, AllowDestructive: true, MariaDBMixedRebuild: true}
+	statement := "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE " + q
+	if reorder {
+		draft.ColumnOrder = []string{"id", "b", "label", "notes", "amount"}
+		statement += " MODIFY COLUMN `b` varbinary(16) DEFAULT NULL AFTER `id`,"
+	}
+	statement += " FORCE, ALGORITHM=INPLACE, LOCK=NONE;"
 	preview := func() protocol.Response {
 		return run(protocol.Command{Type: "structure.preview", Structure: &tableedit.Request{Draft: &draft, BaselineID: b.ID}})
 	}
@@ -82,7 +103,7 @@ func TestMariaDBManagerReviewedMixedRebuildLive(t *testing.T) {
 	draft.MariaDBMixedRebuild = true
 	reviewed := preview()
 	if reviewed.Structure == nil || reviewed.Structure.Plan == nil || len(reviewed.Structure.Plan.SQL) != 1 ||
-		reviewed.Structure.Plan.SQL[0] != "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE "+q+" FORCE, ALGORITHM=INPLACE, LOCK=NONE;" {
+		reviewed.Structure.Plan.SQL[0] != statement {
 		t.Fatal("scoped owner failed to preview the exact native rebuild")
 	}
 	plan := reviewed.Structure.Plan
@@ -95,8 +116,17 @@ func TestMariaDBManagerReviewedMixedRebuildLive(t *testing.T) {
 	for _, reply := range []protocol.Response{run(command), run(protocol.Command{Type: "structure.status", Structure: &tableedit.Request{}})} {
 		if reply.Structure == nil || reply.Structure.Outcome == nil || reply.Structure.Outcome.State != "applied" ||
 			reply.Structure.Outcome.ExecutionID != execution.ExecutionID || reply.Structure.Outcome.Observed == nil ||
-			reply.Structure.Outcome.Observed.Fingerprint != b.Fingerprint || reply.Structure.Outcome.Observed.MariaDBMixedRebuildAvailable {
+			(reply.Structure.Outcome.Observed.Fingerprint != b.Fingerprint) != reorder || reply.Structure.Outcome.Observed.MariaDBMixedRebuildAvailable {
 			t.Fatal("original owner lost the exact native observation or projected fresh authoring scope")
+		}
+		if reorder {
+			var observed []string
+			for _, column := range reply.Structure.Outcome.Observed.Columns {
+				observed = append(observed, column.Name)
+			}
+			if !slices.Equal(observed, draft.ColumnOrder) {
+				t.Fatal("original owner lost the reviewed column order")
+			}
 		}
 	}
 	if replay := run(command); replay.Category != "policy" {

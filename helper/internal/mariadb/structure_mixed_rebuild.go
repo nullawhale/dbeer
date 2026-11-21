@@ -8,6 +8,7 @@ import (
 )
 
 const mariaDBMixedRebuildMethod = "mariadb-native-mixed-rebuild"
+const mariaDBMixedReorderMethod = "mariadb-native-mixed-reorder"
 
 var errMariaDBMixedRebuildScope = errors.New("MariaDB mixed rebuild requires explicitly DYNAMIC InnoDB, a single numeric primary key, complete independent metadata, and ordinary numeric columns with nullable, unindexed utf8mb4 VARCHAR/TEXT or VARBINARY columns.")
 

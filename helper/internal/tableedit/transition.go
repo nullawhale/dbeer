@@ -7,6 +7,8 @@ import (
 )
 
 type Condition struct {
+	MariaDBVarcharNarrowing bool `json:",omitempty"`
+
 	MariaDBMixedRebuild bool `json:",omitempty"`
 
 	MariaDBMigrationCreate bool `json:",omitempty"`

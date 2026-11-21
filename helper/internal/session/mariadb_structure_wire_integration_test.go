@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -404,5 +405,128 @@ func TestMariaDBManagerReviewedVarcharWidenLive(t *testing.T) {
 	}
 	if replay := run(command); replay.Category != "policy" {
 		t.Fatal("the widening authorization could be replayed")
+	}
+}
+
+func TestMariaDBManagerReviewedVarcharNarrowingLive(t *testing.T) {
+	settings := mariaDBManagerSettings(t)
+	settings.User, settings.Password = os.Getenv("DBEER_TEST_MARIADB_ADMIN_USER"), os.Getenv("DBEER_TEST_MARIADB_ADMIN_PASSWORD")
+	if settings.User == "" {
+		t.Skip("native metadata admin fixture not enabled")
+	}
+	ctx := context.Background()
+	peer, err := mariadb.Open(ctx, settings)
+	if err != nil {
+		t.Fatal("native VARCHAR setup owner unavailable")
+	}
+	defer peer.Close()
+	target := tableedit.Target{Schema: settings.Database, Table: fmt.Sprintf("g1_narrow_wire_%d", time.Now().UnixNano())}
+	q := mariadb.QuoteIdentifier(target.Schema) + "." + mariadb.QuoteIdentifier(target.Table)
+	defer peer.Execute(ctx, protocol.Command{SQL: "DROP TABLE IF EXISTS " + q})
+	setup := func(sql string) {
+		t.Helper()
+		if result := peer.Execute(ctx, protocol.Command{SQL: sql}); result.Type != "query.result" {
+			t.Fatal("fixture statement failed")
+		}
+	}
+	setup("CREATE TABLE " + q + " (id INT PRIMARY KEY, label VARCHAR(63) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci")
+	setup("INSERT INTO " + q + " VALUES (1,REPEAT(_utf8mb4 0xF09F8C8D,32)),(2,NULL),(3,'')")
+	manager := New(mariadb.Open)
+	defer manager.Close()
+	submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
+	generic := mariaDBManagerTerminal(t, manager)
+	if generic.Type != "connect.result" || slices.Contains(generic.Capabilities, protocol.StructureMariaDBVarcharNarrowingCapability) {
+		t.Fatal("ordinary SQL owner acquired the dedicated narrowing scope")
+	}
+	settings.SessionPurpose = "structure"
+	settings.Policy = &protocol.ExecutionPolicy{Environment: "production"}
+	submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
+	owner := mariaDBManagerTerminal(t, manager)
+	if owner.Type != "connect.result" || !slices.Contains(owner.Capabilities, protocol.StructureMariaDBVarcharNarrowingCapability) ||
+		slices.Contains(owner.Capabilities, protocol.StructureDestructiveCapability) {
+		t.Fatal("structure owner did not get the narrowly scoped capability")
+	}
+	run := func(command protocol.Command) protocol.Response {
+		t.Helper()
+		command.SessionID, command.RequestID, command.QueryID = owner.SessionID, tableedit.Token(), tableedit.Token()
+		submit(t, manager, command)
+		return mariaDBManagerTerminal(t, manager)
+	}
+	load := func(opted bool) *tableedit.Baseline {
+		t.Helper()
+		reply := run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target, ObserveMariaDBVarcharNarrowing: opted}})
+		if reply.Structure == nil || reply.Structure.Baseline == nil || len(reply.Structure.Baseline.Columns) != 2 ||
+			reply.Structure.Baseline.Columns[0].MariaDBVarcharNarrowingAvailable ||
+			reply.Structure.Baseline.Columns[1].MariaDBVarcharNarrowingAvailable != opted {
+			t.Fatal("legacy or opted-in VARCHAR projection mismatch")
+		}
+		return reply.Structure.Baseline
+	}
+	b := load(false)
+	draft := tableedit.Draft{Columns: []tableedit.Column{}, AuthoringVersion: 4, AllowDestructive: true, MariaDBVarcharNarrowing: true,
+		Changes: []tableedit.ColumnChange{{Name: "label", Type: &tableedit.DataType{Kind: "varchar", Length: 32}}}}
+	preview := func() protocol.Response {
+		return run(protocol.Command{Type: "structure.preview", Structure: &tableedit.Request{BaselineID: b.ID, Draft: &draft}})
+	}
+	if denied := preview(); denied.Type != "error" || denied.Category != "unsupported" {
+		t.Fatal("normal V4 route accepted the scoped draft without a dedicated load")
+	}
+	review := func() *tableedit.Plan {
+		t.Helper()
+		b = load(true)
+		reply := preview()
+		if reply.Structure == nil || reply.Structure.Plan == nil || !reply.Structure.Plan.Destructive ||
+			len(reply.Structure.Plan.ValidationChecks) != 1 || reply.Structure.Plan.ValidationChecks[0].ID != "mariadb-varchar-length" {
+			t.Fatal("the exact dedicated validation plan was unavailable")
+		}
+		return reply.Structure.Plan
+	}
+	assess := func(kind, expectedKind string, request tableedit.Apply) string {
+		t.Helper()
+		r := run(protocol.Command{Type: "operation.assess", Operations: []protocol.OperationRequest{{Type: kind, Structure: &request}}})
+		if r.Assessment == nil || r.Assessment.Decision != "confirm" || r.Assessment.Authorization == "" ||
+			len(r.Assessment.Operations) != 1 || r.Assessment.Operations[0].Kind != expectedKind {
+			t.Fatal("reviewed plan did not receive an operation-scoped grant")
+		}
+		return r.Assessment.Authorization
+	}
+	plan := review()
+	validation := tableedit.Apply{PlanID: plan.ID, Digest: plan.Digest, ExecutionID: tableedit.Token()}
+	validationGrant := assess("structure.validate", "read", validation)
+	check := run(protocol.Command{Type: "structure.validate", Authorization: validationGrant, Structure: &tableedit.Request{Validation: &validation}})
+	if check.Structure == nil || check.Structure.Validation == nil || len(check.Structure.Validation.Checks) != 1 ||
+		check.Structure.Validation.Checks[0].InvalidRows == nil || *check.Structure.Validation.Checks[0].InvalidRows != "0" {
+		t.Fatal("read-only length validation did not retain the exact count")
+	}
+	wrong := run(protocol.Command{Type: "structure.apply", Authorization: validationGrant, Structure: &tableedit.Request{Apply: &validation}})
+	if wrong.Type != "error" || wrong.Category != "policy" {
+		t.Fatal("read-only grant could be used for COPY")
+	}
+	apply := func(p *tableedit.Plan, step string) *tableedit.Outcome {
+		t.Helper()
+		request := tableedit.Apply{PlanID: p.ID, Digest: p.Digest, ExecutionID: tableedit.Token()}
+		grant := assess("structure.apply", "destructive", request)
+		command := protocol.Command{Type: "structure.apply", Authorization: grant, Structure: &tableedit.Request{Apply: &request}}
+		executed := run(command)
+		retained := run(protocol.Command{Type: "structure.status", Structure: &tableedit.Request{}})
+		if executed.Structure == nil || executed.Structure.Outcome == nil || retained.Structure == nil || retained.Structure.Outcome == nil ||
+			len(executed.Structure.Outcome.Steps) != 1 || executed.Structure.Outcome.Steps[0].State != step ||
+			executed.Structure.Outcome.ExecutionID != request.ExecutionID || retained.Structure.Outcome.ExecutionID != request.ExecutionID ||
+			!reflect.DeepEqual(executed.Structure.Outcome, retained.Structure.Outcome) {
+			t.Fatal("original owner did not retain the requested terminal receipt")
+		}
+		if replay := run(command); replay.Type != "error" || replay.Category != "policy" {
+			t.Fatal("native narrowing grant could be replayed")
+		}
+		return executed.Structure.Outcome
+	}
+	setup("INSERT INTO " + q + " VALUES (4,REPEAT(' ',33))")
+	if stopped := apply(plan, "notStarted"); stopped.State != "failed" || stopped.Observed != nil || stopped.RefreshError == "" {
+		t.Fatal("post-validation over-length row did not prevent COPY under lock")
+	}
+	setup("DELETE FROM " + q + " WHERE id=4")
+	if completed := apply(review(), "applied"); completed.Observed == nil || completed.Observed.Columns[1].NativeType != "varchar(32)" ||
+		completed.Observed.Columns[1].MariaDBVarcharNarrowingAvailable || completed.RefreshError != "" {
+		t.Fatal("narrowing receipt did not retain verified marker-free metadata")
 	}
 }

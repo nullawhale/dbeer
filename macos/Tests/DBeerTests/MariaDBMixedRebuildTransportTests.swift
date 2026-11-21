@@ -7,10 +7,11 @@ struct MariaDBMixedRebuildTransportTests {
     private let target = StructureTarget(schema: "fixture", table: "samples", create: false)
     private let draft = StructureDraft(columns: [], allowDestructive: true, authoringVersion: 5, reconstruct: true, mariaDBMixedRebuild: true)
 
-    private func peer(hello: Bool = true, owner: Bool = true, bad: String = "") -> BackendClient {
+    private func peer(hello: Bool = true, owner: Bool = true, reorderCaps: [Bool] = [false, false], bad: String = "") -> BackendClient {
         BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json,sys
         cap='tableStructureMariaDBMixedRebuildV1'
+        reorder='tableStructureMariaDBMixedReorderV1'
         defect='\(bad)'
         target=dict(schema='fixture',table='samples',create=False)
         columns=[dict(name='id',nativeType='int(11)',nullable=False,editableType=dict(kind='integer')),
@@ -26,9 +27,9 @@ struct MariaDBMixedRebuildTransportTests {
             def send(name,**fields):
                 print(json.dumps(dict(type=name,requestId=command['requestId'],**fields)),flush=True)
             if kind=='hello':
-                send('hello.ack',protocolVersion=6,capabilities=[cap] if \(hello ? "True" : "False") else []); continue
+                send('hello.ack',protocolVersion=6,capabilities=([cap] if \(hello ? "True" : "False") else [])+([reorder] if \(reorderCaps[0] ? "True" : "False") else [])); continue
             if kind=='connect':
-                send('connect.result',sessionId='owner',engine='mariadb',connected=True,transactionStatus='idle',capabilities=[cap] if \(owner ? "True" : "False") else []); continue
+                send('connect.result',sessionId='owner',engine='mariadb',connected=True,transactionStatus='idle',capabilities=([cap] if \(owner ? "True" : "False") else [])+([reorder] if \(reorderCaps[1] ? "True" : "False") else [])); continue
             if kind=='shutdown':
                 send('shutdown.ack'); break
             wire=dict(sessionId=command['sessionId'],queryId=command['queryId'])
@@ -40,12 +41,20 @@ struct MariaDBMixedRebuildTransportTests {
                     observed['mariaDBMixedRebuildAvailable']=True
                 body=dict(baseline=observed)
             elif kind=='structure.preview':
-                statement='SET STATEMENT lock_wait_timeout=5 FOR\\nALTER TABLE `fixture`.`samples` FORCE, ALGORITHM='+('COPY' if defect=='ddl' else 'INPLACE')+', LOCK=NONE;'
+                prefix='SET STATEMENT lock_wait_timeout=5 FOR\\nALTER TABLE `fixture`.`samples`'
+                move=request['draft'].get('columnOrder')
+                if move:
+                    anchor='`notes`' if defect=='anchor' else '`id`'
+                    prefix+=' MODIFY COLUMN `b` varbinary(16) DEFAULT NULL AFTER '+anchor+','
+                statement=prefix+' FORCE, ALGORITHM='+('COPY' if defect=='ddl' else 'INPLACE')+', LOCK=NONE;'
                 consequence=dict(kind='locking',object='fixture.samples',message='Keep the table and indexes locked.')
                 body=dict(plan=dict(id='plan',baselineId='baseline',digest='b'*64,target=target,sql=[statement],risks=[],destructive=True,consequences=[consequence]))
             elif kind=='structure.apply':
                 a=request['apply']
                 after=dict(baseline,id='after')
+                if move:
+                    after['fingerprint']='c'*64
+                    after['columns']=[next(c for c in columns if c['name']==name) for name in move]
                 if defect=='changed':
                     after['columns']=list(reversed(columns))
                 applied=dict(executionId=a['executionId'],planId=a['planId'],state='applied',steps=[dict(state='applied')],observed=after)
@@ -161,5 +170,33 @@ struct MariaDBMixedRebuildTransportTests {
         #expect(document.draft.allowDestructive == nil && document.draft.hasMariaDBMixedRebuildIntent)
         #expect(try JSONDecoder().decode(StructureDraftDocument.self, from: Data(encoded.utf8)) == document)
         #expect(!encoded.contains("observeMariaDBMixedRebuild") && !encoded.contains("planId"))
+    }
+
+    @Test(arguments: [0, 1, 2], ["", "anchor", "changed"])
+    func mixedReorderBindsNegotiatedScopeAndExactColumnOrder(missing: Int, bad: String) async throws {
+        let client = peer(reorderCaps: [missing != 1, missing != 2], bad: bad)
+        try await connect(client)
+        _ = try await client.request(command("load", .init(target: target, observeMariaDBMixedRebuild: true)))
+        let order = ["id", "b", "label", "notes", "amount"]
+        let reordered = StructureDraft(columns: [], allowDestructive: true, authoringVersion: 5,
+                                       columnOrder: order, mariaDBMixedRebuild: true)
+        let review = command("preview", .init(baselineId: "baseline", draft: reordered))
+        if missing != 0 {
+            await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(review) }
+        } else if bad == "anchor" {
+            await #expect(throws: BackendTransportError.self) { try await client.request(review) }
+        } else {
+            let result = try await client.request(review)
+            let plan = try #require(result.structure?.plan)
+            let apply = command("apply", .init(apply: .init(planId: plan.id, digest: plan.digest, executionId: "order")), authorization: "grant")
+            if bad == "changed" {
+                await #expect(throws: BackendTransportError.self) { try await client.request(apply) }
+            } else {
+                let terminal = try await client.request(apply)
+                #expect(terminal.structure?.outcome?.observed?.columns.map(\.name) == order)
+                #expect(try await client.request(command("status", .init())).structure?.outcome == terminal.structure?.outcome)
+            }
+        }
+        _ = await client.shutdown()
     }
 }

@@ -88,6 +88,11 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 				column.CandidateMariaDBCollation = column.Collation.Name
 			}
 		}
+		if column.EditableType != nil && column.EditableType.Kind == "varchar" && column.EditableType.Length > 1 && column.EditableType.Length <= 63 {
+			proposal := tableedit.ColumnChange{Name: column.Name, Type: &tableedit.DataType{Kind: "varchar", Length: 1}}
+			_, _, narrowErr := mariaDBVarcharNarrowingReview(baseline, proposal)
+			column.CandidateMariaDBVarcharNarrowing = narrowErr == nil
+		}
 		column.CandidateMariaDBVarcharWidenCollation = mariaDBVarcharWidenCandidate(baseline, *column)
 		column.CandidateMariaDBCharset = mariaDBCharsetCandidate(baseline, *column)
 		selected, nativeType, err := mariaDBVirtualExpressionColumn(ctx, baseline, column.Name)

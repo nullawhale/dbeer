@@ -12,12 +12,14 @@ private final class TableStructureSessionLease {
     var supportsMariaDBNumericReorder = false
     var supportsMariaDBNumericRebuild = false
     var supportsMariaDBMixedRebuild = false
+    var supportsMariaDBMixedReorder = false
     var supportsMariaDBVirtualExpression = false
     var supportsMariaDBCollation = false
     var supportsMariaDBNativeStorageAppend = false
     var supportsMariaDBIntegerNarrowing = false
     var supportsMariaDBCharset = false
     var supportsMariaDBVarcharWiden = false
+    var supportsMariaDBVarcharNarrowing = false
 }
 
 extension ApplicationWorkspace {
@@ -80,6 +82,7 @@ extension ApplicationWorkspace {
                 let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
                 let supportsRebuild = await client.supportsMariaDBNumericRebuild(sessionId: session)
                 let supportsMixedRebuild = await client.supportsMariaDBMixedRebuild(sessionId: session)
+                let supportsMixedReorder = await client.supportsMariaDBMixedReorder(sessionId: session)
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
                 let supportsVirtual = await client.supportsMariaDBVirtualExpression(sessionId: session)
                 let supportsAutoIncrementRemoval = await client.supportsMariaDBAutoIncrementRemoval(sessionId: session)
@@ -88,6 +91,7 @@ extension ApplicationWorkspace {
                 let supportsStorageAppend = await client.supportsMariaDBNativeStorageAppend(sessionId: session)
                 let supportsIntegerNarrowing = await client.supportsMariaDBIntegerNarrowing(sessionId: session)
                 let supportsCharset = await client.supportsMariaDBCharset(sessionId: session)
+                let supportsVarcharNarrowing = await client.supportsMariaDBVarcharNarrowing(sessionId: session)
                 let supportsVarcharWiden = await client.supportsMariaDBVarcharWiden(sessionId: session)
                 guard current() else {
                     _ = try? await client.request(.disconnect(sessionId: session))
@@ -100,6 +104,7 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNumericReorder = supportsReorder
                 lease.supportsMariaDBNumericRebuild = supportsRebuild
                 lease.supportsMariaDBMixedRebuild = supportsMixedRebuild
+                lease.supportsMariaDBMixedReorder = supportsMixedReorder
                 lease.supportsMariaDBDropTable = supportsDropTable
                 lease.supportsMariaDBVirtualExpression = supportsVirtual
                 lease.supportsMariaDBAutoIncrementRemoval = supportsAutoIncrementRemoval
@@ -109,6 +114,7 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBIntegerNarrowing = supportsIntegerNarrowing
                 lease.supportsMariaDBCharset = supportsCharset
                 lease.supportsMariaDBVarcharWiden = supportsVarcharWiden
+                lease.supportsMariaDBVarcharNarrowing = supportsVarcharNarrowing
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -144,6 +150,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNumericRebuild && service?.capabilities.contains(structureMariaDBNumericRebuildCapability) == true
             }, mariaDBMixedRebuildSupported: {
                 lease.supportsMariaDBMixedRebuild
+            }, mariaDBMixedReorderSupported: {
+                lease.supportsMariaDBMixedReorder
             }, mariaDBVirtualExpressionSupported: { [weak service] in
                 lease.supportsMariaDBVirtualExpression && service?.capabilities.contains(structureMariaDBVirtualExpressionCapability) == true
             }, mariaDBCollationSupported: { [weak service] in
@@ -156,6 +164,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBCharset
             }, mariaDBVarcharWidenSupported: {
                 lease.supportsMariaDBVarcharWiden
+            }, mariaDBVarcharNarrowingSupported: {
+                lease.supportsMariaDBVarcharNarrowing
             }, mariaDBStoredAppendSupported: {
                 lease.mariaDBStoredAppendSupported
             }, mariaDBTimestampHistorySupported: { [weak service] in

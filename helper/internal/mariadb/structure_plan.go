@@ -103,11 +103,12 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		return prepareMariaDBNativeStorageAppend(b, d, out)
 	}
 	narrowing := len(d.Changes) == 1 && mariaDBIntegerNarrowing(d.Changes[0])
+	varcharNarrowing := d.MariaDBVarcharNarrowing
 	charset := len(d.Changes) == 1 && mariaDBCharsetChange(d.Changes[0])
 	if d.NeedsAuthoringV4() {
 		if migration || !d.AllowDestructive || d.AuthoringVersion != 4 || d.RenameTable != nil ||
 			d.Reconstruct || len(d.Columns)+len(d.Keys)+len(d.Indexes)+len(d.Backfills)+len(d.ColumnOrder) != 0 ||
-			!d.DropTable && (len(d.Changes) != 1 || !d.Changes[0].Drop && !narrowing && !charset && !mariaDBSignednessChange(d.Changes[0]) && !mariaDBIdentityChange(d.Changes[0]) && !mariaDBCollationChange(d.Changes[0])) {
+			!d.DropTable && (len(d.Changes) != 1 || !d.Changes[0].Drop && !narrowing && !varcharNarrowing && !charset && !mariaDBSignednessChange(d.Changes[0]) && !mariaDBIdentityChange(d.Changes[0]) && !mariaDBCollationChange(d.Changes[0])) {
 			return out, errors.New("MariaDB can review one independent column or table removal, BIGINT-to-INT narrowing, INT/BIGINT signedness change, AUTO_INCREMENT change, one independent utf8mb4 VARCHAR collation change, or one independent utf8mb4/latin1 VARCHAR encoding change. Other conversions and mixed destructive drafts are deferred.")
 		}
 	}
@@ -122,12 +123,14 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	if d.NeedsAuthoringV4() && mariaDBIdentityChange(d.Changes[0]) {
 		return s.prepareMariaDBIdentityChange(ctx, b, d.Changes[0])
 	}
-	if d.NeedsAuthoringV4() && (narrowing || charset || mariaDBSignednessChange(d.Changes[0])) {
+	if d.NeedsAuthoringV4() && (narrowing || varcharNarrowing || charset || mariaDBSignednessChange(d.Changes[0])) {
 		var sql string
 		var check tableedit.ValidationCheck
 		var err error
 		if charset {
 			sql, check, _, err = mariaDBCharsetReview(b, d.Changes[0])
+		} else if varcharNarrowing {
+			sql, check, err = mariaDBVarcharNarrowingReview(b, d.Changes[0])
 		} else {
 			sql, check, err = mariaDBIntegerConversionReview(b, d.Changes[0])
 		}
@@ -137,7 +140,7 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		out.SQL = []string{sql}
 		out.ValidationChecks = []tableedit.ValidationCheck{check}
 		out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: "changeColumn", Change: &d.Changes[0]}}}
-		if narrowing || charset {
+		if narrowing || varcharNarrowing || charset {
 			reviewed := s.executeWith(ctx, protocol.Command{}, func(_ *collector, _ *wire.Result) error {
 				if s.TransactionStatus() != "idle" {
 					return tableedit.ErrUnsupported
@@ -155,11 +158,14 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 				return tableedit.Prepared{}, errors.New("Review this conversion on an idle, standalone MariaDB owner with the original InnoDB table identity.")
 			}
 			out.Conditions[0].MariaDBIntegerNarrowing = narrowing
+			out.Conditions[0].MariaDBVarcharNarrowing = varcharNarrowing
 			out.Conditions[0].NativeTargetID = b.NativeTargetID
 		}
 		out.Consequences = []tableedit.Consequence{{Kind: "typeConversion", Object: b.Target.Table + "." + d.Changes[0].Name, Message: "The integer range changes for future writes. Every existing value must be exactly representable in the target type."}}
 		if charset {
 			out.Consequences[0].Message = "This column changes character set and binary collation. Apply requires exact round-trip representability and verifies the resulting encoded bytes. Future writes use the target character set and may have different comparison and sort order."
+		} else if varcharNarrowing {
+			out.Consequences[0].Message = "Future writes have a shorter character limit. Apply rejects all existing values above that limit, including trailing spaces, and verifies every retained byte."
 		}
 		out.Risks = append(out.Risks, "Apply acquires a bounded table write lock and verifies the retained native definition and every row. ALGORITHM=COPY with LOCK=EXCLUSIVE rebuilds the table and can block concurrent reads and writes until verification finishes.")
 		return out, nil
@@ -503,8 +509,8 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
 	defer cancel()
 	nativeRebuild := len(conditions) == 1 && conditions[0].Operation.Kind == "nativeRebuild"
-	mixedRebuild := nativeRebuild && conditions[0].MariaDBMixedRebuild
 	reconstruction := nativeRebuild || len(conditions) == 1 && conditions[0].Operation.Kind == "reorder"
+	mixedReconstruction := reconstruction && conditions[0].MariaDBMixedRebuild
 	identityChange := len(conditions) == 1 && conditions[0].Operation.Change != nil && mariaDBIdentityChange(*conditions[0].Operation.Change)
 	identityEnable := identityChange && conditions[0].Operation.Change.Identity.Kind == "autoIncrement"
 	lockedIdentity := reconstruction || identityChange
@@ -526,7 +532,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			condition := conditions[0]
 			expected, err := mariaDBReconstructionSQL(b, condition.ColumnOrder, nativeRebuild, condition.MariaDBMixedRebuild)
 			if err != nil || sql[0] != expected || !tableedit.IsDigest(condition.AdvancedDataProof) || len(refs) != 0 ||
-				!mariaDBStructureIdentityGrants(b) || mixedRebuild && (backfill != nil || s.TransactionStatus() != "idle") {
+				!mariaDBStructureIdentityGrants(b) || mixedReconstruction && (backfill != nil || s.TransactionStatus() != "idle") {
 				return &adapter.ConnectionError{Category: "validation", Message: "The retained native reconstruction proof is invalid."}
 			}
 		}
@@ -541,9 +547,10 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		}
 		var rangeCheck *tableedit.ValidationCheck
 		narrowing := len(conditions) == 1 && conditions[0].MariaDBIntegerNarrowing
+		varcharNarrowing := len(conditions) == 1 && conditions[0].MariaDBVarcharNarrowing
 		charset := len(conditions) == 1 && conditions[0].Operation.Change != nil && conditions[0].Operation.Change.Charset != nil
 		var encoding *mariaDBCharsetConversion
-		conversionRebuild := narrowing || charset
+		conversionRebuild := narrowing || varcharNarrowing || charset
 		virtualCheck := ""
 		collation := !charset && len(conditions) == 1 && conditions[0].Operation.Change != nil && conditions[0].Operation.Change.Collation != nil
 		if collation {
@@ -563,7 +570,8 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		if conversionRebuild || len(conditions) == 1 && conditions[0].Operation.Change != nil && conditions[0].Operation.Change.Unsigned != nil {
 			condition := conditions[0]
 			if condition.Operation.Kind != "changeColumn" || condition.Operation.Change == nil || len(refs) != 0 || backfill != nil ||
-				narrowing != mariaDBIntegerNarrowing(*condition.Operation.Change) || conversionRebuild && condition.NativeTargetID != b.NativeTargetID {
+				narrowing != mariaDBIntegerNarrowing(*condition.Operation.Change) || conversionRebuild && condition.NativeTargetID != b.NativeTargetID ||
+				varcharNarrowing && s.TransactionStatus() != "idle" {
 				return tableedit.ErrUnsupported
 			}
 			var expected string
@@ -573,6 +581,8 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				var operation mariaDBCharsetConversion
 				expected, check, operation, err = mariaDBCharsetReview(b, *condition.Operation.Change)
 				encoding = &operation
+			} else if varcharNarrowing {
+				expected, check, err = mariaDBVarcharNarrowingReview(b, *condition.Operation.Change)
 			} else {
 				expected, check, err = mariaDBIntegerConversionReview(b, *condition.Operation.Change)
 			}
@@ -770,7 +780,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					}
 					return err
 				}
-				if charset && retained.lastID == nil {
+				if (charset || varcharNarrowing) && retained.lastID == nil || varcharNarrowing && retained.counter != nil {
 					return tableedit.ErrUnsupported
 				}
 				if ctx.Err() != nil {
@@ -786,7 +796,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				if err != nil {
 					return err
 				}
-				if mixedRebuild && (retained.counter != nil || retained.lastID == nil) {
+				if mixedReconstruction && (retained.counter != nil || retained.lastID == nil) {
 					return tableedit.ErrUnsupported
 				}
 				if identityEnable {
@@ -814,8 +824,8 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			dispatched = true
 			r, e := s.work.client.Execute(sql[0])
 			if r != nil {
-				if nativeRebuild && r.Warnings != 0 {
-					proofMessage = "MariaDB acknowledged the native rebuild with warnings. Reconcile before further work."
+				if (nativeRebuild || mixedReconstruction) && r.Warnings != 0 {
+					proofMessage = "MariaDB acknowledged the native reconstruction with warnings. Reconcile before further work."
 				} else if (rangeCheck != nil || identityChange || identityBound) && r.Warnings != 0 {
 					proofMessage = "MariaDB acknowledged the column change with warnings. Reconcile before further work."
 				}
@@ -845,7 +855,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					count, proofErr := s.mariaDBConversionCount(*rangeCheck)
 					changedAfterNativeError = proofErr != nil || count != "0"
 				}
-				if (identityChange || conversionRebuild || varcharWiden || mixedRebuild) && !changedAfterNativeError {
+				if (identityChange || conversionRebuild || varcharWiden || mixedReconstruction) && !changedAfterNativeError {
 					observed, captureErr := s.captureMariaDBStructureRowsScoped(fresh, "", mariaDBStructureRowLimit, mariaDBStructureRowBytes, encoding)
 					changedAfterNativeError = captureErr != nil || !retained.preserved(observed)
 				}
@@ -905,12 +915,12 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
 			identity, identityError := s.mariaDBReorderIdentity(b)
 			if err != nil || identityError != nil || identity == condition.AdvancedDataProof ||
-				mixedRebuild && fresh.NativeDefinition != b.NativeDefinition ||
+				mixedReconstruction && nativeRebuild && fresh.NativeDefinition != b.NativeDefinition ||
 				!tableedit.VerifyColumnOrder(b, fresh, condition.ColumnOrder, false) || !mariaDBNativeStructurePreserved(b, fresh, condition) {
 				proofMessage = "MariaDB acknowledged the ALTER, but the exact rebuilt table identity or preserved native schema could not be verified. Reconcile before further work."
 				return nil
 			}
-			if nativeRebuild && proofMessage == "" {
+			if (nativeRebuild || mixedReconstruction) && proofMessage == "" {
 				fresh.NativeTargetID, err = s.readMariaDBTableIdentity(b.Target)
 				if err != nil || fresh.NativeTargetID == b.NativeTargetID || !tableedit.ValidBaseline(fresh) {
 					proofMessage = "MariaDB acknowledged the native rebuild, but its new table identity or complete observation could not be verified under the lock. Reconcile before further work."
@@ -1023,6 +1033,9 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 		switch p.Conditions[0].Operation.Kind {
 		case "reorder":
 			method = mariaDBNumericReorderMethod
+			if p.Conditions[0].MariaDBMixedRebuild {
+				method = mariaDBMixedReorderMethod
+			}
 		case "nativeRebuild":
 			method = mariaDBNumericRebuildMethod
 			if p.Conditions[0].MariaDBMixedRebuild {
@@ -1032,12 +1045,15 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 	}
 	if method != "" && (p.Reconstruction == nil || p.Reconstruction.Method != method) ||
 		method == "" && p.Reconstruction != nil && (p.Reconstruction.Method == mariaDBNumericReorderMethod || p.Reconstruction.Method == mariaDBNumericRebuildMethod ||
-			p.Reconstruction.Method == mariaDBMixedRebuildMethod) {
+			p.Reconstruction.Method == mariaDBMixedRebuildMethod || p.Reconstruction.Method == mariaDBMixedReorderMethod) {
 		return []tableedit.Execution{{State: "notStarted", Message: "The retained native reconstruction plan is invalid."}}
 	}
 	for _, condition := range p.Conditions {
-		if condition.MariaDBMixedRebuild && (method != mariaDBMixedRebuildMethod || !p.Destructive) {
-			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB mixed rebuild plan is invalid."}}
+		if condition.MariaDBVarcharNarrowing && (len(p.Conditions) != 1 || !p.Destructive || p.Reconstruction != nil) {
+			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB VARCHAR narrowing plan is invalid."}}
+		}
+		if condition.MariaDBMixedRebuild && ((method != mariaDBMixedRebuildMethod && method != mariaDBMixedReorderMethod) || !p.Destructive) {
+			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB mixed reconstruction plan is invalid."}}
 		}
 		if condition.MariaDBVarcharWiden && (len(p.Conditions) != 1 || p.Destructive || p.Reconstruction != nil) {
 			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB VARCHAR widening plan is invalid."}}
@@ -1078,7 +1094,7 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 			}
 			break // Only the original observation from the owner lock is returned.
 		}
-		if condition.MariaDBNativeStorageAppend != "" || condition.MariaDBIntegerNarrowing || condition.MariaDBStoredAppend {
+		if condition.MariaDBNativeStorageAppend != "" || condition.MariaDBIntegerNarrowing || condition.MariaDBVarcharNarrowing || condition.MariaDBStoredAppend {
 			break // COPY verified the complete metadata and rows under the owner lock.
 		}
 		if condition.Operation.Change != nil && (mariaDBSignednessChange(*condition.Operation.Change) || mariaDBIdentityChange(*condition.Operation.Change) || mariaDBCollationChange(*condition.Operation.Change) || condition.Operation.Change.Generated != nil) {

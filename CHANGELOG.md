@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Review shortening an independent MariaDB `utf8mb4_bin` VARCHAR with a separate read-only length check.
+- Review moving one unindexed VARBINARY column in an eligible mixed MariaDB InnoDB table.
+
 - Review MariaDB FORCE rebuilds of eligible tables with text, binary and exact decimal columns.
 - Review resizing an eligible MariaDB InnoDB table to two through eight default HASH partitions.
 

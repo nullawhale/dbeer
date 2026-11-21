@@ -1,0 +1,69 @@
+{
+  "legacy": {
+    "requestId": "r",
+    "sessionId": "s",
+    "queryId": "q",
+    "type": "structure.load",
+    "structure": {
+      "target": {
+        "schema": "fixture",
+        "table": "samples",
+        "create": false
+      }
+    }
+  },
+  "valid": [
+    {
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "type": "structure.load",
+      "structure": {
+        "target": {
+          "schema": "fixture",
+          "table": "samples",
+          "create": false
+        },
+        "observeMariaDBVarcharNarrowing": true
+      }
+    },
+    {
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "type": "structure.preview",
+      "structure": {
+        "baselineId": "baseline",
+        "draft": {
+          "columns": [],
+          "authoringVersion": 4,
+          "mariaDBVarcharNarrowing": true,
+          "changes": [
+            {
+              "name": "label",
+              "type": {
+                "kind": "varchar",
+                "length": 32
+              }
+            }
+          ],
+          "allowDestructive": true
+        }
+      }
+    }
+  ],
+  "invalid": [
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBVarcharNarrowing\":false}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBVarcharNarrowing\":null}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBVarcharNarrowing\":\"true\"}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.status\",\"structure\":{\"observeMariaDBVarcharNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true},\"observeMariaDBVarcharNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false,\"reconcile\":true},\"observeMariaDBVarcharNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBVarcharNarrowing\":true,\"observeMariaDBVarcharNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":2,\"mariaDBVarcharNarrowing\":true,\"changes\":[{\"name\":\"label\",\"type\":{\"kind\":\"varchar\",\"length\":32}}],\"allowDestructive\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBVarcharNarrowing\":false,\"changes\":[{\"name\":\"label\",\"type\":{\"kind\":\"varchar\",\"length\":32}}],\"allowDestructive\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBVarcharNarrowing\":true,\"changes\":[{\"name\":\"label\",\"type\":{\"kind\":\"varchar\",\"length\":32}}],\"allowDestructive\":false}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBVarcharNarrowing\":true,\"changes\":[{\"name\":\"label\",\"type\":{\"kind\":\"varchar\",\"length\":32}}],\"allowDestructive\":true,\"mariaDBVarcharWiden\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBVarcharNarrowing\":true,\"changes\":[{\"name\":\"label\",\"nullable\":true,\"type\":{\"kind\":\"varchar\",\"length\":32}}],\"allowDestructive\":true}}}"
+  ]
+}

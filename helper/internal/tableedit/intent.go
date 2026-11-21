@@ -144,9 +144,22 @@ func (d Draft) ValidMariaDBStoredAppend() bool {
 }
 
 func (d Draft) Validate() error {
-	if d.MariaDBMixedRebuild && (d.AuthoringVersion != 5 || !d.Reconstruct || !d.AllowDestructive ||
+	if d.MariaDBVarcharNarrowing {
+		if d.AuthoringVersion != 4 || !d.AllowDestructive || len(d.Changes) != 1 ||
+			len(d.Columns)+len(d.Keys)+len(d.Indexes) != 0 || d.RenameTable != nil || d.DropTable ||
+			d.Reconstruct || d.ColumnOrder != nil || d.Backfills != nil || d.MariaDBCreateEngine != "" ||
+			d.MariaDBStoredAppend || d.MariaDBTimestampHistory || d.MariaDBVarcharWiden || d.MariaDBMixedRebuild {
+			return ErrInvalid
+		}
+		change := d.Changes[0]
+		if change.Type == nil || change.Type.Kind != "varchar" || change.Type.Reference != nil ||
+			change != (ColumnChange{Name: change.Name, Type: change.Type}) {
+			return ErrInvalid
+		}
+	}
+	if d.MariaDBMixedRebuild && (d.AuthoringVersion != 5 || (d.Reconstruct == (d.ColumnOrder != nil)) || !d.AllowDestructive ||
 		len(d.Columns)+len(d.Changes)+len(d.Keys)+len(d.Indexes) != 0 || d.Backfills != nil ||
-		d.ColumnOrder != nil || d.RenameTable != nil || d.DropTable || d.MariaDBCreateEngine != "" ||
+		d.RenameTable != nil || d.DropTable || d.MariaDBCreateEngine != "" ||
 		d.MariaDBStoredAppend || d.MariaDBTimestampHistory || d.MariaDBVarcharWiden) {
 		return ErrInvalid
 	}

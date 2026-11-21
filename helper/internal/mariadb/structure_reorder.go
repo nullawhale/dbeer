@@ -29,11 +29,11 @@ func mariaDBNumericReconstructionSQL(b tableedit.Baseline, order []string, rebui
 	return mariaDBReconstructionSQL(b, order, rebuildOnly, false)
 }
 
-func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly, mixedRebuild bool) (string, error) {
+func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly, mixed bool) (string, error) {
 	outOfScope := errors.New("MariaDB native reconstruction requires eligible numeric columns and complete ordinary InnoDB metadata, with no expressions, foreign keys, generation, identity or dependent objects.")
-	if mixedRebuild {
+	if mixed {
 		outOfScope = errMariaDBMixedRebuildScope
-		if !rebuildOnly || mariaDBCheckDropTable(b) != nil ||
+		if b.NativeTargetID == "" || mariaDBCheckDropTable(b) != nil ||
 			mariaDBStructureModeHas(b, "EMPTY_STRING_IS_NULL") || mariaDBStructureModeHas(b, "ORACLE") ||
 			!slices.Contains(b.Facts.EngineContext, sc.Option{Name: "innodbStrictMode", Value: "1"}) {
 			return "", outOfScope
@@ -60,7 +60,7 @@ func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly,
 			return "", outOfScope
 		}
 	}
-	if mixedRebuild && !dynamic {
+	if mixed && !dynamic {
 		return "", outOfScope
 	}
 	primary := ""
@@ -95,7 +95,7 @@ func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly,
 		switch column.Type.Value.Ref.Name {
 		case "tinyint", "smallint", "mediumint", "int", "bigint", "decimal":
 		default:
-			if !mixedRebuild || column.Ref.Name == primary || !mariaDBMixedRebuildColumn(column) {
+			if !mixed || column.Ref.Name == primary || !mariaDBMixedRebuildColumn(column) {
 				return "", outOfScope
 			}
 			payload[column.Ref.Name] = column
@@ -108,12 +108,17 @@ func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly,
 		before[i], visible[column.Ref.Name] = column.Ref.Name, *column.Visible.Value
 	}
 	target := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	if mixed {
+		source, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
+		if !ok || !mariaDBMixedRebuildNativeScope(b, source, payload) {
+			return "", outOfScope
+		}
+	}
 	if rebuildOnly {
 		if b.NativeTargetID == "" || !slices.Equal(before, order) {
 			return "", outOfScope
 		}
-		source, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
-		if !ok || mixedRebuild && !mariaDBMixedRebuildNativeScope(b, source, payload) {
+		if _, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table); !mixed && !ok {
 			return "", outOfScope
 		}
 		return mariaDBDDLPrefix + "ALTER TABLE " + target + " FORCE, ALGORITHM=INPLACE, LOCK=NONE;", nil
@@ -121,6 +126,12 @@ func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly,
 	for i, name := range order {
 		if !visible[name] || name == primary || name == before[i] {
 			continue
+		}
+		if mixed {
+			column, independent := payload[name]
+			if !independent || column.Type.Value.Ref.Name != "varbinary" {
+				continue
+			}
 		}
 		old := slices.Index(before, name)
 		if old < 0 {
@@ -139,6 +150,9 @@ func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly,
 			position = " AFTER " + QuoteIdentifier(order[i-1])
 		}
 		return mariaDBDDLPrefix + "ALTER TABLE " + target + " MODIFY COLUMN " + definition + position + mariaDBNumericReorderSuffix, nil
+	}
+	if mixed {
+		return "", errors.New("Choose an order that moves exactly one independently verified VARBINARY column.")
 	}
 	return "", errors.New("Choose a different order that moves exactly one existing visible numeric non-primary column.")
 }
@@ -237,7 +251,7 @@ func (s *Session) prepareMariaDBNumericReconstruction(ctx context.Context, b tab
 		if e != nil {
 			return unavailable
 		}
-		if d.Reconstruct {
+		if d.Reconstruct || d.MariaDBMixedRebuild {
 			loadedIdentity, err := s.readMariaDBTableIdentity(b.Target)
 			if err != nil || loadedIdentity != b.NativeTargetID {
 				return unavailable
@@ -262,7 +276,10 @@ func (s *Session) prepareMariaDBNumericReconstruction(ctx context.Context, b tab
 		operation, method = "nativeRebuild", mariaDBNumericRebuildMethod
 	}
 	if d.MariaDBMixedRebuild {
-		method = mariaDBMixedRebuildMethod
+		method = mariaDBMixedReorderMethod
+		if d.Reconstruct {
+			method = mariaDBMixedRebuildMethod
+		}
 	}
 	out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: operation}, ColumnOrder: order,
 		AdvancedDataProof: identity, MariaDBMixedRebuild: d.MariaDBMixedRebuild}}

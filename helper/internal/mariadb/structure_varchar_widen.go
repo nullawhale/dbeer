@@ -25,28 +25,36 @@ func mariaDBVarcharWidenCandidate(b tableedit.Baseline, column tableedit.Observe
 	return column.Collation.Name
 }
 
-func mariaDBVarcharWidenDefinition(name string, length int, collation string) string {
+func mariaDBVarcharLengthDefinition(name string, length int, collation string) string {
 	return QuoteIdentifier(name) + " varchar(" + strconv.Itoa(length) + ") CHARACTER SET utf8mb4 COLLATE " + collation + " DEFAULT NULL"
 }
 
 func mariaDBVarcharWidenSQL(b tableedit.Baseline, change tableedit.ColumnChange) (string, error) {
-	if change.Type == nil || change.Type.Kind != "varchar" || !change.Type.Valid() ||
-		change != (tableedit.ColumnChange{Name: change.Name, Type: change.Type}) {
-		return "", tableedit.ErrInvalid
-	}
-	selected, tokens, err := mariaDBIndependentVarcharSource(b, change.Name, errMariaDBVarcharWidenScope)
+	oldLength, collation, err := mariaDBVarcharLengthSource(b, change, errMariaDBVarcharWidenScope)
 	if err != nil {
 		return "", err
 	}
-	if *selected.Charset.Value != "utf8mb4" || !mariaDBStructureIdentityGrants(b) ||
-		!tableedit.CanWiden(selected, *change.Type) {
-		return "", errMariaDBVarcharWidenScope
-	}
 	// utf8mb4 takes at most four bytes per character. The InnoDB
 	// length field changes size when its declared capacity exceeds 255 bytes.
-	oldLength := *selected.Type.Value.Modifiers.Value.Length
-	if (oldLength <= 255/4) != (int64(change.Type.Length) <= 255/4) {
+	if change.Type.Length <= oldLength || (oldLength <= 255/4) != (change.Type.Length <= 255/4) {
 		return "", errMariaDBVarcharWidenScope
+	}
+	definition := mariaDBVarcharLengthDefinition(change.Name, change.Type.Length, collation)
+	return mariaDBModifyColumnPrefix(b) + definition + ", ALGORITHM=INSTANT, LOCK=NONE;", nil
+}
+
+func mariaDBVarcharLengthSource(b tableedit.Baseline, change tableedit.ColumnChange, scope error) (int, string, error) {
+	if change.Type == nil || change.Type.Kind != "varchar" || !change.Type.Valid() ||
+		change != (tableedit.ColumnChange{Name: change.Name, Type: change.Type}) {
+		return 0, "", tableedit.ErrInvalid
+	}
+	selected, tokens, err := mariaDBIndependentVarcharSource(b, change.Name, scope)
+	if err != nil {
+		return 0, "", err
+	}
+	old, ok := tableedit.ColumnType(selected)
+	if !ok || old.Kind != "varchar" || *selected.Charset.Value != "utf8mb4" || !mariaDBStructureIdentityGrants(b) {
+		return 0, "", scope
 	}
 	dynamic := false
 	for _, option := range b.Facts.Table.Options.Items {
@@ -55,18 +63,14 @@ func mariaDBVarcharWidenSQL(b tableedit.Baseline, change tableedit.ColumnChange)
 			dynamic = true
 		case option.Name == "comment":
 		default:
-			return "", errMariaDBVarcharWidenScope
+			return 0, "", scope
 		}
 	}
-	if !dynamic {
-		return "", errMariaDBVarcharWidenScope
-	}
 	collation := selected.Collation.Value.Name
-	if b.NativeDefinition[tokens[0].start:tokens[len(tokens)-1].end] != mariaDBVarcharWidenDefinition(change.Name, int(oldLength), collation) {
-		return "", errMariaDBVarcharWidenScope
+	if !dynamic || b.NativeDefinition[tokens[0].start:tokens[len(tokens)-1].end] != mariaDBVarcharLengthDefinition(change.Name, old.Length, collation) {
+		return 0, "", scope
 	}
-	definition := mariaDBVarcharWidenDefinition(change.Name, change.Type.Length, collation)
-	return mariaDBModifyColumnPrefix(b) + definition + ", ALGORITHM=INSTANT, LOCK=NONE;", nil
+	return old.Length, collation, nil
 }
 
 func (s *Session) prepareMariaDBVarcharWiden(ctx context.Context, b tableedit.Baseline, change tableedit.ColumnChange, out tableedit.Prepared) (tableedit.Prepared, error) {

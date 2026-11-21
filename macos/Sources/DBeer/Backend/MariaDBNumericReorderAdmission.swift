@@ -21,7 +21,12 @@ extension StructureBaseline {
 
 extension StructureDraft {
     func mariaDBNumericMoves(in baseline: StructureBaseline) -> [(column: StructureObservedColumn, anchor: String?)] {
-        guard authoringVersion == 5, baseline.admitsMariaDBNumericReorder, !dropTable, renameTable == nil, reconstruct != true,
+        guard baseline.admitsMariaDBNumericReorder else { return [] }
+        return mariaDBSingleColumnMoves(in: baseline)
+    }
+
+    func mariaDBSingleColumnMoves(in baseline: StructureBaseline) -> [(column: StructureObservedColumn, anchor: String?)] {
+        guard authoringVersion == 5, !dropTable, renameTable == nil, reconstruct != true,
               columns.isEmpty, (backfills ?? []).isEmpty, (changes ?? []).isEmpty, (keys ?? []).isEmpty, (indexes ?? []).isEmpty,
               let columnOrder, columnOrder.count == baseline.columns.count else { return [] }
         let original = baseline.columns.map { Data($0.name.utf8) }
@@ -54,14 +59,18 @@ extension StructurePlan {
             } else if column.nullable { definition += " DEFAULT NULL" }
             let prefix = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(qualified) MODIFY COLUMN \(definition)"
             let suffix = (anchor.map { " AFTER " + quote($0) } ?? " FIRST") + ", FORCE, ALGORITHM=INPLACE, LOCK=NONE;"
-            guard statement.count >= prefix.utf8.count + suffix.utf8.count, statement.starts(with: prefix.utf8),
-                  statement.suffix(suffix.utf8.count).elementsEqual(suffix.utf8) else { return false }
-            let options = String(decoding: statement.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count), as: UTF8.self)
-            if options.isEmpty { return true }
-            let comment = #"\A COMMENT '(?:[^'\\]|\\[\s\S]|'')*'\z"#
-            let literalBackslashes = #"\A COMMENT '(?:[^']|'')*'\z"#
-            return options.utf8.count <= 8192 && (options.range(of: comment, options: .regularExpression) != nil ||
-                options.range(of: literalBackslashes, options: .regularExpression) != nil)
+            return mariaDBReorderSQL(statement, prefix: prefix, suffix: suffix)
         }
     }
+}
+
+func mariaDBReorderSQL(_ statement: String.UTF8View, prefix: String, suffix: String) -> Bool {
+    guard statement.count >= prefix.utf8.count + suffix.utf8.count, statement.starts(with: prefix.utf8),
+          statement.suffix(suffix.utf8.count).elementsEqual(suffix.utf8) else { return false }
+    let options = String(decoding: statement.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count), as: UTF8.self)
+    if options.isEmpty { return true }
+    let comment = #"\A COMMENT '(?:[^'\\]|\\[\s\S]|'')*'\z"#
+    let literalBackslashes = #"\A COMMENT '(?:[^']|'')*'\z"#
+    return options.utf8.count <= 8192 && (options.range(of: comment, options: .regularExpression) != nil ||
+        options.range(of: literalBackslashes, options: .regularExpression) != nil)
 }

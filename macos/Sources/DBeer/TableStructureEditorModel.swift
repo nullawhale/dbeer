@@ -81,6 +81,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private let mariaDBIntegerNarrowingSupported: () -> Bool
     private var mariaDBIntegerNarrowingObserved = false
     private let mariaDBVarcharWidenSupported: () -> Bool
+    private let mariaDBVarcharNarrowingSupported: () -> Bool
     private let mariaDBCharsetSupported: () -> Bool
     private var mariaDBCharsetObserved = false
     private let mariaDBRequiredBackfillSupported: () -> Bool
@@ -92,6 +93,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private var mariaDBNativeStorageAppendObserved = false
     private let mariaDBNumericRebuildSupported: () -> Bool
     private let mariaDBMixedRebuildSupported: () -> Bool
+    private let mariaDBMixedReorderSupported: () -> Bool
     private let authoringSupported: () -> Bool
     private let connect: () async throws -> String
     private let send: (BackendCommand) async throws -> BackendMessage
@@ -105,7 +107,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
          connect: @escaping () async throws -> String,
          send: @escaping (BackendCommand) async throws -> BackendMessage,
          authorize: @escaping (StructureApply, StructurePlan, String) async throws -> String?,
-         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementEnableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedRebuildSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, mariaDBCharsetSupported: @escaping () -> Bool = { false }, mariaDBVarcharWidenSupported: @escaping () -> Bool = { false }, mariaDBStoredAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistorySupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
+         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementEnableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedReorderSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, mariaDBCharsetSupported: @escaping () -> Bool = { false }, mariaDBVarcharWidenSupported: @escaping () -> Bool = { false }, mariaDBVarcharNarrowingSupported: @escaping () -> Bool = { false }, mariaDBStoredAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistorySupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
         self.profile = profile; self.schema = schema; self.table = table; self.create = create; self.originalCreate = create; self.history = history + historyReviews.map(\.outcome); self.historyReviews = historyReviews
         self.connect = connect; self.send = send; self.authorize = authorize; self.authoringSupported = authoringSupported; self.indexAuthoringSupported = indexAuthoringSupported
         self.reconstructionSupported = reconstructionSupported; self.destructiveSupported = destructiveSupported; self.confirmPlan = confirmPlan; self.authorizeValidation = authorizeValidation
@@ -121,6 +123,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         self.mariaDBIntegerNarrowingSupported = mariaDBIntegerNarrowingSupported
         self.mariaDBCharsetSupported = mariaDBCharsetSupported
         self.mariaDBVarcharWidenSupported = mariaDBVarcharWidenSupported
+        self.mariaDBVarcharNarrowingSupported = mariaDBVarcharNarrowingSupported
         self.mariaDBRequiredBackfillSupported = mariaDBRequiredBackfillSupported
         self.mariaDBExplicitCreateSupported = mariaDBExplicitCreateSupported
         self.mariaDBNumericReorderSupported = mariaDBNumericReorderSupported
@@ -129,6 +132,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         self.mariaDBTimestampHistorySupported = mariaDBTimestampHistorySupported
         self.mariaDBNumericRebuildSupported = mariaDBNumericRebuildSupported
         self.mariaDBMixedRebuildSupported = mariaDBMixedRebuildSupported
+        self.mariaDBMixedReorderSupported = mariaDBMixedReorderSupported
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.sessionIsKnownClosed = sessionIsKnownClosed; self.changed = changed
     }
     static var emptyColumn: StructureColumn {
@@ -183,6 +187,21 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         draft = StructureDraft(columns: [], changes: [.init(name: column.name, type: .init(kind: "varchar", length: firstLength))],
                                authoringVersion: 2, mariaDBVarcharWiden: true)
     }
+    var mariaDBVarcharNarrowingColumns: [StructureObservedColumn] {
+        guard profile.engine == .mariadb, !create, mariaDBVarcharNarrowingSupported() else { return [] }
+        return baseline?.mariaDBVarcharNarrowingColumns ?? []
+    }
+    private var mariaDBVarcharNarrowingDraftPermitted: Bool {
+        guard !mariaDBVarcharNarrowingColumns.isEmpty, let baseline else { return false }
+        return draft.mariaDBVarcharNarrowingColumn(in: baseline) != nil
+    }
+    func selectMariaDBVarcharNarrowingColumn(_ name: String) {
+        guard !hasDraft || draft.mariaDBVarcharNarrowing,
+              let column = mariaDBVarcharNarrowingColumns.first(where: { StructureTarget.sameIdentifier($0.name, name) }),
+              let length = column.mariaDBVarcharNarrowingLengths?.upperBound else { return }
+        draft = StructureDraft(columns: [], changes: [.init(name: column.name, type: .init(kind: "varchar", length: length))],
+                               authoringVersion: 4, mariaDBVarcharNarrowing: true)
+    }
     var mariaDBCharsetColumns: [StructureObservedColumn] {
         guard profile.engine == .mariadb, !create, mariaDBCharsetObserved, mariaDBCharsetSupported() else { return [] }
         return baseline?.mariaDBCharsetColumns ?? []
@@ -216,7 +235,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         if draft.hasMariaDBAutoIncrementRemovalShape && profile.engine == .mariadb { return mariaDBAutoIncrementRemovalDraftPermitted }
         if draft.dropTable && profile.engine == .mariadb { return tableDropAvailable && draft.isMariaDBDropTable }
         if draft.isMariaDBNativeStorageAppend && profile.engine == .mariadb { return mariaDBNativeStorageAppendAvailable }
-        return !draft.requiresDestructiveAuthoring || destructiveAvailable || mariaDBDropColumnAvailable && draft.isMariaDBSingleColumnDrop || mariaDBSignednessDraftPermitted || mariaDBCollationDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted
+        return !draft.requiresDestructiveAuthoring || destructiveAvailable || mariaDBDropColumnAvailable && draft.isMariaDBSingleColumnDrop || mariaDBSignednessDraftPermitted || mariaDBCollationDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted
     }
     func permitsAdvanced(_ kind: String) -> Bool { baseline?.advanced?.permits(kind) ?? true }
     var mariaDBRangeAppendAvailable: Bool { profile.engine == .mariadb && !create && baseline?.admitsMariaDBRangeAppend == true }
@@ -244,11 +263,22 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     var mariaDBMixedRebuildAvailable: Bool {
         profile.engine == .mariadb && !create && baseline?.admitsMariaDBMixedRebuild == true && mariaDBMixedRebuildSupported()
     }
+    var mariaDBMixedReorderAvailable: Bool {
+        mariaDBMixedRebuildAvailable && baseline?.admitsMariaDBMixedReorder == true && mariaDBMixedReorderSupported()
+    }
+    func selectMariaDBMixedReorder(_ selected: Bool) {
+        if selected {
+            guard mariaDBMixedReorderAvailable, !hasDraft else { return }
+            draft = .init(columns: [], authoringVersion: 5, columnOrder: reconstructionColumnNames, mariaDBMixedRebuild: true)
+        } else if draft.isMariaDBMixedReorder {
+            draft = .init(columns: [])
+        }
+    }
     func selectMariaDBMixedRebuild(_ selected: Bool) {
         if selected {
             guard mariaDBMixedRebuildAvailable, !hasDraft else { return }
             draft = .init(columns: [], authoringVersion: 5, reconstruct: true, mariaDBMixedRebuild: true)
-        } else if draft.mariaDBMixedRebuild {
+        } else if draft.mariaDBMixedRebuild && draft.reconstruct == true {
             draft = .init(columns: [])
         }
     }
@@ -256,19 +286,25 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         guard mariaDBNumericReorderAvailable, let baseline, draft.allowDestructive == true else { return false }
         return !draft.mariaDBNumericMoves(in: baseline).isEmpty
     }
+    private var mariaDBMixedReconstructionDraftPermitted: Bool {
+        guard mariaDBMixedRebuildAvailable, draft.hasMariaDBMixedRebuildShape, let baseline else { return false }
+        if !draft.isMariaDBMixedReorder { return true }
+        return mariaDBMixedReorderAvailable && !draft.mariaDBMixedReorderMoves(in: baseline).isEmpty
+    }
     var mariaDBRequiredBackfillAvailable: Bool { profile.engine == .mariadb && !create && baseline?.advanced == nil && mariaDBRequiredBackfillSupported() }
     var conversionAvailable: Bool { baseline?.advanced == nil && [.postgresql, .mysql, .mariadb].contains(profile.engine) && destructiveAvailable }
     var targetWasDropped: Bool { outcomeReview?.plan.droppedTarget == true && outcome?.state == "applied" }
     var indexAuthoringAvailable: Bool { profile.engine != .sqlite && indexAuthoringSupported() }
     private var authoringPermitted: Bool {
-        (!draft.mariaDBMixedRebuild || mariaDBMixedRebuildAvailable && draft.hasMariaDBMixedRebuildShape) &&
+        (!draft.mariaDBMixedRebuild || mariaDBMixedReconstructionDraftPermitted) &&
             (!draft.mariaDBVarcharWiden || mariaDBVarcharWidenDraftPermitted) &&
+            (!draft.mariaDBVarcharNarrowing || mariaDBVarcharNarrowingDraftPermitted) &&
             (!draft.mariaDBTimestampHistory || mariaDBTimestampHistoryAvailable && draft.hasMariaDBTimestampHistoryShape) &&
             (!needsAuthoring || authoringAvailable) && (!draft.requiresIndexAuthoring || indexAuthoringAvailable) &&
             destructiveDraftPermitted && (!draft.requiresReconstructionAuthoring || reconstructionAvailable ||
                 mariaDBRequiredBackfillAvailable && draft.hasMariaDBRequiredBackfillShape ||
                 mariaDBNumericReorderDraftPermitted || mariaDBNumericRebuildAvailable && draft.hasMariaDBNumericRebuildShape ||
-                mariaDBMixedRebuildAvailable && draft.hasMariaDBMixedRebuildShape) &&
+                mariaDBMixedReconstructionDraftPermitted) &&
             mariaDBColumnAuthoringPermitted && (draft.mariaDBCreateEngine == nil || mariaDBExplicitCreateAvailable && draft.hasMariaDBExplicitCreateShape)
     }
     var authoringAvailable: Bool { authoringSupported() }
@@ -300,7 +336,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     var canPreview: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && baseline != nil && advancedDraftPermitted && draft.valid(for: profile.engine) && hasExactReconstructionOrder && authoringPermitted && outcome == nil && (operationSupport?.permits("structure.preview", legacyAllowed: true) ?? true) }
     var canApply: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && preview != nil && authoringPermitted && outcome == nil && !profile.policy.readOnly && (operationSupport?.availability("structure.apply").map { $0.state == .available } ?? true) }
     var canValidateData: Bool {
-        !isBusy && !closing && operationsAllowed() && !invalidated && (destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted) &&
+        !isBusy && !closing && operationsAllowed() && !invalidated && (destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted) &&
             preview?.validationChecks.isEmpty == false && authoringPermitted && outcome == nil &&
             (operationSupport?.permits("structure.validate", legacyAllowed: true) ?? true)
     }
@@ -312,7 +348,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         return expected.count == actual.count && Set(expected).count == expected.count && Set(actual) == Set(expected)
     }
     func moveReconstructionColumn(at index: Int, by offset: Int) {
-        guard !isBusy, !closing, !invalidated, outcome == nil, reconstructionAvailable || mariaDBNumericReorderAvailable,
+        guard !isBusy, !closing, !invalidated, outcome == nil, reconstructionAvailable || mariaDBNumericReorderAvailable || mariaDBMixedReorderAvailable && draft.isMariaDBMixedReorder,
               var order = draft.columnOrder, order.indices.contains(index), order.indices.contains(index + offset) else { return }
         order.swapAt(index, index + offset)
         draft.columnOrder = order
@@ -388,6 +424,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             if reconcileHistory && !mariaDBTimestampHistorySupported() { throw BackendTransportError(.invalidMessage) }
             let observeStorageAppend = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBNativeStorageAppendSupported()
             let observeMixedRebuild = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBMixedRebuildSupported()
+            let observeVarcharNarrowing = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBVarcharNarrowingSupported()
             let observeVarcharWiden = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBVarcharWidenSupported()
             let observeCharset = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBCharsetSupported()
             let observeNarrowing = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBIntegerNarrowingSupported()
@@ -399,6 +436,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
                                                        observeMariaDBIntegerNarrowing: observeNarrowing ? true : nil,
                                                        observeMariaDBCharset: observeCharset ? true : nil,
                                                        observeMariaDBVarcharWiden: observeVarcharWiden ? true : nil,
+                                                       observeMariaDBVarcharNarrowing: observeVarcharNarrowing ? true : nil,
                                                        observeMariaDBMixedRebuild: observeMixedRebuild ? true : nil,
                                                        reconcileMariaDBTimestampHistory: reconcileHistory ? true : nil))
             try requireBinding()
@@ -479,7 +517,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
                 }
             }
             if frozen.mariaDBMixedRebuild {
-                guard mariaDBMixedRebuildAvailable,
+                guard mariaDBMixedReconstructionDraftPermitted,
                       reply.plan?.matchesMariaDBMixedRebuild(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
             } else if profile.engine == .mariadb, frozen.reconstruct == true {
                 guard mariaDBNumericRebuildAvailable,
@@ -495,6 +533,11 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             }
             if profile.engine == .mariadb, frozen.dropTable {
                 guard tableDropAvailable, reply.plan?.matchesMariaDBDropTable(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
+            }
+            if frozen.mariaDBVarcharNarrowing {
+                guard mariaDBVarcharNarrowingDraftPermitted, reply.plan?.matchesMariaDBVarcharNarrowing(frozen, baseline: baseline) == true else {
+                    throw BackendTransportError(.invalidMessage)
+                }
             }
             if frozen.mariaDBVarcharWiden {
                 guard mariaDBVarcharWidenDraftPermitted, reply.plan?.matchesMariaDBVarcharWiden(frozen, baseline: baseline) == true else {
@@ -530,7 +573,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         do {
             guard let authorization = try await authorizeValidation(invocation, plan, sessionID) else { return }
             try requireBinding()
-            guard preview == plan, draft == frozen, destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted else {
+            guard preview == plan, draft == frozen, destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted else {
                 throw ExecutionPolicyError(message: "The draft changed. Prepare a fresh preview before validation.")
             }
             let reply = try await request("validate", .init(validation: invocation), authorization: authorization)

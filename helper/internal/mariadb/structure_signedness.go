@@ -45,6 +45,9 @@ func mariaDBConversionFailure(checkID string) string {
 	if checkID == mariaDBIntegerNarrowingCheck {
 		return "Existing non-NULL values exceed the signed INT range."
 	}
+	if checkID == mariaDBVarcharNarrowingCheck {
+		return "Existing non-NULL values exceed the target VARCHAR character length."
+	}
 	return "Existing non-NULL values exceed the target signedness range."
 }
 
@@ -209,6 +212,8 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 	var err error
 	if charset {
 		_, retained, _, err = mariaDBCharsetReview(b, *condition.Operation.Change)
+	} else if condition.MariaDBVarcharNarrowing {
+		_, retained, err = mariaDBVarcharNarrowingReview(b, *condition.Operation.Change)
 	} else {
 		_, retained, err = mariaDBIntegerConversionReview(b, *condition.Operation.Change)
 	}
@@ -216,7 +221,10 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 		return []tableedit.ValidationResult{result}
 	}
 	narrowing := check.ID == mariaDBIntegerNarrowingCheck
-	if narrowing != condition.MariaDBIntegerNarrowing || (narrowing || charset) && condition.NativeTargetID != b.NativeTargetID {
+	varcharNarrowing := check.ID == mariaDBVarcharNarrowingCheck
+	identityBound := narrowing || varcharNarrowing || charset
+	if narrowing != condition.MariaDBIntegerNarrowing || varcharNarrowing != condition.MariaDBVarcharNarrowing ||
+		identityBound && condition.NativeTargetID != b.NativeTargetID {
 		return []tableedit.ValidationResult{result}
 	}
 	s.executeWith(ctx, protocol.Command{Type: "structure.validate"}, func(_ *collector, _ *wire.Result) error {
@@ -238,7 +246,7 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 		if fresh.Fingerprint != b.Fingerprint {
 			return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
 		}
-		if narrowing || charset {
+		if identityBound {
 			identity, err := s.readMariaDBTableIdentity(b.Target)
 			if err != nil || identity != condition.NativeTargetID {
 				return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}

@@ -67,12 +67,14 @@ final class MariaDBColumnConversionReceipt: Sendable {
     let checkID: String
     private let baseline: StructureBaseline
     private let column: String
+    private let newVarcharLength: Int?
 
-    init(invocation: StructureApply, baseline: StructureBaseline, column: String, checkID: String) {
+    init(invocation: StructureApply, baseline: StructureBaseline, column: String, checkID: String, newVarcharLength: Int? = nil) {
         self.invocation = invocation
         self.baseline = baseline
         self.column = column
         self.checkID = checkID
+        self.newVarcharLength = newVarcharLength
     }
 
     func matches(_ outcome: StructureOutcome) -> Bool {
@@ -83,11 +85,19 @@ final class MariaDBColumnConversionReceipt: Sendable {
               outcome.refreshError == nil, observed.target == baseline.target, observed.engine == "mariadb", observed.advanced == nil,
               observed.columns.count == baseline.columns.count, observed.keys == baseline.keys, observed.indexes == baseline.indexes else { return false }
         if checkID == mariaDBCharsetCheckID && observed.fingerprint == baseline.fingerprint { return false }
+        if newVarcharLength != nil, observed.dependencyProof != true || observed.fingerprint == baseline.fingerprint { return false }
         return zip(baseline.columns, observed.columns).allSatisfy { original, current in
             let selected = original.name.utf8.elementsEqual(column.utf8)
+            var expectedType = original.nativeType
+            if selected, let newVarcharLength {
+                expectedType = "varchar(\(newVarcharLength))"
+                guard current.editableType == .init(kind: "varchar", length: newVarcharLength),
+                      current.unsigned == nil, current.charset == nil, current.collation == nil else { return false }
+            } else if selected && checkID == mariaDBIntegerNarrowingCheckID {
+                expectedType = "int(11)"
+            }
             return original.name.utf8.elementsEqual(current.name.utf8) && original.nullable == current.nullable &&
-                original.defaultExpression == current.defaultExpression &&
-                current.nativeType == (selected && checkID == mariaDBIntegerNarrowingCheckID ? "int(11)" : original.nativeType) && (!selected || current.unsigned != true)
+                original.defaultExpression == current.defaultExpression && current.nativeType == expectedType && (!selected || current.unsigned != true)
         }
     }
 }

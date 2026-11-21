@@ -44,7 +44,7 @@ func (d MigrationDraft) Valid() bool {
 	}
 	ids, targets, repairs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, o := range d.Objects {
-		if !ID(o.ID) || ids[o.ID] || !o.Target.Valid() || o.Target.Reconcile || o.Draft.MariaDBVarcharWiden || o.Draft.MariaDBMixedRebuild || !o.Draft.Valid() || len(o.After) > 16 || targets[migrationTarget(o.Target)] {
+		if !ID(o.ID) || ids[o.ID] || !o.Target.Valid() || o.Target.Reconcile || o.Draft.MariaDBVarcharWiden || o.Draft.MariaDBVarcharNarrowing || o.Draft.MariaDBMixedRebuild || !o.Draft.Valid() || len(o.After) > 16 || targets[migrationTarget(o.Target)] {
 			return false
 		}
 		ids[o.ID], targets[migrationTarget(o.Target)] = true, true
