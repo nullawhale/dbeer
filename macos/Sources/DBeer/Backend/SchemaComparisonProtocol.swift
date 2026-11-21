@@ -69,11 +69,13 @@ struct SchemaComparisonRequest: Codable, Equatable, Sendable {
     var maxBytes: Int?
     var valueRef: String?
     var modelDigest: String?
+    var mariaDBDatabaseOptions: Bool?
 
     func valid(for type: String) -> Bool {
         let noSources = source == nil && target == nil && mappings == nil && schemas == nil && bundle == nil
         if type != "schema.bundle.start", schemas != nil { return false }
         if type != "schema.import.start", bundle != nil { return false }
+        if let mariaDBDatabaseOptions, !mariaDBDatabaseOptions || !["schema.start", "schema.bundle.start"].contains(type) || source?.engine != .mariadb { return false }
         let job = jobId.map(BackendMessage.validID) == true
         if type != "schema.plan", modelDigest != nil { return false }
         switch type {

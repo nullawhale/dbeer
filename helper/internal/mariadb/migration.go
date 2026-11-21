@@ -10,7 +10,10 @@ import (
 var errMariaDBMigrationScope = errors.New("Native MariaDB migrations support one reviewed column rename, plain supporting-index addition, foreign-key repair, or standalone ordinary column append or table rename per unit on existing InnoDB tables in the same database.")
 
 func (s *Session) StructurePrepareMigration(ctx context.Context, b tableedit.Baseline, d tableedit.Draft, load func(tableedit.Target) (tableedit.Baseline, error)) (tableedit.Prepared, error) {
-	if b.Target.Create || b.Advanced != nil || d.NeedsAuthoringV4() || d.NeedsAuthoringV5() || d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend {
+	if b.Target.Create {
+		return s.prepareMariaDBMigrationCreate(ctx, b, d)
+	}
+	if b.Advanced != nil || d.NeedsAuthoringV4() || d.NeedsAuthoringV5() || d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend {
 		return tableedit.Prepared{}, errMariaDBMigrationScope
 	}
 	if d.RenameTable != nil || len(d.Columns) != 0 {

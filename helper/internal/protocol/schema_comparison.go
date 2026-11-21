@@ -13,6 +13,7 @@ import (
 const SchemaComparisonCapability = "schemaComparisonV1"
 const SchemaBundleCapability = "schemaBundleV1"
 const SchemaBundleSourceCapability = "schemaBundleSourceV1"
+const SchemaMariaDBDatabaseOptionsCapability = "schemaMariaDBDatabaseOptionsV1"
 
 type SchemaSide struct {
 	Connection Connection           `json:"connection,omitempty"`
@@ -43,19 +44,25 @@ func (s SchemaSide) MarshalJSON() ([]byte, error) {
 }
 
 type SchemaComparisonRequest struct {
-	Bundle      *schemabundle.Source    `json:"bundle,omitempty"`
-	Schemas     []string                `json:"schemas,omitempty"`
-	Source      *SchemaSide             `json:"source,omitempty"`
-	Target      *SchemaSide             `json:"target,omitempty"`
-	Mappings    *schemacompare.Mappings `json:"mappings,omitempty"`
-	JobID       string                  `json:"jobId,omitempty"`
-	Collection  string                  `json:"collection,omitempty"`
-	Offset      int64                   `json:"offset,omitempty"`
-	Limit       int                     `json:"limit,omitempty"`
-	MaxBytes    int                     `json:"maxBytes,omitempty"`
-	ValueRef    string                  `json:"valueRef,omitempty"`
-	ModelDigest string                  `json:"modelDigest,omitempty"`
+	Bundle                 *schemabundle.Source    `json:"bundle,omitempty"`
+	Schemas                []string                `json:"schemas,omitempty"`
+	Source                 *SchemaSide             `json:"source,omitempty"`
+	Target                 *SchemaSide             `json:"target,omitempty"`
+	Mappings               *schemacompare.Mappings `json:"mappings,omitempty"`
+	JobID                  string                  `json:"jobId,omitempty"`
+	Collection             string                  `json:"collection,omitempty"`
+	Offset                 int64                   `json:"offset,omitempty"`
+	Limit                  int                     `json:"limit,omitempty"`
+	MaxBytes               int                     `json:"maxBytes,omitempty"`
+	ValueRef               string                  `json:"valueRef,omitempty"`
+	ModelDigest            string                  `json:"modelDigest,omitempty"`
+	MariaDBDatabaseOptions bool                    `json:"mariaDBDatabaseOptions,omitempty"`
 }
+
+func (r SchemaComparisonRequest) MariaDBDatabaseOptionsValid(kind string) bool {
+	return !r.MariaDBDatabaseOptions || (kind == "schema.bundle.start" || kind == "schema.start") && r.Source != nil && r.Source.Engine() == "mariadb"
+}
+
 type SchemaComparisonResponse struct {
 	ImportSummary *schemabundle.ImportedSource `json:"importSummary,omitempty"`
 	Offset        *int64                       `json:"offset,omitempty"`
@@ -85,8 +92,10 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 		needed = []string{"bundle"}
 	case "schema.bundle.start":
 		needed = []string{"source", "schemas"}
+		allowed["mariaDBDatabaseOptions"] = true
 	case "schema.start":
 		needed = []string{"source", "target", "mappings"}
+		allowed["mariaDBDatabaseOptions"] = true
 	case "schema.status", "schema.cancel", "schema.close", "schema.bundle.status", "schema.bundle.cancel", "schema.bundle.close", "schema.import.status", "schema.import.cancel", "schema.import.close":
 	case "schema.plan":
 		needed = append(needed, "modelDigest")
@@ -125,6 +134,9 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 	if d.Decode(&r) != nil {
 		return r, false
 	}
+	if f["mariaDBDatabaseOptions"] != nil && !r.MariaDBDatabaseOptions {
+		return r, false
+	}
 	if kind == "schema.import.start" {
 		return r, r.Bundle != nil && r.Bundle.Valid(true)
 	}
@@ -161,9 +173,9 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 			}
 		}
 		if kind == "schema.bundle.start" {
-			return r, r.Source != nil && schemabundle.SchemasValid(r.Source.Connection.DatabaseEngine(), r.Schemas)
+			return r, r.Source != nil && schemabundle.SchemasValid(r.Source.Connection.DatabaseEngine(), r.Schemas) && r.MariaDBDatabaseOptionsValid(kind)
 		}
-		return r, r.Mappings != nil && r.Mappings.Valid() && r.Source.Valid() && r.Target.Valid() && r.Source.Engine() == r.Target.Engine()
+		return r, r.Mappings != nil && r.Mappings.Valid() && r.Source.Valid() && r.Target.Valid() && r.Source.Engine() == r.Target.Engine() && r.MariaDBDatabaseOptionsValid(kind)
 	}
 	if !ValidID(r.JobID) || r.Offset < 0 {
 		return r, false

@@ -5,13 +5,13 @@ import Testing
 /// Synthetic framed helper on private pipes; no database, UI, credentials,
 /// preferences, application activation or default callbacks are used.
 struct MigrationTransportTests {
-    private func client(hello: Bool, owner: Bool, mariaDB: Bool = false, ordinaryHello: Bool = false, ordinaryOwner: Bool = false) -> BackendClient {
+    private func client(hello: Bool, owner: Bool, mariaDB: Bool = false, ordinaryHello: Bool = false, ordinaryOwner: Bool = false, scopedCapability: String = structureMariaDBOrdinaryMigrationCapability) -> BackendClient {
         BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json, sys
         hello_cap=\(hello ? "True" : "False")
         owner_cap=\(owner ? "True" : "False")
         cap='tableStructureMigrationsV1'
-        ordinary='tableStructureMariaDBOrdinaryMigrationV1'
+        ordinary='\(scopedCapability)'
         engine='\(mariaDB ? "mariadb" : "postgresql")'
         ordinary_hello=\(ordinaryHello ? "True" : "False")
         ordinary_owner=\(ordinaryOwner ? "True" : "False")
@@ -62,6 +62,33 @@ struct MigrationTransportTests {
             Issue.record("The synthetic helper unexpectedly created a plan.")
         } catch {
             if scope.0 && scope.1 && scope.2 {
+                #expect((error as? BackendRemoteError)?.reply.category == "syntheticUnexpectedCommand")
+            } else {
+                #expect(error as? BackendRequestError == .invalidCommand)
+            }
+        }
+        let shutdown = await client.shutdown()
+        #expect(shutdown.acknowledged && !shutdown.forced)
+    }
+
+    @Test(arguments: [(false, true), (true, false), (true, true)])
+    func ordinaryMariaDBCreateRequiresItsOwnPairedCapability(_ scope: (Bool, Bool)) async throws {
+        let client = client(hello: true, owner: true, mariaDB: true, ordinaryHello: scope.0, ordinaryOwner: scope.1,
+            scopedCapability: structureMariaDBMigrationCreateCapability)
+        var connection = settings
+        connection.engine = .mariadb
+        connection.sessionPurpose = "structure"
+        try await client.start()
+        _ = try await client.request(.connect(connection))
+        let target = StructureTarget(schema: "fixture", table: "new_table", create: true)
+        let column = StructureColumn(name: "id", type: .init(kind: "bigint"), nullable: false, default: .init(kind: "none"))
+        let draft = StructureDraft(columns: [column], keys: [.init(action: "add", kind: "primary", name: "PRIMARY", columns: ["id"])])
+        let intent = StructureMigrationDraft(version: 1, objects: [.init(id: "create", target: target, draft: draft, after: [])], repairs: [])
+        do {
+            _ = try await client.request(command("preview", draft: intent))
+            Issue.record("The synthetic helper unexpectedly created a plan.")
+        } catch {
+            if scope.0 && scope.1 {
                 #expect((error as? BackendRemoteError)?.reply.category == "syntheticUnexpectedCommand")
             } else {
                 #expect(error as? BackendRequestError == .invalidCommand)

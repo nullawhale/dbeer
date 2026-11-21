@@ -324,12 +324,31 @@ func (r *mariaSchemaCapture) capture() error {
 			visible = len(rows) == 1
 		}
 		inv := sc.Inventory{Schema: schema, Existence: "unknown", Tables: sc.Complete[sc.Ref](nil), Types: sc.Complete[sc.Ref](nil)}
-		exists, e := r.tracked("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME=BINARY ?", schema)
+		fields := "SCHEMA_NAME"
+		if r.spec.MariaDBDatabaseOptions {
+			fields += ",DEFAULT_CHARACTER_SET_NAME,DEFAULT_COLLATION_NAME,SCHEMA_COMMENT"
+		}
+		exists, e := r.tracked("SELECT "+fields+" FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME=BINARY ?", schema)
 		if e != nil {
 			return e
 		}
 		if len(exists) > 0 {
 			inv.Existence = "present"
+			if r.spec.MariaDBDatabaseOptions {
+				if len(exists) != 1 || len(exists[0]) != 4 || mariaText(exists[0], 0) != schema {
+					return sc.ErrInvalid
+				}
+				row := exists[0]
+				options := sc.MariaDBDatabaseOptions{Charset: mariaText(row, 1), Collation: mariaText(row, 2), Comment: mariaText(row, 3)}
+				if row[3] == nil || !options.Valid() {
+					ref := sc.Ref{Kind: "schema", Name: schema}
+					if e = r.issue(&ref, "databaseOptions", "databaseOptionsUnavailable", "Native database defaults or comment could not be observed exactly."); e != nil {
+						return e
+					}
+				} else {
+					inv.MariaDBDatabaseOptions = &options
+				}
+			}
 		} else if visible {
 			inv.Existence = "absent"
 		}

@@ -1185,6 +1185,46 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "finite-truncate-request",
+      "sessionId": "finite-truncate-owner",
+      "queryId": "finite-truncate-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "fixture",
+            "table": "finite_ranges",
+            "create": false
+          },
+          "mariaDBRangeTruncate": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "finite-truncate-request",
+      "sessionId": "finite-truncate-owner",
+      "queryId": "finite-truncate-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeTruncate",
+              "partitions": [
+                "lower"
+              ]
+            }
+          }
+        }
+      }
     }
   ],
   "invalid": [
@@ -1221,7 +1261,17 @@
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-remove-request\",\"sessionId\":\"finite-remove-owner\",\"queryId\":\"finite-remove-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBFiniteRangeRemove\",\"partitions\":[]}}}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-remove-request\",\"sessionId\":\"finite-remove-owner\",\"queryId\":\"finite-remove-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBFiniteRangeRemove\",\"columns\":[\"id\"]}}}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-remove-request\",\"sessionId\":\"finite-remove-owner\",\"queryId\":\"finite-remove-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBFiniteRangeRemove\",\"definitions\":[]}}}}}",
-    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-remove-request\",\"sessionId\":\"finite-remove-owner\",\"queryId\":\"finite-remove-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBFiniteRangeRemove\",\"concurrent\":false}}}}}"
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-remove-request\",\"sessionId\":\"finite-remove-owner\",\"queryId\":\"finite-remove-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBFiniteRangeRemove\",\"concurrent\":false}}}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"mariaDBRangeTruncate\":false}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"mariaDBRangeTruncate\":null}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"mariaDBRangeTruncate\":\"true\"}}}",
+    "{\"type\":\"structure.physical.status\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"mariaDBRangeTruncate\":true}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower\"],\"algorithm\":\"COPY\"}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower\"],\"lock\":\"EXCLUSIVE\"}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower\",\"upper\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower-case\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower\"],\"definitions\":[]}}}}}"
   ],
   "validReplies": [
     {
@@ -2690,6 +2740,267 @@
                   }
                 ],
                 "limitations": []
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Truncate one selected finite RANGE partition. MariaDB removes its rows permanently and retains the partition name, boundaries and all other partitions."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "operations": [
+              "mariaDBRangeTruncate"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeTruncate",
+              "partitions": [
+                "lower"
+              ]
+            }
+          },
+          "plan": {
+            "id": "finite-truncate-plan",
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "fixture",
+                "table": "finite_ranges",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBRangeTruncate",
+                "partitions": [
+                  "lower"
+                ]
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Truncate one selected finite RANGE partition. MariaDB removes its rows permanently and retains the partition name, boundaries and all other partitions."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "prerequisites": [],
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `fixture`.`finite_ranges` TRUNCATE PARTITION `lower`;"
+            ],
+            "risks": [],
+            "consequences": [
+              {
+                "kind": "dataLoss",
+                "object": "lower",
+                "message": "Permanently removes all rows from lower. The existing ranges and every other partition are retained."
+              }
+            ],
+            "transactionMode": "implicitCommit",
+            "locking": "Original owner WRITE lock",
+            "destructive": true
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.apply.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeTruncate",
+              "partitions": [
+                "lower"
+              ]
+            }
+          },
+          "outcome": {
+            "executionId": "finite-truncate-original",
+            "planId": "finite-truncate-plan",
+            "state": "applied",
+            "phase": "finished",
+            "steps": [
+              {
+                "state": "applied"
+              }
+            ],
+            "consequences": [
+              {
+                "kind": "dataLoss",
+                "object": "lower",
+                "message": "Permanently removes all rows from lower. The existing ranges and every other partition are retained."
+              }
+            ],
+            "reconciled": true,
+            "observed": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Truncate one selected finite RANGE partition. MariaDB removes its rows permanently and retains the partition name, boundaries and all other partitions."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
               }
             ]
           }

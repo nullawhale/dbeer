@@ -101,6 +101,7 @@ actor BackendClient {
     private var resultComparisonSupported = false
     private var schemaComparisonSupported = false
     private var schemaBundleSupported = false
+    private var mariaDBDatabaseOptionsSupported = false
     private var schemaBundleSourceSupported = false
     private var dataComparisonSupported = false
     private var synchronizationPlanSupported = false
@@ -142,6 +143,7 @@ actor BackendClient {
     private var mariaDBNumericRebuildPlans: [String: StructurePlan] = [:]
     private var mariaDBNumericRebuildExecutions: [String: MariaDBTableRebuildReceipt] = [:]
     private var migrationsSupported = false
+    private var mariaDBMigrationCreateSupported = false
     private var mariaDBOrdinaryMigrationSupported = false
     private var mariaDBSupportingIndexMigrationSupported = false
     private var advancedKindsSupported = false
@@ -186,6 +188,7 @@ actor BackendClient {
     private var mariaDBStorageExecutions: [String: MariaDBStorageConversionReceipt] = [:]
     private var mariaDBFiniteRangeCreateSupported = false
     private var mariaDBFiniteRangeRemoveSupported = false
+    private var mariaDBRangeTruncateSupported = false
     private var mariaDBFiniteRangeLeases: [String: MariaDBFiniteRangeLease] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -407,10 +410,18 @@ actor BackendClient {
             (retainedStatus || sessionEngines[sessionId] == .mariadb)
     }
 
+    func supportsMariaDBRangeTruncate(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBRangeTruncateSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBRangeTruncateCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
     private func supportsMariaDBFiniteRangeScope(_ intent: StructurePhysicalIntent, session: String, retained: Bool = false) -> Bool {
         switch intent.kind {
         case structureMariaDBFiniteRangeCreateOperation: supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained)
         case structureMariaDBFiniteRangeRemoveOperation: supportsMariaDBFiniteRangeRemove(sessionId: session, retainedStatus: retained)
+        case structureMariaDBRangeTruncateOperation: supportsMariaDBRangeTruncate(sessionId: session, retainedStatus: retained)
         default: false
         }
     }
@@ -432,6 +443,10 @@ actor BackendClient {
     }
     private func supportsMigrations(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         migrationsSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains(structureMigrationsCapability) == true
+    }
+    private func supportsMariaDBMigrationCreate(sessionId: String?) -> Bool {
+        guard mariaDBMigrationCreateSupported, let sessionId, sessionEngines[sessionId] == .mariadb else { return false }
+        return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBMigrationCreateCapability) == true
     }
     private func supportsMariaDBOrdinaryMigration(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         guard mariaDBOrdinaryMigrationSupported, let sessionId,
@@ -741,6 +756,7 @@ actor BackendClient {
             try checkCaptureAdmission(captureAdmission)
         }
         var command = command
+        try projectMariaDBDatabaseOptions(&command)
         let observeMariaDBSignedness = StructureRequest.permitsMariaDBSignednessObservation(for: command.type) &&
             supportsMariaDBSignedness(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
         if let requested = command.structure?.observeMariaDBSignedness, !requested || !observeMariaDBSignedness {
@@ -1076,6 +1092,12 @@ actor BackendClient {
                 if let session = command.sessionId, sessionEngines[session] == .mariadb,
                    command.structure?.migration?.draft?.wantsMariaDBSupportingIndex == true,
                    !supportsMariaDBSupportingIndexMigration(sessionId: session) { throw BackendRequestError.invalidCommand }
+                if let session = command.sessionId, sessionEngines[session] == .mariadb,
+                   let intent = command.structure?.migration?.draft, intent.wantsMariaDBMigrationCreate {
+                    guard supportsMariaDBMigrationCreate(sessionId: session), intent.mariaDBMigrationCreateObject != nil else {
+                        throw BackendRequestError.invalidCommand
+                    }
+                }
                 if let session = command.sessionId, sessionEngines[session] == .mariadb,
                    let intent = command.structure?.migration?.draft, intent.wantsMariaDBOrdinaryMigration {
                     guard supportsMariaDBOrdinaryMigration(sessionId: session),
@@ -1530,6 +1552,7 @@ actor BackendClient {
             resultComparisonSupported = reply.capabilities?.contains("resultComparisonV1") == true
             schemaComparisonSupported = reply.capabilities?.contains("schemaComparisonV1") == true
             schemaBundleSupported = reply.capabilities?.contains("schemaBundleV1") == true
+            mariaDBDatabaseOptionsSupported = reply.capabilities?.contains("schemaMariaDBDatabaseOptionsV1") == true
             schemaBundleSourceSupported = reply.capabilities?.contains("schemaBundleSourceV1") == true
             dataComparisonSupported = reply.capabilities?.contains("dataComparisonV1") == true
             synchronizationPlanSupported = reply.capabilities?.contains("synchronizationPlanV1") == true
@@ -1567,6 +1590,7 @@ actor BackendClient {
             mariaDBNumericReorderSupported = reply.capabilities?.contains(structureMariaDBNumericReorderCapability) == true
             mariaDBNumericRebuildSupported = reply.capabilities?.contains(structureMariaDBNumericRebuildCapability) == true
             migrationsSupported = reply.capabilities?.contains(structureMigrationsCapability) == true
+            mariaDBMigrationCreateSupported = reply.capabilities?.contains(structureMariaDBMigrationCreateCapability) == true
             mariaDBOrdinaryMigrationSupported = reply.capabilities?.contains(structureMariaDBOrdinaryMigrationCapability) == true
             mariaDBSupportingIndexMigrationSupported = reply.capabilities?.contains(structureMariaDBSupportingIndexMigrationCapability) == true
             physicalStructureSupported = reply.capabilities?.contains(structurePhysicalCapability) == true
@@ -1576,6 +1600,7 @@ actor BackendClient {
             mariaDBStorageConversionSupported = reply.capabilities?.contains(structureMariaDBStorageConversionCapability) == true
             mariaDBFiniteRangeCreateSupported = reply.capabilities?.contains(structureMariaDBFiniteRangeCreateCapability) == true
             mariaDBFiniteRangeRemoveSupported = reply.capabilities?.contains(structureMariaDBFiniteRangeRemoveCapability) == true
+            mariaDBRangeTruncateSupported = reply.capabilities?.contains(structureMariaDBRangeTruncateCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -1617,6 +1642,10 @@ actor BackendClient {
             if mariaDBStoredAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                 capabilities.contains(structureMariaDBStoredAppendCapability) {
                 structureCapabilities.insert(structureMariaDBStoredAppendCapability)
+            }
+            if mariaDBMigrationCreateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBMigrationCreateCapability) {
+                structureCapabilities.insert(structureMariaDBMigrationCreateCapability)
             }
             if mariaDBOrdinaryMigrationSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                 capabilities.contains(structureMariaDBOrdinaryMigrationCapability) {
@@ -1677,6 +1706,10 @@ actor BackendClient {
             if mariaDBFiniteRangeRemoveSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                capabilities.contains(structureMariaDBFiniteRangeRemoveCapability) {
                 structureCapabilities.insert(structureMariaDBFiniteRangeRemoveCapability)
+            }
+            if mariaDBRangeTruncateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+               capabilities.contains(structureMariaDBRangeTruncateCapability) {
+                structureCapabilities.insert(structureMariaDBRangeTruncateCapability)
             }
             if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
             else { retainedStructureCapabilities.removeValue(forKey: session) }
@@ -2164,11 +2197,19 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
-        if let draft = payload.draft, draft.intent.isMariaDBFiniteRangeCopy {
+        if payload.mariaDBRangeTruncate != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBRangeTruncate(sessionId: session) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+        if let draft = payload.draft, draft.intent.usesMariaDBFiniteRangeReceipt {
             guard command.type == "structure.physical.preview", supportsMariaDBFiniteRangeScope(draft.intent, session: session),
-                  let source = lease?.source else { throw BackendRequestError.invalidCommand }
-            let eligible = draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation
-                ? source.admitsMariaDBFiniteRangeRemoveDraft(draft) : source.admitsMariaDBFiniteRangeDraft(draft)
+                  let lease, lease.operations.contains(draft.intent.kind), let source = lease.source else { throw BackendRequestError.invalidCommand }
+            let eligible = switch draft.intent.kind {
+            case structureMariaDBRangeTruncateOperation: source.admitsMariaDBRangeTruncateDraft(draft)
+            case structureMariaDBFiniteRangeRemoveOperation: source.admitsMariaDBFiniteRangeRemoveDraft(draft)
+            default: source.admitsMariaDBFiniteRangeDraft(draft)
+            }
             guard eligible else { throw BackendRequestError.invalidCommand }
         }
         if let apply = payload.apply, command.type == "structure.physical.apply", let lease {
@@ -2194,17 +2235,23 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
-        if let plan = reply.plan, plan.draft.intent.isMariaDBFiniteRangeCopy {
+        if reply.inspection?.operations.contains(structureMariaDBRangeTruncateOperation) == true {
+            guard supportsMariaDBRangeTruncate(sessionId: session), command.structure?.physical?.mariaDBRangeTruncate == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if let plan = reply.plan, plan.draft.intent.usesMariaDBFiniteRangeReceipt {
             guard supportsMariaDBFiniteRangeScope(plan.draft.intent, session: session, retained: retained),
-                  let source = lease?.source, let planned = plan.objects.first else { throw BackendTransportError(.invalidMessage) }
+                  let lease, lease.operations.contains(plan.draft.intent.kind), let source = lease.source,
+                  let planned = plan.objects.first else { throw BackendTransportError(.invalidMessage) }
             // Exact SQL, effect and plan shape were verified by PhysicalTransportAdmission.
-            let sameSource = plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation
-                ? planned.matchesMariaDBFiniteRangeRemoveSource(source) : planned == source
+            let sameSource = plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation
+                ? planned == source : planned.matchesMariaDBFiniteRangeRemoveSource(source)
             guard sameSource else { throw BackendTransportError(.invalidMessage) }
-            if retained && lease?.plan != plan { throw BackendTransportError(.invalidMessage) }
+            if retained && lease.plan != plan { throw BackendTransportError(.invalidMessage) }
             return
         }
-        let scopedDraft = reply.draft?.intent.isMariaDBFiniteRangeCopy == true
+        let scopedDraft = reply.draft?.intent.usesMariaDBFiniteRangeReceipt == true
         switch command.type {
         case "structure.physical.apply", "structure.physical.status", "structure.physical.reconcile":
             let binding = command.structure?.physical?.apply ??
@@ -2230,15 +2277,12 @@ actor BackendClient {
         let result = reply.structure?.physical
         switch command.type {
         case "structure.physical.inspect":
-            if let inspection = result?.inspection, inspection.operations.contains(structureMariaDBFiniteRangeCreateOperation) ||
-                inspection.operations.contains(structureMariaDBFiniteRangeRemoveOperation) {
-                lease.source = inspection.objects.first
-            } else {
-                lease.source = nil
-            }
+            let scoped = Set([structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation])
+            lease.operations = scoped.intersection(result?.inspection?.operations ?? [])
+            lease.source = lease.operations.isEmpty ? nil : result?.inspection?.objects.first
         case "structure.physical.preview":
             // The complete plan was checked by validateMariaDBFiniteRangeReply.
-            if let plan = result?.plan, plan.draft.intent.isMariaDBFiniteRangeCopy {
+            if let plan = result?.plan, plan.draft.intent.usesMariaDBFiniteRangeReceipt {
                 lease.plan = plan
             } else {
                 lease.plan = nil
@@ -2294,6 +2338,12 @@ actor BackendClient {
            plan.steps.contains(where: { $0.draft.mariaDBSupportingMigrationIndex != nil }),
            !supportsMariaDBSupportingIndexMigration(sessionId: command.sessionId, retainedStatus: command.type == "structure.migration.status") {
             throw BackendTransportError(.invalidMessage)
+        }
+        if let plan = reply.structure?.migration?.plan, plan.draft.wantsMariaDBMigrationCreate,
+           plan.engine == "mariadb" || command.sessionId.flatMap({ sessionEngines[$0] }) == .mariadb {
+            guard plan.mariaDBMigrationCreateTarget != nil, supportsMariaDBMigrationCreate(sessionId: command.sessionId) else {
+                throw BackendTransportError(.invalidMessage)
+            }
         }
         if let plan = reply.structure?.migration?.plan, plan.draft.wantsMariaDBOrdinaryMigration,
            plan.engine == "mariadb" || command.sessionId.flatMap({ sessionEngines[$0] }) == .mariadb {
@@ -2491,6 +2541,13 @@ actor BackendClient {
             guard value.valueRef == request.valueRef, value.offset == (request.offset ?? 0),
                   (value.data?.count ?? Int.max) <= (request.maxBytes ?? 65_536) else { throw BackendTransportError(.invalidMessage) }
         }
+    }
+
+    private func projectMariaDBDatabaseOptions(_ command: inout BackendCommand) throws {
+        let supported = mariaDBDatabaseOptionsSupported && command.schemaComparison?.source?.engine == .mariadb &&
+            (command.type == "schema.start" && schemaComparisonSupported || command.type == "schema.bundle.start" && schemaBundleSupported)
+        if let requested = command.schemaComparison?.mariaDBDatabaseOptions, !requested || !supported { throw BackendRequestError.invalidCommand }
+        if supported { command.schemaComparison?.mariaDBDatabaseOptions = true }
     }
 
     private func validateSchemaComparison(_ reply: BackendMessage, command: BackendCommand) throws {

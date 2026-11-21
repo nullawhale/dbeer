@@ -42,6 +42,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBStorageConversionSource = nil
 		o.mariaDBFiniteRangeSource = nil
 		o.mariaDBFiniteRangeRemoveSource = nil
+		o.mariaDBRangeTruncateSource = nil
 		inspector, ok := a.(tableedit.PhysicalInspector)
 		if !ok {
 			return reject("Physical catalog inspection is unavailable.")
@@ -51,6 +52,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			AppendTail: request.MariaDBRangeTail != nil, DropTail: request.MariaDBRangeTailDrop != nil,
 			SplitTail: request.MariaDBRangeTailSplit != nil, StorageConversion: request.MariaDBStorageConversion != nil,
 			FiniteRangeCreate: request.MariaDBFiniteRangeCreate != nil, FiniteRangeRemove: request.MariaDBFiniteRangeRemove != nil,
+			TruncateRange: request.MariaDBRangeTruncate != nil,
 		}
 		if options != (tableedit.MariaDBPhysicalInspectionOptions{}) {
 			if !mariaDB {
@@ -60,6 +62,11 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			if options.StorageConversion && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 && slices.Contains(inspection.Operations, "storageEngine") {
 				source := inspection.Objects[0]
 				o.mariaDBStorageConversionSource = &source
+			}
+			if options.TruncateRange && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
+				slices.Contains(inspection.Operations, tableedit.MariaDBRangeTruncateOperation) {
+				source := inspection.Objects[0]
+				o.mariaDBRangeTruncateSource = &source
 			}
 			if options.FiniteRangeCreate && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
 				slices.Contains(inspection.Operations, tableedit.MariaDBFiniteRangeCreateOperation) {
@@ -95,6 +102,11 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		if remove && (!mariaDB || removeSource == nil || removeSource.Target != draft.Target) {
 			return reject("Inspect the exact finite RANGE target on this owner before reviewing removal.")
 		}
+		truncate := draft.Intent.Kind == tableedit.MariaDBRangeTruncateOperation
+		truncateSource := o.mariaDBRangeTruncateSource
+		if truncate && (!mariaDB || truncateSource == nil || truncateSource.Target != draft.Target) {
+			return reject("Inspect the exact finite RANGE table on this owner before reviewing partition truncation.")
+		}
 		o.invalidateGrant()
 		o.structure.Close()
 		o.migration.Close()
@@ -104,6 +116,12 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			o.physicalDDL.Close()
 			o.mariaDBStorageConversionSource = nil
 			return reject("The inspected MariaDB storage or definition changed. Inspect the table again before Preview.")
+		}
+		if e == nil && truncate && (reply.Plan == nil || len(reply.Plan.Objects) != 1 ||
+			reply.Plan.Objects[0].Identity != truncateSource.Identity || reply.Plan.Objects[0].Fingerprint != truncateSource.Fingerprint) {
+			o.mariaDBRangeTruncateSource = nil
+			o.physicalDDL.Close()
+			return reject("The original finite RANGE dictionary changed. Inspect the table again before Preview.")
 		}
 		if e == nil && finiteRange {
 			if reply.Plan == nil || len(reply.Plan.Objects) != 1 || reply.Plan.Objects[0].Identity != finiteSource.Identity ||
@@ -134,6 +152,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBStorageConversionSource = nil
 		o.mariaDBFiniteRangeSource = nil
 		o.mariaDBFiniteRangeRemoveSource = nil
+		o.mariaDBRangeTruncateSource = nil
 		reply = o.physicalDDL.Status()
 	default:
 		return reject("Unknown physical request.")

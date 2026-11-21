@@ -58,6 +58,10 @@ import Testing
         try await exercise(ordinaryMigrationBlockedRename: blockedRename)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperMigrationCreateKeepsAcknowledgementIndependentOfCurrentName() async throws {
+        try await exercise(createMigrationWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperRangePartitionAppendKeepsIndexesAndRows() async throws {
         try await exercise(rangeAppendWorkflow: true)
     }
@@ -106,7 +110,7 @@ import Testing
         try await exercise(storedAppendWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -212,6 +216,9 @@ import Testing
             } else if collationWorkflow {
                 try await changeCollation(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_collation",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if createMigrationWorkflow {
+                try await createMigrationTable(workspace, observer: other, profile: profile, schema: settings.database, origin: table,
+                    setAcceptance: { accept = $0 })
             } else if let ordinaryMigrationBlockedRename {
                 try await ordinaryMigration(workspace, observer: other, profile: profile, schema: settings.database, stem: table,
                     blockedRename: ordinaryMigrationBlockedRename, setAcceptance: { accept = $0 })
@@ -260,6 +267,71 @@ import Testing
             throw error
         }
         await workspace.shutdown()
+    }
+
+    private func createMigrationTable(_ workspace: ApplicationWorkspace, observer: SQLDocument, profile: UUID, schema: String,
+                                      origin: String, setAcceptance: (Bool) -> Void) async throws {
+        let destination = origin + "_new"
+        let target = StructureTarget(schema: schema, table: destination, create: true)
+        let quoted = quoteMariaDBStructureIdentifier(destination)
+        let node = CatalogNode(profileID: profile, name: origin, kind: .object, schema: schema, object: origin, objectKind: "table", engine: .mariadb)
+
+        func cleanup() async {
+            setAcceptance(true)
+            await workspace.closeMigration()
+            await workspace.run(observer, sql: "DROP TABLE IF EXISTS \(quoted)")
+        }
+
+        do {
+            try #require(workspace.canComposeMigration(node))
+            workspace.openMigration(node)
+            let model = try #require(workspace.migrationComposer)
+            try #require(model.allowsMariaDBMigrationCreate)
+            await model.editObject(nil, target: target)
+            let editor = try #require(model.objectEditor)
+            let intent = StructureDraft(columns: [
+                .init(name: "id", type: .init(kind: "bigint"), nullable: false, default: .init(kind: "none")),
+                .init(name: "value", type: .init(kind: "integer"), nullable: true, default: .init(kind: "null"))
+            ], keys: [.init(action: "add", kind: "primary", name: "PRIMARY", columns: ["id"])])
+            editor.draft = intent
+            model.stageObject()
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing eligible CREATE plan"))
+            #expect(plan.mariaDBMigrationCreateTarget == target && plan.steps.count == 1 && plan.steps.first?.matchesMariaDBMigrationCreate == true)
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            await workspace.run(observer, sql: "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(destination)'")
+            #expect(observer.runtime?.result?.rows == [["0"]])
+
+            setAcceptance(true)
+            await model.apply()
+            let report = try #require(model.report)
+            let receipt = try #require(report.outcome.steps.first)
+            #expect(report.outcome.state == "applied" && receipt.statements.map(\.state) == ["applied"])
+            #expect(receipt.observed == nil && model.observations.isEmpty && report.outcome.reconciliationRequired)
+            await model.checkStatus()
+            #expect(model.report?.outcome == report.outcome)
+            await workspace.run(observer, sql: "SELECT COUNT(*) FROM \(quoted)")
+            #expect(observer.runtime?.result?.rows == [["0"]])
+
+            await workspace.run(observer, sql: "DROP TABLE \(quoted)")
+            try #require(observer.runtime?.queryFailure == nil)
+            await workspace.run(observer, sql: "CREATE TABLE \(quoted)(different_id INT PRIMARY KEY) ENGINE=InnoDB")
+            try #require(observer.runtime?.queryFailure == nil)
+            await model.reconcile()
+            let reconciled = try #require(model.report)
+            #expect(reconciled.outcome.state == report.outcome.state && reconciled.outcome.steps == report.outcome.steps)
+            #expect(!reconciled.outcome.reconciliationRequired && model.observations.first?.columns.map(\.name) == ["different_id"])
+            #expect(try MigrationExecutionDocument.decode(reconciled.encoded()) == reconciled)
+            await model.apply()
+            #expect(model.report == reconciled && model.preview == nil)
+            await cleanup()
+        } catch {
+            await cleanup()
+            throw error
+        }
     }
 
     private func ordinaryMigration(_ workspace: ApplicationWorkspace, observer: SQLDocument, profile: UUID, schema: String,

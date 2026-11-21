@@ -3,6 +3,65 @@
   "valid": [
     {
       "type": "structure.migration.preview",
+      "requestId": "standalone-create-request",
+      "sessionId": "dedicated",
+      "queryId": "query",
+      "structure": {
+        "migration": {
+          "draft": {
+            "version": 1,
+            "objects": [
+              {
+                "id": "create",
+                "target": {
+                  "schema": "fixture",
+                  "table": "new_table",
+                  "create": true
+                },
+                "after": [],
+                "draft": {
+                  "columns": [
+                    {
+                      "name": "id",
+                      "type": {
+                        "kind": "bigint"
+                      },
+                      "nullable": false,
+                      "default": {
+                        "kind": "none"
+                      }
+                    },
+                    {
+                      "name": "value",
+                      "type": {
+                        "kind": "integer"
+                      },
+                      "nullable": true,
+                      "default": {
+                        "kind": "null"
+                      }
+                    }
+                  ],
+                  "keys": [
+                    {
+                      "action": "add",
+                      "kind": "primary",
+                      "name": "PRIMARY",
+                      "columns": [
+                        "id"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ],
+            "repairs": []
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.migration.preview",
       "requestId": "ordinary-request",
       "sessionId": "dedicated",
       "queryId": "query",

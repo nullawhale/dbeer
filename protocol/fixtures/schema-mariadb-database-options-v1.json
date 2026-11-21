@@ -1,0 +1,36 @@
+{
+  "version": 6,
+  "capability": "schemaMariaDBDatabaseOptionsV1",
+  "commands": [
+    {
+      "type": "schema.bundle.start",
+      "requestId": "rootBundle",
+      "schemaComparison": {
+        "source": {"connection": {"engine": "mariadb", "host": "fixture.invalid", "port": 3306, "database": "source", "user": "reader", "password": "", "sslMode": "disable"}},
+        "schemas": ["source"],
+        "mariaDBDatabaseOptions": true
+      }
+    },
+    {
+      "type": "schema.start",
+      "requestId": "rootCompare",
+      "schemaComparison": {
+        "source": {"connection": {"engine": "mariadb", "host": "fixture.invalid", "port": 3306, "database": "source", "user": "reader", "password": "", "sslMode": "disable"}},
+        "target": {"connection": {"engine": "mariadb", "host": "fixture.invalid", "port": 3306, "database": "target", "user": "reader", "password": "", "sslMode": "disable"}},
+        "mappings": {"schemas": [{"source": "source", "target": "target"}], "tables": [], "types": []},
+        "mariaDBDatabaseOptions": true
+      }
+    }
+  ],
+  "difference": {
+    "index": 0,
+    "sourceRef": {"kind": "schema", "schema": "", "name": "source"},
+    "targetRef": {"kind": "schema", "schema": "", "name": "target"},
+    "property": "databaseOptions.comment",
+    "kind": "changed",
+    "sourcePreview": {"text": "\"\"", "totalBytes": 2, "truncated": false, "valueRef": "v0"},
+    "targetPreview": {"text": "\"native comment\"", "totalBytes": 16, "truncated": false, "valueRef": "v1"},
+    "planning": "manual",
+    "reasonCodes": ["databaseOptionsReview"]
+  }
+}

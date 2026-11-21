@@ -405,7 +405,11 @@ func (r *Result) nodePairs(a, b reflect.Value) [][2]reflect.Value {
 	return pairs
 }
 func Build(ctx context.Context, dir string, source, target Capture, m Mappings) (*Result, error) {
-	if !m.Valid() || source.Context.Engine != target.Context.Engine {
+	return BuildWithDatabaseOptions(ctx, dir, source, target, m, false)
+}
+
+func BuildWithDatabaseOptions(ctx context.Context, dir string, source, target Capture, m Mappings, mariaDBOptions bool) (*Result, error) {
+	if !m.Valid() || source.Context.Engine != target.Context.Engine || mariaDBOptions && source.Context.Engine != "mariadb" {
 		return nil, ErrInvalid
 	}
 	f, e := os.OpenFile(filepath.Join(dir, "values"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -525,14 +529,36 @@ func Build(ctx context.Context, dir string, source, target Capture, m Mappings) 
 				b = i
 			}
 		}
-		if a.Existence == "" || b.Existence == "" || a.Existence == "unknown" || b.Existence == "unknown" {
+		uncertain := a.Existence == "" || b.Existence == "" || a.Existence == "unknown" || b.Existence == "unknown"
+		if uncertain {
 			s.Complete = false
 		}
+		ar := Ref{Kind: "schema", Name: pair.Source}
+		br := Ref{Kind: "schema", Name: pair.Target}
 		if a.Existence != b.Existence {
-			ar := Ref{Kind: "schema", Name: pair.Source}
-			br := Ref{Kind: "schema", Name: pair.Target}
-			if e = r.diff(reflect.ValueOf(a.Existence), reflect.ValueOf(b.Existence), &ar, &br, "existence", "changed"); e != nil {
+			kind := "changed"
+			if mariaDBOptions && uncertain {
+				kind = "indeterminate"
+			}
+			if e = r.diff(reflect.ValueOf(a.Existence), reflect.ValueOf(b.Existence), &ar, &br, "existence", kind); e != nil {
 				return nil, e
+			}
+		}
+		if mariaDBOptions && a.Existence == "present" && b.Existence == "present" {
+			left, right := a.MariaDBDatabaseOptions, b.MariaDBDatabaseOptions
+			before := len(r.Report.Differences)
+			if left == nil || right == nil || !left.Valid() || !right.Valid() {
+				s.Complete = false
+				e = r.diff(reflect.ValueOf(left), reflect.ValueOf(right), &ar, &br, "databaseOptions", "indeterminate")
+			} else {
+				e = r.compare(reflect.ValueOf(*left), reflect.ValueOf(*right), &ar, &br, "databaseOptions")
+			}
+			if e != nil {
+				return nil, e
+			}
+			for i := before; i < len(r.Report.Differences); i++ {
+				r.Report.Differences[i].Planning = "manual"
+				r.Report.Differences[i].ReasonCodes = []string{"databaseOptionsReview"}
 			}
 		}
 	}

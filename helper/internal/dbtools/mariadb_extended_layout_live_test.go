@@ -29,10 +29,14 @@ func TestMariaDBExtendedLayoutNativeRestoreLive(t *testing.T) {
 		"CREATE TABLE `layout_myisam` (`id` INT NOT NULL, `exact` BIGINT NULL) ENGINE=MyISAM ROW_FORMAT=FIXED",
 		"INSERT INTO `layout_myisam` VALUES (2147483647,-9223372036854775808),(0,NULL)",
 		"ALTER TABLE `layout_myisam` ADD COLUMN `added` INT NULL DEFAULT NULL, ALGORITHM=COPY, LOCK=EXCLUSIVE",
+		"CREATE TABLE `layout_stored` (`id` INT NOT NULL PRIMARY KEY, `n` BIGINT NULL, `b` VARBINARY(8), `label` VARCHAR(40), `location` POINT NOT NULL) ENGINE=InnoDB",
+		"INSERT INTO `layout_stored` VALUES (1,9007199254740993,X'00FF','canvas',POINT(1,2)),(2,NULL,'','',POINT(4,5)),(3,-7,NULL,NULL,POINT(-1,-2))",
+		"ALTER TABLE `layout_stored` ADD COLUMN `computed` BIGINT GENERATED ALWAYS AS ((`id` * 2) + `n`) STORED, ALGORITHM=COPY, LOCK=EXCLUSIVE",
+		"ALTER TABLE `layout_stored` ADD FULLTEXT INDEX `search_label` (`label`), ADD SPATIAL INDEX `search_location` (`location`)",
 	} {
 		run(sql)
 	}
-	const drop = "DROP TABLE IF EXISTS `layout_range`,`layout_aria`,`layout_myisam`"
+	const drop = "DROP TABLE IF EXISTS `layout_range`,`layout_aria`,`layout_myisam`,`layout_stored`"
 	defer run(drop)
 	queries := map[string]string{
 		"range-definition":  "SHOW CREATE TABLE `layout_range`",
@@ -43,6 +47,9 @@ func TestMariaDBExtendedLayoutNativeRestoreLive(t *testing.T) {
 		"aria-rows":         "SELECT id,CAST(exact AS CHAR),added FROM `layout_aria` ORDER BY id",
 		"myisam-definition": "SHOW CREATE TABLE `layout_myisam`",
 		"myisam-rows":       "SELECT id,CAST(exact AS CHAR),added FROM `layout_myisam` ORDER BY id",
+		"stored-definition": "SHOW CREATE TABLE `layout_stored`",
+		"stored-rows":       "SELECT id,CAST(n AS CHAR),HEX(b),label,HEX(ST_AsWKB(location)),CAST(computed AS CHAR) FROM `layout_stored` ORDER BY id",
+		"stored-fulltext":   "SELECT id FROM `layout_stored` WHERE MATCH (`label`) AGAINST ('canvas' IN BOOLEAN MODE)",
 	}
 	capture := func() map[string][][]*string {
 		result := make(map[string][][]*string, len(queries))
@@ -69,5 +76,11 @@ func TestMariaDBExtendedLayoutNativeRestoreLive(t *testing.T) {
 		if !reflect.DeepEqual(expected, after[name]) {
 			t.Errorf("native restore changed %s", name)
 		}
+	}
+
+	run("UPDATE `layout_stored` SET `n`=9 WHERE id=3")
+	computed := mariaDBToolRun(t, owner, "SELECT CAST(computed AS CHAR) FROM `layout_stored` WHERE id=3").Rows
+	if len(computed) != 1 || computed[0][0] == nil || *computed[0][0] != "15" {
+		t.Fatal("restored STORED expression did not recompute on a subsequent write")
 	}
 }

@@ -305,7 +305,7 @@ func importDefinitions(ctx context.Context, capture sc.Capture, manifest schemab
 		return importSQLite(ctx, capture, manifest, files)
 	}
 	for _, object := range manifest.Objects {
-		if object.State != "included" || object.Ref.Kind == "table" {
+		if object.State != "included" || object.Ref.Kind == "table" || capture.Context.Engine == "mariadb" && object.Ref.Kind == "schema" {
 			continue
 		}
 		definition, e := render(ctx, capture, object.Ref)
@@ -484,6 +484,15 @@ func importRelational(ctx context.Context, original sc.Capture, manifest schemab
 			if file.Ref.Kind != "schema" {
 				manual(&result, *file.Ref, "offlineDefinitionUnproven")
 				count++
+			}
+			continue
+		}
+		if file.Ref != nil && engine == "mariadb" && file.Ref.Kind == "schema" {
+			if file.Changed || file.Missing {
+				return sc.Capture{}, 0, ErrUnsupported
+			}
+			if err := validateMariaDBDatabaseRoot(ctx, original, *file.Ref, file.SQL); err != nil {
+				return sc.Capture{}, 0, err
 			}
 			continue
 		}
@@ -681,6 +690,53 @@ func importRelational(ctx context.Context, original sc.Capture, manifest schemab
 		return sc.Capture{}, 0, err
 	}
 	return result, count, nil
+}
+
+func validateMariaDBDatabaseRoot(ctx context.Context, original sc.Capture, ref sc.Ref, sql string) error {
+	var options *sc.MariaDBDatabaseOptions
+	for _, inventory := range original.Inventories {
+		if inventory.Schema == ref.Name && inventory.Existence == "present" {
+			options = inventory.MariaDBDatabaseOptions
+			break
+		}
+	}
+	if options == nil || !options.Valid() {
+		return ErrInvalid
+	}
+	tokens, err := lex(ctx, sql, "mariadb", noBackslash(original))
+	if err != nil {
+		return err
+	}
+	commands, err := statements(tokens)
+	if err != nil || len(commands) != 1 {
+		return ErrInvalid
+	}
+	c := cursor{ts: commands[0], engine: "mariadb"}
+	if !c.take("CREATE") || !c.take("DATABASE") {
+		return ErrInvalid
+	}
+	name, err := c.ident()
+	if err != nil || name != ref.Name || !c.take("DEFAULT") || !c.take("CHARACTER") || !c.take("SET") {
+		return ErrInvalid
+	}
+	charset, err := c.ident()
+	if err != nil || charset != options.Charset || !c.take("COLLATE") {
+		return ErrInvalid
+	}
+	collation, err := c.ident()
+	if err != nil || collation != options.Collation {
+		return ErrInvalid
+	}
+	if options.Comment != "" {
+		if !c.take("COMMENT") || c.i >= len(c.ts) || c.ts[c.i].kind != 's' || c.ts[c.i].value != options.Comment {
+			return ErrInvalid
+		}
+		c.i++
+	}
+	if c.i != len(c.ts) {
+		return ErrInvalid
+	}
+	return nil
 }
 
 func validateOtherRoot(ast definitionAST, ref sc.Ref, engine string) error {

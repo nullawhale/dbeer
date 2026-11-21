@@ -90,8 +90,9 @@ type Limits struct {
 func DefaultLimits() Limits { return Limits{10000, 100000, 64 << 20, 1 << 20} }
 
 type CaptureSpec struct {
-	Schemas []string
-	Limits  Limits
+	Schemas                []string
+	Limits                 Limits
+	MariaDBDatabaseOptions bool
 }
 type HistoricalOrigin struct {
 	Kind           string `json:"kind"`
@@ -129,11 +130,34 @@ type CaptureContext struct {
 	EngineContext Fact[[]Option]    `json:"engineContext"`
 }
 type Inventory struct {
-	Schema    string          `json:"schema"`
-	Existence string          `json:"existence"`
-	Tables    Collection[Ref] `json:"tables"`
-	Types     Collection[Ref] `json:"types"`
+	Schema                 string                  `json:"schema"`
+	Existence              string                  `json:"existence"`
+	Tables                 Collection[Ref]         `json:"tables"`
+	Types                  Collection[Ref]         `json:"types"`
+	MariaDBDatabaseOptions *MariaDBDatabaseOptions `json:"mariaDBDatabaseOptions,omitempty"`
 }
+
+type MariaDBDatabaseOptions struct {
+	Charset   string `json:"charset"`
+	Collation string `json:"collation"`
+	Comment   string `json:"comment"`
+}
+
+func (o MariaDBDatabaseOptions) Valid() bool {
+	nativeName := func(s string) bool {
+		if len(s) == 0 || len(s) > 64 {
+			return false
+		}
+		for _, c := range s {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+				return false
+			}
+		}
+		return true
+	}
+	return nativeName(o.Charset) && nativeName(o.Collation) && len(o.Comment) <= 4096 && utf8.ValidString(o.Comment) && !strings.ContainsRune(o.Comment, 0)
+}
+
 type Option struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
@@ -445,6 +469,9 @@ func (c *Collector) Context(v CaptureContext) error {
 	return nil
 }
 func (c *Collector) Inventory(v Inventory) error {
+	if options := v.MariaDBDatabaseOptions; options != nil && (v.Existence != "present" || !options.Valid()) {
+		return ErrInvalid
+	}
 	if e := c.accept(v, 0, 0); e != nil {
 		return e
 	}

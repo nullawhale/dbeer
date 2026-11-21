@@ -176,7 +176,11 @@ func Schema(ctx context.Context, report sc.Report, render SchemaRenderer) (Plan,
 		if d.Kind == "indeterminate" {
 			reason = "Required captured metadata is incomplete or uncertain."
 		}
-		if ref.Kind == "schema" {
+		if ref.Kind == "schema" && strings.HasPrefix(d.Property, "databaseOptions") {
+			if reason == "" {
+				reason = "Database defaults and comments require manual review."
+			}
+		} else if ref.Kind == "schema" {
 			for _, s := range source.Inventories {
 				for _, t := range report.Target.Inventories {
 					if s.Schema == ref.Name && t.Schema == ref.Name {

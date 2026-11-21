@@ -65,6 +65,7 @@ extension ApplicationWorkspace {
             helperIsClosed: { guard let client = lease.client else { return false }; return await client.hasExited() },
             allowsMariaDBSupportingIndex: service.capabilities.contains(structureMariaDBSupportingIndexMigrationCapability),
             allowsMariaDBOrdinaryMigration: service.capabilities.contains(structureMariaDBOrdinaryMigrationCapability),
+            allowsMariaDBMigrationCreate: service.capabilities.contains(structureMariaDBMigrationCreateCapability),
             changed: { [weak self] report in self?.recordMigrationOutcome(profile.id, report: report) })
     }
     func closeMigration() async {

@@ -97,7 +97,7 @@ func fail(c protocol.Command) protocol.Response {
 }
 func (m *Manager) Handle(c protocol.Command) protocol.Response {
 	r := c.SchemaComparison
-	if r == nil {
+	if r == nil || !r.MariaDBDatabaseOptionsValid(c.Type) {
 		return fail(c)
 	}
 	m.mu.Lock()
@@ -296,7 +296,7 @@ func (m *Manager) run(j *job, r protocol.SchemaComparisonRequest) {
 		if i == 1 {
 			name = "target"
 		}
-		spec := schemacompare.CaptureSpec{Limits: schemacompare.DefaultLimits()}
+		spec := schemacompare.CaptureSpec{Limits: schemacompare.DefaultLimits(), MariaDBDatabaseOptions: r.MariaDBDatabaseOptions}
 		for _, p := range r.Mappings.Schemas {
 			schema := p.Source
 			if i == 1 {
@@ -349,7 +349,7 @@ func (m *Manager) run(j *job, r protocol.SchemaComparisonRequest) {
 		j.cleanup()
 		return
 	}
-	result, e := schemacompare.Build(j.ctx, j.dir, source, target, *r.Mappings)
+	result, e := schemacompare.BuildWithDatabaseOptions(j.ctx, j.dir, source, target, *r.Mappings, r.MariaDBDatabaseOptions)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.ctx.Err() != nil || j.status.Load().state == "closed" || j.status.Load().state == "cancelled" {
@@ -422,7 +422,7 @@ func (m *Manager) runBundle(j *job, r protocol.SchemaComparisonRequest) {
 		j.cleanup()
 		return
 	}
-	capture, err := m.capture(ctx, *r.Source, schemacompare.CaptureSpec{Schemas: r.Schemas, Limits: schemacompare.DefaultLimits()})
+	capture, err := m.capture(ctx, *r.Source, schemacompare.CaptureSpec{Schemas: r.Schemas, Limits: schemacompare.DefaultLimits(), MariaDBDatabaseOptions: r.MariaDBDatabaseOptions})
 	var result *schemabundle.Result
 	if err == nil {
 		result, err = schemabundle.Build(ctx, j.dir, capture, r.Schemas, m.options.RenderDefinition)
@@ -466,6 +466,11 @@ func (m *Manager) captureSide(ctx context.Context, side protocol.SchemaSide, spe
 	capture, err := schemaimport.Select(ctx, imported.Capture, spec.Schemas)
 	if err != nil {
 		return schemacompare.Capture{}, err
+	}
+	if !spec.MariaDBDatabaseOptions {
+		for i := range capture.Inventories {
+			capture.Inventories[i].MariaDBDatabaseOptions = nil
+		}
 	}
 	summary := imported.Summary
 	kind := "bundle"

@@ -103,9 +103,13 @@ enum MigrationTransportAdmission {
     static func matches(_ outcome: StructureMigrationOutcome, plan: StructureMigrationPlan) -> Bool {
         outcome.valid && outcome.planId == plan.id && outcome.steps.map(\.id) == plan.steps.map(\.id) &&
             zip(outcome.steps, plan.steps).allSatisfy { $0.statements.count == $1.sql.count } &&
+            (plan.mariaDBMigrationCreateTarget == nil || outcome.steps.first?.observed == nil) &&
             (outcome.state != "applied" || outcome.steps.allSatisfy { $0.state == "applied" && $0.statements.allSatisfy { $0.state == "applied" } })
     }
-    static func preserves(_ next: StructureMigrationOutcome, previous: StructureMigrationOutcome) -> Bool {
+    static func preserves(_ next: StructureMigrationOutcome, previous: StructureMigrationOutcome, plan: StructureMigrationPlan? = nil) -> Bool {
+        if plan?.mariaDBMigrationCreateTarget != nil {
+            return next.state == previous.state && next.steps == previous.steps
+        }
         guard next.steps.map(\.id) == previous.steps.map(\.id) else { return false }
         return zip(next.steps, previous.steps).allSatisfy { nextStep, oldStep in
             (oldStep.state != "applied" || nextStep.state == "applied") && nextStep.statements.count == oldStep.statements.count &&

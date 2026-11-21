@@ -160,6 +160,22 @@ enum MariaDBOrdinaryMigrationIntent: Equatable {
 }
 
 extension StructureDraft {
+    var mariaDBMigrationCreateKey: String? {
+        guard valid, allowDestructive != true, !requiresDestructiveAuthoring, !requiresReconstructionAuthoring,
+              renameTable == nil, mariaDBCreateEngine == nil, !mariaDBTimestampHistory, !mariaDBStoredAppend,
+              (changes ?? []).isEmpty, (indexes ?? []).isEmpty, !columns.isEmpty, let keys, keys.count == 1,
+              let key = keys.first, key.action == "add", key.kind == "primary", key.name == "PRIMARY",
+              let keyColumns = key.columns, keyColumns.count == 1, let primary = keyColumns.first else { return nil }
+        guard Set(columns.map { $0.name.lowercased() }).count == columns.count,
+              columns.allSatisfy({ column in
+                  mariaDBRangeTailName(column.name) && ["integer", "bigint"].contains(column.type.kind) &&
+                      column.type.length == nil && column.type.precision == nil && column.type.scale == nil &&
+                      column.type.reference == nil && column.generated == nil && column.identity == nil &&
+                      ["none", "null"].contains(column.default.kind) && column.default.value == nil
+              }), columns.contains(where: { $0.name == primary && !$0.nullable }) else { return nil }
+        return primary
+    }
+
     var mariaDBOrdinaryMigration: MariaDBOrdinaryMigrationIntent? {
         guard allowDestructive != true, !requiresDestructiveAuthoring, !requiresReconstructionAuthoring,
               mariaDBCreateEngine == nil, !mariaDBTimestampHistory, !mariaDBStoredAppend,
@@ -196,11 +212,21 @@ extension StructureDraft {
     }
 }
 
+let structureMariaDBMigrationCreateCapability = "tableStructureMariaDBMigrationCreateV1"
 let structureMariaDBOrdinaryMigrationCapability = "tableStructureMariaDBOrdinaryMigrationV1"
 let structureMariaDBSupportingIndexMigrationCapability = "tableStructureMariaDBSupportingIndexMigrationV1"
 
 extension StructureMigrationDraft {
-    var wantsMariaDBOrdinaryMigration: Bool { objects.contains { $0.draft.hasMariaDBOrdinaryMigrationIntent } }
+    var wantsMariaDBMigrationCreate: Bool { objects.contains(where: \.target.create) }
+
+    var mariaDBMigrationCreateObject: StructureMigrationObject? {
+        guard repairs.isEmpty, objects.count == 1, let object = objects.first, object.after.isEmpty,
+              object.target.create, mariaDBRangeTailName(object.target.schema), mariaDBRangeTailName(object.target.table),
+              object.draft.mariaDBMigrationCreateKey != nil else { return nil }
+        return object
+    }
+
+    var wantsMariaDBOrdinaryMigration: Bool { objects.contains { !$0.target.create && $0.draft.hasMariaDBOrdinaryMigrationIntent } }
     var wantsMariaDBSupportingIndex: Bool { objects.contains { $0.draft.mariaDBSupportingMigrationIndex != nil } }
 }
 
@@ -353,6 +379,22 @@ extension StructureMigrationStep {
         migrationID(id) && migrationID(objectId) && ["repairDrop", "object", "repairAdd"].contains(phase) && target.valid && target.reconcile == nil && draft.valid && !sql.isEmpty && sql.count <= 64 && sql.allSatisfy { migrationText($0, limit: 1_048_576) } && sql.reduce(0, { $0 + $1.utf8.count }) <= 1_048_576 && StructureBaseline.digest(digest) && !before.isEmpty && before.count <= 32 && before.allSatisfy(\.valid) && after.count == before.count && after.allSatisfy(\.valid) && risks.count <= 64 && risks.allSatisfy { migrationText($0) } && (consequences?.count ?? 0) <= 512 && (consequences?.allSatisfy(\.valid) ?? true)
     }
 
+    var matchesMariaDBMigrationCreate: Bool {
+        guard let primary = draft.mariaDBMigrationCreateKey, target.create, mariaDBRangeTailName(target.schema),
+              mariaDBRangeTailName(target.table), phase == "object", !atomic, sql.count == 1,
+              before.count == 1, before.first?.target == target, after.count == 1, after.first?.target == target else { return false }
+        let qualified = quoteMariaDBStructureIdentifier(target.schema) + "." + quoteMariaDBStructureIdentifier(target.table)
+        var definitions = draft.columns.map { column in
+            let type = column.type.kind == "integer" ? "INT" : "BIGINT"
+            let nullability = column.nullable ? "" : " NOT NULL"
+            let defaultSQL = column.default.kind == "null" ? " DEFAULT NULL" : ""
+            return quoteMariaDBStructureIdentifier(column.name) + " " + type + nullability + defaultSQL
+        }
+        definitions.append("PRIMARY KEY (" + quoteMariaDBStructureIdentifier(primary) + ")")
+        let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nCREATE TABLE " + qualified + " (" + definitions.joined(separator: ", ") + ") ENGINE=InnoDB;"
+        return sql[0].utf8.elementsEqual(expected.utf8)
+    }
+
     var matchesMariaDBOrdinaryMigration: Bool {
         guard let intent = draft.mariaDBOrdinaryMigration, intent.admits(target), phase == "object",
               !atomic, sql.count == 1 else { return false }
@@ -381,10 +423,21 @@ extension StructureMigrationStep {
     }
 }
 extension StructureMigrationPlan {
+    var mariaDBMigrationCreateTarget: StructureTarget? {
+        guard engine == "mariadb" else { return nil }
+        return draft.mariaDBMigrationCreateObject?.target
+    }
+
     var valid: Bool {
         guard migrationID(id), StructureBaseline.digest(digest), ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine), draft.valid, !baselines.isEmpty, baselines.count <= 32, baselines.allSatisfy(\.valid), baselines.allSatisfy({ $0.engine == engine }), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count, risks.count <= 64, risks.allSatisfy({ migrationText($0) }) else { return false }
         guard (StructureTarget.intentBytes(self)?.count ?? Int.max) <= 6 * 1_048_576 else { return false }
-        if engine == "mariadb" {
+        if engine == "mariadb" && draft.wantsMariaDBMigrationCreate {
+            guard let object = draft.mariaDBMigrationCreateObject, !destructive, baselines.count == 1, let baseline = baselines.first,
+                  baseline.target == object.target, baseline.columns.isEmpty, (baseline.keys ?? []).isEmpty,
+                  (baseline.indexes ?? []).isEmpty, baseline.advanced == nil, steps.count == 1, let step = steps.first,
+                  step.objectId == object.id, step.target == object.target, step.draft == object.draft,
+                  step.matchesMariaDBMigrationCreate else { return false }
+        } else if engine == "mariadb" {
             guard steps.allSatisfy({ step in
                 !step.target.create && !step.atomic && step.sql.count == 1 &&
                     step.draft.isMariaDBMigrationUnit(schema: step.target.schema, supportingIndexAllowed: true, ordinaryTarget: step.target) &&

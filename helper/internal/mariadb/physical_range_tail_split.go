@@ -16,7 +16,7 @@ const mariaDBRangeTailSplitLimitation = "Split the final finite RANGE partition 
 
 func mariaDBRangeTailOperation(kind string) bool {
 	return kind == tableedit.MariaDBRangeTailOperation || kind == tableedit.MariaDBRangeTailDropOperation ||
-		kind == tableedit.MariaDBRangeTailSplitOperation
+		kind == tableedit.MariaDBRangeTailSplitOperation || kind == tableedit.MariaDBRangeTruncateOperation
 }
 
 func mariaDBRangeTailSplitBounds(b tableedit.Baseline, layout mariaDBRangeLayout) (int64, int64, bool) {

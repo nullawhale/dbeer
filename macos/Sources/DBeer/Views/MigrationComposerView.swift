@@ -24,23 +24,22 @@ struct MigrationComposerView: View {
                 Spacer()
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
-            Text(model.usesMariaDBScope
-                ? (model.allowsMariaDBSupportingIndex
-                    ? "Select a column rename, each affected foreign-key repair, and any new supporting index to build before the key is restored. Use existing ordinary InnoDB tables in this database."
-                    : "Select a column rename and each affected foreign-key repair. MariaDB requires existing ordinary InnoDB tables in this database and a supporting index before restoring a key.")
-                : "Select each table intent and each external foreign-key repair independently. All targets use this profile and server. Preview reads metadata; Apply executes only the exact reviewed plan.")
+            Text(migrationInstructions)
                 .font(.caption).appSecondaryText()
             files
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if model.report == nil { objects; repairs }
+                    if model.report == nil {
+                        objects
+                        if !model.hasMariaDBCreateIntent || !model.draft.repairs.isEmpty { repairs }
+                    }
                     if let plan = model.preview { MigrationPlanReviewView(plan: plan) }
                     if let report = model.report {
                         MigrationExecutionReportView(report: report)
                         Button("Save Execution Report…") { saveReport(report) }.controlHover().disabled(model.isBusy || model.closing)
                     }
                     if !model.observations.isEmpty {
-                        DisclosureGroup("Explicitly reconciled current structures") {
+                        DisclosureGroup(model.report?.plan.mariaDBMigrationCreateTarget != nil ? "Current object at the reviewed name" : "Explicitly reconciled current structures") {
                             ForEach(Array(model.observations.enumerated()), id: \.offset) { _, baseline in
                                 DisclosureGroup(baseline.target.schema + "." + baseline.target.table) { TableStructureBaselineDetails(baseline: baseline) }
                             }
@@ -80,6 +79,18 @@ struct MigrationComposerView: View {
             Button("Cancel", role: .cancel) {}
         }
     }
+    private var migrationInstructions: String {
+        guard model.usesMariaDBScope else {
+            return "Select each table intent and each external foreign-key repair independently. Preview shows the exact SQL for this profile and server."
+        }
+        if model.allowsMariaDBMigrationCreate {
+            return "Stage edits to existing InnoDB tables or create one empty table in a standalone migration. Select each necessary foreign-key repair explicitly."
+        }
+        return model.allowsMariaDBSupportingIndex
+            ? "Select each affected foreign-key repair and any new supporting index on existing ordinary InnoDB tables."
+            : "Select each affected foreign-key repair on existing ordinary InnoDB tables."
+    }
+
     private var files: some View {
         HStack {
             Menu("Migration") {
@@ -100,10 +111,14 @@ struct MigrationComposerView: View {
                 HStack {
                     TextField("Exact schema/database", text: objectSchema.projectedValue).textFieldStyle(.roundedBorder).disabled(model.usesMariaDBScope)
                     TextField("Exact table name", text: objectTable.projectedValue).textFieldStyle(.roundedBorder)
-                    if !model.usesMariaDBScope { Toggle("Create", isOn: createObject.projectedValue).controlHover().fixedSize() }
+                    if !model.usesMariaDBScope || model.allowsMariaDBMigrationCreate {
+                        Toggle("Create", isOn: createObject.projectedValue).controlHover().fixedSize()
+                            .disabled(model.usesMariaDBScope && model.hasIntent)
+                    }
                     Button("Load & Edit Object…") {
-                        Task { await model.editObject(nil, target: .init(schema: objectSchema.wrappedValue, table: objectTable.wrappedValue, create: createObject.wrappedValue)) }
-                    }.controlHover().disabled(!model.editable || model.draft.objects.count >= 16 || objectSchema.wrappedValue.isEmpty || objectTable.wrappedValue.isEmpty)
+                        let create = createObject.wrappedValue && (!model.usesMariaDBScope || !model.hasIntent)
+                        Task { await model.editObject(nil, target: .init(schema: objectSchema.wrappedValue, table: objectTable.wrappedValue, create: create)) }
+                    }.controlHover().disabled(!model.editable || model.hasMariaDBCreateIntent || model.draft.objects.count >= 16 || objectSchema.wrappedValue.isEmpty || objectTable.wrappedValue.isEmpty)
                 }
                 ForEach(model.draft.objects, id: \.id) { object in
                     VStack(alignment: .leading, spacing: 6) {
@@ -251,7 +266,9 @@ private struct MigrationObjectIntentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let baseline = editor.baseline { DisclosureGroup("Loaded current structure") { TableStructureBaselineDetails(baseline: baseline) } }
-                    if usesMariaDBScope {
+                    if usesMariaDBScope && editor.target.create {
+                        mariaDBCreateFields
+                    } else if usesMariaDBScope {
                         mariaDBFields
                     } else {
                         TableStructureDraftFields(model: editor, allowCrossDatabase: true)
@@ -263,15 +280,43 @@ private struct MigrationObjectIntentView: View {
                 Spacer()
                 Button("Cancel", action: cancel).controlHover().keyboardShortcut(.cancelAction)
                 Button("Stage Object Intent") {
-                    if let draft = mariaDBDraft, usesMariaDBScope { editor.draft = draft }
+                    if usesMariaDBScope && !editor.target.create, let draft = mariaDBDraft { editor.draft = draft }
                     stage()
-                }.controlHover().disabled(usesMariaDBScope && mariaDBDraft == nil)
+                }.controlHover().disabled(usesMariaDBScope &&
+                    (editor.target.create ? editor.draft.mariaDBMigrationCreateKey == nil : mariaDBDraft == nil))
             }
         }.padding(20).frame(width: 850).interactiveDismissDisabled()
             .onAppear {
-                if usesMariaDBScope { restoreMariaDBFields() }
+                if usesMariaDBScope && !editor.target.create { restoreMariaDBFields() }
             }
     }
+    @ViewBuilder
+    private var mariaDBCreateFields: some View {
+        ForEach(editor.draft.columns.indices, id: \.self) { index in
+            TableStructureNewColumnEditor(column: Binding(get: {
+                editor.draft.columns.indices.contains(index) ? editor.draft.columns[index] : TableStructureEditorModel.emptyColumn
+            }, set: { column in
+                guard editor.draft.columns.indices.contains(index) else { return }
+                var updated = column
+                if !updated.nullable && updated.default.kind == "null" { updated.default = .init(kind: "none") }
+                editor.draft.columns[index] = updated
+            }), number: index + 1, engine: .mariadb, create: true, authoringAvailable: false,
+                plainIntegerCreate: true, canRemove: editor.draft.columns.count > 1) {
+                guard editor.draft.columns.indices.contains(index) else { return }
+                let removed = editor.draft.columns.remove(at: index)
+                if editor.draft.keys?.first?.columns?.first == removed.name { editor.draft.keys = nil }
+            }
+        }
+        Button("Add Column") {
+            if editor.draft.columns.count < 128 { editor.draft.columns.append(TableStructureEditorModel.emptyColumn) }
+        }.controlHover().disabled(editor.draft.columns.count >= 128)
+        let names = editor.draft.columns.filter { $0.valid && !$0.nullable && mariaDBRangeTailName($0.name) }.map(\.name)
+        StructureExactNamePicker(title: "Primary key", placeholder: "Choose a required column", names: names,
+            selection: Binding(get: { editor.draft.keys?.first?.columns?.first ?? "" }, set: { name in
+                editor.draft.keys = name.isEmpty ? nil : [.init(action: "add", kind: "primary", name: "PRIMARY", columns: [name])]
+            }))
+    }
+
     @ViewBuilder
     private var mariaDBFields: some View {
         if allowsMariaDBOrdinaryMigration {

@@ -11,6 +11,8 @@ const StructureMariaDBSupportingIndexMigrationCapability = "tableStructureMariaD
 
 const StructureMariaDBOrdinaryMigrationCapability = "tableStructureMariaDBOrdinaryMigrationV1"
 
+const StructureMariaDBMigrationCreateCapability = "tableStructureMariaDBMigrationCreateV1"
+
 func parseMigrationStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
 	var r tableedit.Request
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {

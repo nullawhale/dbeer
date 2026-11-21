@@ -50,8 +50,24 @@ func RenderSchemaDefinition(ctx context.Context, capture sc.Capture, ref sc.Ref)
 	case "schema":
 		r.w.Write("CREATE DATABASE ")
 		r.identifier(ref.Name)
+		var options *sc.MariaDBDatabaseOptions
+		for _, inventory := range capture.Inventories {
+			if inventory.Schema == ref.Name && inventory.Existence == "present" {
+				options = inventory.MariaDBDatabaseOptions
+				break
+			}
+		}
+		if options == nil || !options.Valid() {
+			r.w.Write(";\n")
+			r.w.Note("Database options are not captured; see metadata details.")
+			break
+		}
+		r.w.Write(" DEFAULT CHARACTER SET " + options.Charset + " COLLATE " + options.Collation)
+		if options.Comment != "" {
+			r.w.Write(" COMMENT ")
+			r.literal(options.Comment)
+		}
 		r.w.Write(";\n")
-		r.w.Note("Database options are not captured; see metadata details.")
 	case "capture":
 		r.w.Note("Capture context is available in metadata details.")
 	default:

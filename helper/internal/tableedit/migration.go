@@ -692,6 +692,10 @@ func (s *MigrationStore) Preview(ctx context.Context, a MigrationAdapter, d Migr
 			return fmt.Errorf("Migration step %s: %w", id, e)
 		}
 		prepared := *reply.Plan
+		if len(prepared.Conditions) == 1 && prepared.Conditions[0].MariaDBMigrationCreate &&
+			(len(d.Objects) != 1 || len(d.Repairs) != 0 || !t.Create || phase != "object") {
+			return errors.New("MariaDB CREATE must be the only object and statement in a standalone migration.")
+		}
 		if len(prepared.SQL) == 0 {
 			return ErrInvalid
 		}
@@ -1016,6 +1020,12 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 			return stop("failed"), nil
 		}
 		unit.State = "applied"
+		if len(prepared.Conditions) == 1 && prepared.Conditions[0].MariaDBMigrationCreate {
+			// CREATE returns native acknowledgement without a physical identity.
+			// This isolated terminal unit never adopts a subsequent name lookup.
+			unit.Message = "MariaDB acknowledged CREATE. Reconcile separately to observe the current object at this name."
+			return stop("applied"), nil
+		}
 		var nativeSource *Baseline
 		if len(xs) == 1 && xs[0].Observation != nil && xs[0].Observation.NativeTargetID != "" {
 			nativeSource = xs[0].Observation

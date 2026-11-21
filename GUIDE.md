@@ -112,6 +112,11 @@ reviewed FULLTEXT and SPATIAL indexes. FULLTEXT uses direct text columns and
 SPATIAL uses an eligible non-null geometry column. These index methods do
 not have sort-direction or null-order settings.
 
+MariaDB schema bundles can capture the selected database's default character
+set, collation and comment. Mixed live and bundle comparisons show these
+database-level differences for manual review. An edited database-level SQL
+file requires a separate manually reviewed workflow.
+
 For reviewed MariaDB BTREE indexes, select direct column terms. The index
 editor retains native prefix lengths, direction, comments and IGNORED state
 through review and saved evidence. An expression-based index can reference an
@@ -133,6 +138,11 @@ the original dictionary identity. Rename requires no table- or column-specific
 grants on either name and verifies the same table identity and rows after
 locking the destination. A previously acknowledged append keeps its own receipt
 if a later rename cannot be performed.
+
+A standalone MariaDB migration can create one empty ordinary InnoDB table
+with plain signed INT or BIGINT columns and a single explicit primary key.
+The original receipt records the server acknowledgement. Explicit
+reconciliation reads the current catalog and retains the original receipt.
 
 MariaDB commits
 each statement independently. The composer retains acknowledgements and stops
@@ -245,6 +255,12 @@ identity and can require extra disk space. The retained receipt records the
 verified new partition identities and exact row placement. An explicit catalog
 read after a lost acknowledgment leaves the original outcome unknown.
 
+To clear one reviewed finite RANGE partition, select it by exact name in
+Physical Structure. Truncate permanently deletes the rows in that partition.
+Apply retains its name and boundaries, verifies the other partitions and
+their bounded exact rows under the original write lock, and keeps the original
+execution receipt.
+
 The structure editor can move one visible non-primary numeric column within
 an eligible ordinary InnoDB table containing numeric columns. The plan uses
 the column's captured definition and an explicit `FORCE, ALGORITHM=INPLACE`
@@ -274,8 +290,7 @@ next counter is one greater than the greatest stored positive key, or 1 when
 there is no positive key. A stored zero requires an already active
 `NO_AUTO_VALUE_ON_ZERO`. An exhausted key range refuses before COPY.
 
-Stored generation on existing tables, other changes to existing generated or
-AUTO_INCREMENT columns, other physical reordering or reconstruction,
+Other changes to existing generated or AUTO_INCREMENT columns, other physical reordering or reconstruction,
 other type or encoding conversions, further MyISAM/Aria table authoring,
 edits to existing history tables, and further partition and physical operations
 remain outside the native review workflow.

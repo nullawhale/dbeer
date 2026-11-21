@@ -271,6 +271,7 @@ type owner struct {
 
 	mariaDBFiniteRangeSource         *tableedit.PhysicalObject
 	mariaDBFiniteRangeRemoveSource   *tableedit.PhysicalObject
+	mariaDBRangeTruncateSource       *tableedit.PhysicalObject
 	mariaDBNativeStorageAppendLoaded bool
 	mariaDBCharsetLoaded             bool
 	mariaDBIntegerNarrowingLoaded    bool

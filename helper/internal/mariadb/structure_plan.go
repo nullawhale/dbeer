@@ -964,6 +964,13 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 	if len(p.Conditions) != len(p.SQL) {
 		return []tableedit.Execution{{State: "notStarted", Message: "The retained native preservation conditions are invalid."}}
 	}
+	if len(p.Conditions) == 1 && p.Conditions[0].MariaDBMigrationCreate {
+		x := s.applyMariaDBMigrationCreate(ctx, b, p)
+		if x.State == "applied" && x.Message == "" && s.afterStructureStep != nil {
+			s.afterStructureStep(0)
+		}
+		return []tableedit.Execution{x}
+	}
 	if len(p.Conditions) == 1 && p.Conditions[0].MariaDBOrdinaryMigration {
 		var stepProgress func(string)
 		if progress != nil {

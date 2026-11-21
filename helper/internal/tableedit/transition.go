@@ -7,6 +7,8 @@ import (
 )
 
 type Condition struct {
+	MariaDBMigrationCreate bool `json:",omitempty"`
+
 	MariaDBOrdinaryMigration bool `json:",omitempty"`
 
 	MariaDBIntegerNarrowing bool `json:",omitempty"`

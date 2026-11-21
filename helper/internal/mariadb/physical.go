@@ -64,7 +64,7 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
 			Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: operations}, nil
 	}
-	if options.AppendTail || options.DropTail || options.SplitTail || options.FiniteRangeRemove {
+	if options.AppendTail || options.DropTail || options.SplitTail || options.FiniteRangeRemove || options.TruncateRange {
 		if d, ok := mariaDBPhysicalRangeLayout(b); ok {
 			operations := []string{}
 			object := mariaDBRangeTailObject(b, d)
@@ -96,12 +96,20 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 					operations = append(operations, tableedit.MariaDBFiniteRangeRemoveOperation)
 				}
 			}
+			truncate := options.TruncateRange && mariaDBRangeTailCanDrop(b, d)
+			if truncate {
+				if len(operations) == 0 {
+					object.Limitations = nil
+				}
+				object.Limitations = append(object.Limitations, mariaDBRangeTruncateLimitation)
+				operations = append(operations, tableedit.MariaDBRangeTruncateOperation)
+			}
 			if len(operations) != 0 {
 				ids, err := s.rangeTailInspection(ctx, b, d)
 				if err != nil {
 					return tableedit.PhysicalInspection{}, err
 				}
-				if remove {
+				if remove || truncate {
 					object.Identity = tableedit.Fingerprint(ids)
 				}
 				return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
@@ -109,6 +117,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 			}
 		}
 		if b.Advanced != nil {
+			if options.TruncateRange && !options.AppendTail && !options.DropTail && !options.SplitTail {
+				return tableedit.PhysicalInspection{}, errors.New(mariaDBRangeTruncateLimitation)
+			}
 			if options.SplitTail {
 				return tableedit.PhysicalInspection{}, errors.New("Splitting requires a reviewed finite signed-integer final RANGE partition and at least one preceding partition.")
 			}
@@ -266,6 +277,23 @@ func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan)
 			}
 			if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailSplitOperation {
 				object.Limitations = []string{mariaDBRangeTailSplitLimitation}
+			}
+			if p.Draft.Intent.Kind == tableedit.MariaDBRangeTruncateOperation {
+				retained, bound := p.Evidence.(mariaDBRangeTailEvidence)
+				if !bound || p.EvidenceDigest != tableedit.Fingerprint(retained) || retained.Baseline.Fingerprint != b.Fingerprint {
+					return nil, tableedit.ErrStale
+				}
+				current, err := s.rangeTailInspection(ctx, b, layout)
+				if err != nil {
+					return nil, err
+				}
+				for name, original := range retained.Physical {
+					if name != p.Draft.Intent.Partitions[0] && current[name] != original {
+						return nil, tableedit.ErrStale
+					}
+				}
+				object.Identity = tableedit.Fingerprint(current)
+				object.Limitations = []string{"Current catalog observation only. It does not verify which rows were removed during the original ALTER."}
 			}
 			return []tableedit.PhysicalObject{object}, nil
 		}

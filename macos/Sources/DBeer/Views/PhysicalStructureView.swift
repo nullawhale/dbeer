@@ -175,6 +175,9 @@ private struct PhysicalIntentEditor: View {
                 } else if intent.kind == structureMariaDBFiniteRangeRemoveOperation {
                     Text("COPY rebuilds the table under an exclusive write lock, preserves its rows and indexes, and removes the final key bound.")
                         .font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBRangeTruncateOperation {
+                    Text("Truncating permanently removes all rows in the selected partition. Its range and the other partitions stay in place.")
+                        .font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {
@@ -199,6 +202,14 @@ private struct PhysicalIntentEditor: View {
         if intent.bound != nil { PhysicalBoundEditor(bound: Binding(get: { intent.bound ?? .init(kind: "default") }, set: { if intent.bound != nil { intent.bound = $0 } }), allowsFrom: true) }
         if intent.kind == structureMariaDBRangeTailDropOperation || intent.kind == structureMariaDBRangeTailSplitOperation {
             if let name = intent.partitions?.first { LabeledContent("Final partition", value: name).textSelection(.enabled) }
+        } else if intent.kind == structureMariaDBRangeTruncateOperation {
+            Picker("Partition to truncate", selection: Binding(
+                get: { intent.partitions?.first ?? "" },
+                set: { intent.partitions = $0.isEmpty ? nil : [$0] }
+            )) {
+                Text("Select a partition").tag("")
+                ForEach(partitions, id: \.self) { Text($0).tag($0) }
+            }.controlHover()
         } else if intent.partitions != nil {
             StructureOrderedColumnsEditor(title: "Exact selected partition names", options: partitions.isEmpty ? nil : partitions,
                 columns: Binding(get: { intent.partitions ?? [] }, set: { intent.partitions = $0 }))

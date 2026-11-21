@@ -4,10 +4,13 @@ let structureMariaDBFiniteRangeCreateCapability = "tableStructureMariaDBFiniteRa
 let structureMariaDBFiniteRangeCreateOperation = "mariaDBFiniteRangeCreate"
 let structureMariaDBFiniteRangeRemoveCapability = "tableStructureMariaDBFiniteRangeRemoveV1"
 let structureMariaDBFiniteRangeRemoveOperation = "mariaDBFiniteRangeRemove"
+let structureMariaDBRangeTruncateCapability = "tableStructureMariaDBRangeTruncateV1"
+let structureMariaDBRangeTruncateOperation = "mariaDBRangeTruncate"
 
 extension StructurePhysicalIntent {
-    var isMariaDBFiniteRangeCopy: Bool {
-        kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBFiniteRangeRemoveOperation
+    var usesMariaDBFiniteRangeReceipt: Bool {
+        kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBFiniteRangeRemoveOperation ||
+            kind == structureMariaDBRangeTruncateOperation
     }
 
     var hasMariaDBFiniteRangeDefinition: Bool {
@@ -42,10 +45,13 @@ extension StructurePhysicalObject {
     private func hasMariaDBFiniteRangeKey(_ key: String) -> Bool {
         guard mariaDBRangeTailName(key), indexes.contains(where: { $0.name == "PRIMARY" && $0.valid && $0.ready && $0.live }),
               let column = columns.first(where: { StructureTarget.sameIdentifier($0.name, key) }), !column.nullable else { return false }
-        let native = column.nativeType
-        if native == "int" || native == "bigint" { return true }
+        return Self.isSignedNativeInteger(column.nativeType, allowed: ["int", "bigint"])
+    }
+
+    private static func isSignedNativeInteger(_ native: String, allowed: [String]) -> Bool {
+        if allowed.contains(native) { return true }
         let parts = native.split(separator: "(", maxSplits: 1)
-        guard parts.count == 2, parts[0] == "int" || parts[0] == "bigint",
+        guard parts.count == 2, allowed.contains(String(parts[0])),
               parts[1].last == ")", !parts[1].dropLast().isEmpty else { return false }
         return parts[1].dropLast().utf8.allSatisfy { (48...57).contains($0) }
     }
@@ -77,10 +83,28 @@ extension StructurePhysicalObject {
     }
 
     func matchesMariaDBFiniteRangeRemoveSource(_ other: StructurePhysicalObject) -> Bool {
-        target == other.target && identity == other.identity && fingerprint == other.fingerprint && kind == other.kind &&
+        identity == other.identity && matchesMariaDBFiniteRangeLayout(other)
+    }
+
+    func matchesMariaDBFiniteRangeLayout(_ other: StructurePhysicalObject) -> Bool {
+        target == other.target && fingerprint == other.fingerprint && kind == other.kind &&
             storageEngine == other.storageEngine && partitionMethod == other.partitionMethod && partitionKeyCount == other.partitionKeyCount &&
             partitionColumns == other.partitionColumns && partitions == other.partitions &&
             definition.map { Data($0.utf8) } == other.definition.map { Data($0.utf8) } && preservesMariaDBFiniteRangeColumnsAndIndexes(other)
+    }
+
+    var admitsMariaDBRangeTruncateSource: Bool {
+        guard !target.create, target.reconcile != true, definition?.isEmpty == false, mariaDBFiniteRangeColumn == nil,
+              StructureBaseline.digest(identity), mariaDBDroppableRangeTail != nil,
+              let key = partitionColumns?.first, let column = columns.first(where: { StructureTarget.sameIdentifier($0.name, key) })
+        else { return false }
+        return Self.isSignedNativeInteger(column.nativeType, allowed: ["tinyint", "smallint", "mediumint", "int", "bigint"])
+    }
+
+    func admitsMariaDBRangeTruncateDraft(_ draft: StructurePhysicalDraft) -> Bool {
+        guard admitsMariaDBRangeTruncateSource, draft.valid(for: .mariadb), draft.target == target,
+              draft.intent.kind == structureMariaDBRangeTruncateOperation, let partition = draft.intent.partitions?.first else { return false }
+        return partitions.contains { StructureTarget.sameIdentifier($0.name, partition) }
     }
 
     func preservesMariaDBFiniteRangeColumnsAndIndexes(_ other: StructurePhysicalObject) -> Bool {
@@ -176,6 +200,30 @@ extension StructurePhysicalPlan {
            current.preservesMariaDBFiniteRangeColumnsAndIndexes(source) { return true }
         return !verifiedApply && current.matchesMariaDBFiniteRangeRemoveSource(source)
     }
+
+    var matchesMariaDBRangeTruncate: Bool {
+        guard engine == "mariadb", transactionMode == "implicitCommit", destructive,
+              objects.count == 1, objects.first?.admitsMariaDBRangeTruncateDraft(draft) == true,
+              sql.count == 1, consequences.count == 1, let effect = consequences.first,
+              let partition = draft.intent.partitions?.first, effect.kind == "dataLoss",
+              StructureTarget.sameIdentifier(effect.object, partition) else { return false }
+        let expectedEffect = "Permanently removes all rows from \(partition). The existing ranges and every other partition are retained."
+        let qualified = "`\(draft.target.schema)`.`\(draft.target.table)`"
+        let expectedSQL = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(qualified) TRUNCATE PARTITION `\(partition)`;"
+        return effect.message.utf8.elementsEqual(expectedEffect.utf8) && sql[0].utf8.elementsEqual(expectedSQL.utf8)
+    }
+
+    func admitsMariaDBRangeTruncateOutcome(_ outcome: StructurePhysicalOutcome) -> Bool {
+        guard let source = objects.first, outcome.planId.utf8.elementsEqual(id.utf8), outcome.steps.count == 1,
+              outcome.consequences == consequences, outcome.reconciled == (outcome.observed?.count == 1) else { return false }
+        let verifiedApply = outcome.state == "applied" && outcome.steps[0].message == nil
+        guard let observed = outcome.observed else {
+            return outcome.state != "applied" || (!verifiedApply && outcome.steps[0].message?.isEmpty == false && outcome.refreshError?.isEmpty == false)
+        }
+        guard observed.count == 1, let current = observed.first, current.admitsMariaDBRangeTruncateSource,
+              current.matchesMariaDBFiniteRangeLayout(source) else { return false }
+        return !verifiedApply || current.identity != source.identity
+    }
 }
 
 struct MariaDBFiniteRangeReceipt {
@@ -186,7 +234,9 @@ struct MariaDBFiniteRangeReceipt {
     func accepts(_ reply: StructurePhysicalReply, explicitObservation: Bool) -> Bool {
         guard reply.draft == plan.draft, let outcome = reply.outcome,
               outcome.executionId.utf8.elementsEqual(binding.executionId.utf8) else { return false }
-        if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation {
+        if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation {
+            guard plan.admitsMariaDBRangeTruncateOutcome(outcome) else { return false }
+        } else if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation {
             guard plan.admitsMariaDBFiniteRangeRemoveOutcome(outcome) else { return false }
         } else if !plan.admitsMariaDBFiniteRangeOutcome(outcome) { return false }
         if let acknowledged {
@@ -204,6 +254,7 @@ struct MariaDBFiniteRangeReceipt {
 
 struct MariaDBFiniteRangeLease {
     var source: StructurePhysicalObject?
+    var operations: Set<String> = []
     var plan: StructurePhysicalPlan?
     var receipt: MariaDBFiniteRangeReceipt?
 

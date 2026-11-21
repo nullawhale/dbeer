@@ -22,6 +22,9 @@ func Canonical(ctx context.Context, source sc.Capture) (sc.Capture, error) {
 		return sc.Capture{}, err
 	}
 	for _, v := range source.Inventories {
+		if v.MariaDBDatabaseOptions != nil && source.Context.Engine != "mariadb" {
+			return sc.Capture{}, ErrInvalid
+		}
 		if err := collector.Inventory(v); err != nil {
 			return sc.Capture{}, err
 		}

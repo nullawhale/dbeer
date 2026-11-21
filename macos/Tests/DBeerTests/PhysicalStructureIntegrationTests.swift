@@ -213,10 +213,10 @@ struct PhysicalStructureIntegrationTests {
             let model = try f.open(table)
             #expect(!model.operationKinds.contains(structureMariaDBRangeTailOperation))
             await model.inspect()
-            try #require(model.error == nil && model.operationKinds == [
+            try #require(model.error == nil && Set(model.operationKinds) == Set([
                 structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation,
-                structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeRemoveOperation
-            ])
+                structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation
+            ]))
             #expect(model.objects.first?.partitions.map(\.description) == ["-10", "20"])
             model.intent = .init(kind: structureMariaDBRangeTailOperation, definitions: [
                 .init(name: "p_tail", bound: .init(kind: "range", to: [.init(kind: "integer", value: "20")]))
@@ -429,6 +429,59 @@ struct PhysicalStructureIntegrationTests {
             try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
             #expect(f.rows == exact)
             try await f.run("INSERT INTO \(table) VALUES (20,NULL)")
+            await model.checkStatus()
+            #expect(model.error == nil && model.report == report && !model.canApply)
+            await model.reconcile()
+            #expect(model.error == nil && model.report == report)
+            #expect(try PhysicalStructureReport.decode(report.encoded()) == report)
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedRangeTruncateRequiresAnExactPartitionAndKeepsOriginalStatus() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("range_truncate")
+            try await f.run("CREATE TABLE \(table)(id BIGINT PRIMARY KEY, payload VARBINARY(8), KEY keep_payload(payload)) ENGINE=InnoDB PARTITION BY RANGE(id) (PARTITION p_low VALUES LESS THAN(0), PARTITION p_mid VALUES LESS THAN(10), PARTITION p_high VALUES LESS THAN(20))")
+            try await f.run("INSERT INTO \(table) VALUES (-12,X'00FF'),(0,X'AA'),(9,X'BB'),(19,NULL)")
+            let model = try f.open(table)
+            let operation = structureMariaDBRangeTruncateOperation
+            #expect(!model.operationKinds.contains(operation))
+            await model.inspect()
+            let source = try #require(model.objects.first)
+            try #require(model.error == nil && model.operationKinds.contains(operation) &&
+                model.operationKinds.contains(structureMariaDBFiniteRangeRemoveOperation))
+            model.intent = PhysicalStructureModel.emptyIntent(operation, engine: .mariadb, schema: f.schema)
+            #expect(model.intent.partitions == nil && !model.canPreview)
+            model.intent.partitions = ["P_MID"]
+            #expect(!model.canPreview)
+            model.intent.partitions = ["p_low", "p_mid"]
+            #expect(!model.canPreview)
+            model.intent.partitions = ["p_mid"]
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed partition truncation"))
+            #expect(plan.matchesMariaDBRangeTruncate && plan.consequences.first?.kind == "dataLoss")
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            let disclosure = try #require(f.decisions.reviews.last?.generatedPreview)
+            #expect(disclosure.contains("TRUNCATE PARTITION `p_mid`;") && disclosure.contains("Permanently removes all rows from p_mid"))
+            f.decisions.approve = true
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing original truncate receipt"))
+            try #require(report.serverEvidence && report.outcome.state == "applied" && report.outcome.reconciled)
+            let retained = try #require(report.outcome.observed?.first)
+            #expect(retained.identity != source.identity && retained.partitions == source.partitions && retained.indexes == source.indexes)
+            try await f.run("SELECT COUNT(*) FROM \(table) PARTITION (p_mid)")
+            #expect(f.rows == [["0"]])
+            try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
+            #expect(f.rows == [["-12", "00FF"], ["19", nil]])
             await model.checkStatus()
             #expect(model.error == nil && model.report == report && !model.canApply)
             await model.reconcile()

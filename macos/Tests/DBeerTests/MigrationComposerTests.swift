@@ -160,6 +160,50 @@ struct MigrationComposerTests {
         #expect(!portable.contains("INSTANT") && !portable.contains("digest") && !portable.contains("authorization"))
     }
 
+    @Test func mariaDBCreatePlanBindsExplicitPrimaryAndKeepsReceiptSeparate() throws {
+        var draft = migrationFixtureDraft()
+        draft.objects.removeLast()
+        draft.objects[0].target.create = true
+        draft.objects[0].draft = .init(columns: [.init(name: "id", type: .init(kind: "integer"), nullable: false, default: .init(kind: "none"))],
+            keys: [.init(action: "add", kind: "primary", name: "PRIMARY", columns: ["id"])])
+        let portable = try MigrationDraftDocument(draft: draft).encoded()
+        #expect(try MigrationDraftDocument.decode(portable).draft == draft)
+        #expect(!portable.contains("CREATE TABLE") && !portable.contains("fingerprint") && !portable.contains("authorization"))
+        var plan = migrationFixturePlan(draft)
+        plan.engine = "mariadb"
+        plan.baselines[0].engine = "mariadb"
+        plan.steps[0].sql = ["SET STATEMENT lock_wait_timeout=5 FOR\nCREATE TABLE `public`.`first` (`id` INT NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB;"]
+        #expect(plan.valid)
+        #expect(plan.mariaDBMigrationCreateTarget == draft.objects[0].target)
+        for replacement in ["CREATE TABLE IF NOT EXISTS", "CREATE OR REPLACE TABLE"] {
+            var incorrect = plan
+            incorrect.steps[0].sql[0] = incorrect.steps[0].sql[0].replacingOccurrences(of: "CREATE TABLE", with: replacement)
+            #expect(!incorrect.valid)
+        }
+        var incorrect = plan
+        incorrect.steps[0].draft.keys = nil
+        #expect(!incorrect.valid)
+        incorrect = plan
+        incorrect.baselines[0].target.create = false
+        #expect(!incorrect.valid)
+        let acknowledged = StructureMigrationOutcome(planId: plan.id, executionId: "execution", state: "applied", steps: [
+            .init(id: plan.steps[0].id, state: "applied", statements: [.init(state: "applied")])
+        ], reconciliationRequired: true)
+        #expect(MigrationTransportAdmission.matches(acknowledged, plan: plan))
+        var observed = acknowledged
+        observed.reconciliationRequired = false
+        #expect(MigrationTransportAdmission.preserves(observed, previous: acknowledged, plan: plan))
+        observed.steps[0].observed = [.init(target: draft.objects[0].target, fingerprint: plan.digest, identityDigest: plan.digest)]
+        #expect(!MigrationTransportAdmission.matches(observed, plan: plan))
+        #expect(!MigrationTransportAdmission.preserves(observed, previous: acknowledged, plan: plan))
+        var unknown = acknowledged
+        unknown.state = "outcomeUnknown"
+        unknown.steps[0].state = "outcomeUnknown"
+        unknown.steps[0].statements[0].state = "unknown"
+        #expect(MigrationTransportAdmission.matches(unknown, plan: plan))
+        #expect(!MigrationTransportAdmission.preserves(acknowledged, previous: unknown, plan: plan))
+    }
+
     @Test func exactReviewAndPartialEvidenceRequireExplicitReconcileAndRetainedIntentReview() async throws {
         let backend = MigrationModelBackend(), model = backend.model()
         model.draft = migrationFixtureDraft()

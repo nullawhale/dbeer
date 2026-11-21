@@ -471,6 +471,7 @@ struct SchemaComparisonView: View {
             "unique": "Uniqueness", "method": "Index method", "check": "Check condition",
             "dependencies": "Dependencies", "observation": "Metadata availability", "existence": "Existence",
             "engineContext": "Database settings", "storage": "Storage", "kind": "Object kind",
+            "databaseOptions": "Database defaults and comment",
         ]
         return titles[part] ?? "Definition"
     }

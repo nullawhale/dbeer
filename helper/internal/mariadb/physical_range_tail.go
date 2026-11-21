@@ -74,6 +74,8 @@ func mariaDBRangeTailObject(b tableedit.Baseline, layout mariaDBRangeLayout) tab
 	return o
 }
 
+const mariaDBRangeTruncateLimitation = "Truncate one selected finite RANGE partition. MariaDB removes its rows permanently and retains the partition name, boundaries and all other partitions."
+
 const mariaDBRangeTailDropLimitation = "Only the empty final partition may be removed. Apply confirms emptiness while holding an exclusive table write lock and verifies every remaining boundary, dictionary identity and bounded row witness."
 
 func mariaDBRangeTailCanDrop(b tableedit.Baseline, layout mariaDBRangeLayout) bool {
@@ -111,6 +113,19 @@ func mariaDBRangeTailSQL(b tableedit.Baseline, layout mariaDBRangeLayout, d tabl
 			return "", mariaDBRangePartition{}, errors.New("Select the exact name of the current final RANGE partition.")
 		}
 		return alter + " DROP PARTITION " + QuoteIdentifier(tail.Name) + ";", tail, nil
+	}
+	if d.Intent.Kind == tableedit.MariaDBRangeTruncateOperation {
+		if !mariaDBRangeTailCanDrop(b, layout) {
+			return "", mariaDBRangePartition{}, tableedit.ErrUnsupported
+		}
+		i := slices.IndexFunc(layout.Partitions, func(p mariaDBRangePartition) bool {
+			return p.Name == d.Intent.Partitions[0]
+		})
+		if i < 0 {
+			return "", mariaDBRangePartition{}, errors.New("Select one exact name in the reviewed finite RANGE layout.")
+		}
+		partition := layout.Partitions[i]
+		return alter + " TRUNCATE PARTITION " + QuoteIdentifier(partition.Name) + ";", partition, nil
 	}
 	if d.Intent.Kind != tableedit.MariaDBRangeTailOperation || len(layout.Partitions) == 0 || len(layout.Partitions) >= mariaDBRangePartitionLimit {
 		return "", mariaDBRangePartition{}, tableedit.ErrUnsupported
@@ -242,12 +257,19 @@ func (s *Session) prepareMariaDBRangeTail(ctx context.Context, d tableedit.Physi
 		effect = "Splits " + partition.Name + " at exclusive boundary " + *children[0].Bound.To[0].Value +
 			". Native reorganization can move existing rows between the new partitions. The exclusive table cutoff stays at " + partition.UpperBound + "."
 	}
+	kind := "partitionLayout"
+	if d.Intent.Kind == tableedit.MariaDBRangeTruncateOperation {
+		object.Identity = tableedit.Fingerprint(ids)
+		object.Limitations = []string{mariaDBRangeTruncateLimitation}
+		effect = "Permanently removes all rows from " + partition.Name + ". The existing ranges and every other partition are retained."
+		kind = "dataLoss"
+	}
 	return tableedit.PhysicalPlan{Engine: "mariadb", ServerVersion: b.Facts.ServerVersion, Draft: d, Objects: []tableedit.PhysicalObject{object},
 		SQL: []string{sql}, Evidence: evidence, EvidenceDigest: tableedit.Fingerprint(evidence), TransactionMode: "implicitCommit",
 		Locking:       "Apply holds an exclusive WRITE table lock during the bounded row and partition checks. Each lock acquisition waits at most five seconds. MariaDB chooses the ALTER algorithm and lock level using its native defaults.",
 		Prerequisites: []string{"An idle dedicated session on standalone MariaDB, native defaults, SELECT, ALTER, LOCK TABLES and complete catalog and InnoDB dictionary access are required."},
 		Risks:         []string{mariaDBDDLRisk, "Preview reads catalogs only. Apply reads the existing partitions under an exclusive table lock and can block reads and writes. Proof is limited to 8,192 rows and 2 MiB per partition. No automatic retry is performed."},
-		Consequences: []tableedit.Consequence{{Kind: "partitionLayout", Object: partition.Name,
+		Consequences: []tableedit.Consequence{{Kind: kind, Object: partition.Name,
 			Message: effect}}}, nil
 }
 
@@ -295,6 +317,8 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 	}
 	removing := p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation
 	splitting := p.Draft.Intent.Kind == tableedit.MariaDBRangeTailSplitOperation
+	truncating := p.Draft.Intent.Kind == tableedit.MariaDBRangeTruncateOperation
+	requiresLockedObservation := removing || splitting || truncating
 	var children [2]mariaDBRangePartition
 	if splitting {
 		children, err = mariaDBRangeTailSplitPartitions(b, layout, p.Draft.Intent)
@@ -307,7 +331,12 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 	var observation *tableedit.PhysicalObject
 	dispatched, acknowledged, changedAfterError, verified := false, false, false, false
 	const proofFailed = "MariaDB acknowledged the ALTER, but preservation of the reviewed layout, original native partition identities or exact rows could not be verified. Reconcile without retrying."
-	guard := func(message string) error { return &adapter.ConnectionError{Category: "conflict", Message: message} }
+	guard := func(message string) error {
+		if truncating && !dispatched {
+			refusalMessage = message
+		}
+		return &adapter.ConnectionError{Category: "conflict", Message: message}
+	}
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.physical.apply"}, func(_ *collector, _ *wire.Result) (opErr error) {
 		if s.TransactionStatus() != "idle" {
 			return guard("An idle dedicated MariaDB session is required.")
@@ -316,7 +345,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			return err
 		}
 		readLocked := func() (tableedit.Baseline, error) {
-			if removing || splitting {
+			if requiresLockedObservation {
 				return s.readLockedMariaDBStructure(ctx, b.Target)
 			}
 			return s.readMariaDBStructure(b.Target, s.readStructureFacts)
@@ -325,7 +354,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		execute := func(statement string) error {
 			result, err := s.work.client.Execute(statement)
 			if result != nil {
-				if (removing || splitting) && statement == sql && result.Warnings != 0 {
+				if requiresLockedObservation && statement == sql && result.Warnings != 0 {
 					nativeWarnings = true
 				}
 				result.Close()
@@ -390,9 +419,16 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			if dispatched && errors.As(err, &native) && !s.closed.Load() {
 				current, e := readLocked()
 				changedAfterError = e != nil || current.Fingerprint != fresh.Fingerprint
-				if (removing || splitting) && !changedAfterError {
+				if requiresLockedObservation && !changedAfterError {
 					currentIDs, e := s.readRangeTailIdentity(current, layout)
 					changedAfterError = e != nil || !reflect.DeepEqual(currentIDs, ids)
+				}
+				if truncating && !changedAfterError {
+					currentRows, e := s.captureMariaDBPartitionRows(current)
+					changedAfterError = e != nil || len(currentRows) != len(oldRows)
+					for name, rows := range oldRows {
+						changedAfterError = changedAfterError || !rows.preserved(currentRows[name])
+					}
 				}
 			}
 			return err
@@ -405,7 +441,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		if err != nil {
 			return guard(proofFailed)
 		}
-		if !splitting {
+		if !splitting && !truncating {
 			short, long := fresh, after
 			if removing {
 				short, long = after, fresh
@@ -438,7 +474,24 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			}
 			return nil
 		}
-		if removing {
+		var truncatedIdentity string
+		if truncating {
+			if fresh.Fingerprint != after.Fingerprint || !reflect.DeepEqual(layout, afterLayout) ||
+				!mariaDBRangePhysicalDefinitionPreserved(fresh, after, layout, afterLayout) ||
+				afterIDs[tail.Name].TableID == 0 || afterRows[tail.Name] == nil || len(afterRows[tail.Name].rows) != 0 {
+				return guard(proofFailed)
+			}
+			for _, original := range ids {
+				if afterIDs[tail.Name].TableID == original.TableID {
+					return guard(proofFailed)
+				}
+			}
+			truncatedIdentity = tableedit.Fingerprint(afterIDs)
+			delete(ids, tail.Name)
+			delete(oldRows, tail.Name)
+			delete(afterIDs, tail.Name)
+			delete(afterRows, tail.Name)
+		} else if removing {
 			delete(ids, tail.Name)
 			delete(oldRows, tail.Name)
 		} else {
@@ -447,7 +500,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			}
 			delete(afterIDs, tail.Name)
 		}
-		if !reflect.DeepEqual(ids, afterIDs) || (removing && len(oldRows) != len(afterRows)) {
+		if !reflect.DeepEqual(ids, afterIDs) || ((removing || truncating) && len(oldRows) != len(afterRows)) {
 			return guard(proofFailed)
 		}
 		for partition, rows := range oldRows {
@@ -456,9 +509,14 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			}
 		}
 		verified = !nativeWarnings
-		if removing && verified {
+		if (removing || truncating) && verified {
 			object := mariaDBRangeTailObject(after, afterLayout)
-			object.Limitations = []string{mariaDBRangeTailDropLimitation}
+			limitation := mariaDBRangeTailDropLimitation
+			if truncating {
+				object.Identity = truncatedIdentity
+				limitation = mariaDBRangeTruncateLimitation
+			}
+			object.Limitations = []string{limitation}
 			observation = &object
 		}
 		return nil
