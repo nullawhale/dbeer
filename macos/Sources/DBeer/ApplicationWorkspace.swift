@@ -1204,7 +1204,7 @@ final class ApplicationWorkspace: ObservableObject {
     func agentConnectionSettings(_ profile: SavedConnection) async throws -> ConnectionSettings? {
         guard profile.passwordCommand == nil,
               library.savedConnections.contains(profile) else { return nil }
-        let password = profile.engine == .sqlite ? "" : try await credentialStore.password(for: profile.id) ?? ""
+        let password = profile.engine.usesLocalDatabaseFile ? "" : try await credentialStore.password(for: profile.id) ?? ""
         var settings = profile.settings(password: password)
         if var ssh = settings.ssh {
             if ssh.authMethod == .password {

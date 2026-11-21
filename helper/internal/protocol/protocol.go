@@ -38,6 +38,8 @@ type Connection struct {
 	Consistency     string           `json:"consistency,omitempty"`
 	SSLRootCert     string           `json:"sslRootCert,omitempty"`
 	Policy          *ExecutionPolicy `json:"policy,omitempty"`
+
+	DuckDBFileIdentity *DuckDBAgentFileIdentity `json:"duckdbFileIdentity,omitempty"`
 }
 
 // Empty engines from an older saved profile retain PostgreSQL semantics. The
@@ -360,7 +362,7 @@ func ParseCommand(frame []byte) (Command, error) {
 		}
 	case "connect", "sqlite.create", "duckdb.create", "ssh.probe", "ssh.trust":
 		allowed["connection"] = true
-		connection, ok := parseConnection(fields["connection"])
+		connection, ok := parseConnectionFields(fields["connection"], command.Type == "connect")
 		if !ok {
 			return command, failure
 		}
@@ -721,6 +723,10 @@ func parseTypeChange(raw json.RawMessage) (TypeChange, bool) {
 }
 
 func parseConnection(raw json.RawMessage) (Connection, bool) {
+	return parseConnectionFields(raw, false)
+}
+
+func parseConnectionFields(raw json.RawMessage, allowDuckDBFileIdentity bool) (Connection, bool) {
 	var connection Connection
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
@@ -790,6 +796,16 @@ func parseConnection(raw json.RawMessage) (Connection, bool) {
 		}
 		connection.DuckDB = &duckDB
 	}
+	if raw, exists := fields["duckdbFileIdentity"]; exists {
+		if !allowDuckDBFileIdentity {
+			return connection, false
+		}
+		identity, ok := parseDuckDBAgentFileIdentity(raw)
+		if !ok {
+			return connection, false
+		}
+		connection.DuckDBFileIdentity = identity
+	}
 	if raw, exists := fields["mongodb"]; exists {
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
@@ -817,7 +833,7 @@ func parseConnection(raw json.RawMessage) (Connection, bool) {
 	}
 	for name := range fields {
 		switch name {
-		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite", "duckdb":
+		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite", "duckdb", "duckdbFileIdentity":
 		default:
 			return connection, false
 		}

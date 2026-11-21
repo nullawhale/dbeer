@@ -21,6 +21,7 @@ enum CassandraSettings {
 
 extension ConnectionSettings {
     var hasValidNativeFields: Bool {
+        if let identity = duckdbFileIdentity, engine != .duckdb || !identity.isValid { return false }
         if engine.usesLocalDatabaseFile {
             let validFile = engine == .duckdb ? duckdb?.isValid == true && sqlite == nil && policy.readOnly && sessionPurpose == nil
                 : sqlite?.isValid == true && duckdb == nil

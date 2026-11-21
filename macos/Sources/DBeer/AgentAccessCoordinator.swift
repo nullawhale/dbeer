@@ -30,6 +30,7 @@ final class AgentAccessCoordinator: ObservableObject {
         let name: String
         let profiles: [UUID: SavedConnection]
         let writes: [UUID: Bool]
+        let duckDBFiles: [UUID: DuckDBAgentFileLease]
     }
     @MainActor private final class AuditContext {
         var permission: String?
@@ -128,7 +129,14 @@ final class AgentAccessCoordinator: ObservableObject {
               !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             return failure(request, "An agent connection cannot be approved.")
         }
-        let available = profiles().filter(eligible)
+        var witnesses: [UUID: DuckDBAgentFileIdentity] = [:]
+        let available = profiles().filter { profile in
+            guard eligible(profile) else { return false }
+            guard profile.engine == .duckdb else { return true }
+            guard let path = profile.duckdb?.path, let lease = DuckDBAgentFileLease.open(at: path) else { return false }
+            witnesses[profile.id] = lease.identity
+            return true
+        }
         guard !available.isEmpty else { return failure(request, "No supported connection profiles are available.") }
         pending.insert(clientID)
         let task = Task { @MainActor in await self.approve(name, available) }
@@ -141,20 +149,31 @@ final class AgentAccessCoordinator: ObservableObject {
             return failure(request, "Agent access was not approved.")
         }
         let current = profiles()
-        let approved = available.filter { selected[$0.id] != nil && current.contains($0) }
+        var leases: [UUID: DuckDBAgentFileLease] = [:]
+        let approved = available.filter { profile in
+            guard selected[profile.id] != nil, isCurrent(profile, among: current) else { return false }
+            guard profile.engine == .duckdb else { return true }
+            guard let path = profile.duckdb?.path, let lease = DuckDBAgentFileLease.open(at: path),
+                  lease.identity == witnesses[profile.id] else { return false }
+            leases[profile.id] = lease
+            return true
+        }
         guard !approved.isEmpty else {
             recordRetired(clientID)
             return failure(request, "No unchanged connection profiles were approved.")
         }
         let snapshots = Dictionary(uniqueKeysWithValues: approved.map { ($0.id, $0) })
-        let writes = Dictionary(uniqueKeysWithValues: approved.map { ($0.id, selected[$0.id] == true && !$0.policy.readOnly) })
-        grants[clientID] = Grant(name: name, profiles: snapshots, writes: writes)
+        let writes = Dictionary(uniqueKeysWithValues: approved.map {
+            ($0.id, $0.engine != .duckdb && selected[$0.id] == true && !$0.policy.readOnly)
+        })
+        grants[clientID] = Grant(name: name, profiles: snapshots, writes: writes, duckDBFiles: leases)
         publishClients()
         return connections(clientID, request)
     }
 
     private func eligible(_ profile: SavedConnection) -> Bool {
-        DatabaseEngine.availableCases.contains(profile.engine) && profile.engine != .duckdb && profile.passwordCommand == nil
+        DatabaseEngine.availableCases.contains(profile.engine) && profile.passwordCommand == nil &&
+            (profile.engine != .duckdb || profile.settings(password: "").hasValidNativeFields)
     }
 
     private func connections(_ clientID: UUID, _ request: AgentRequest) -> AgentResponse {
@@ -164,20 +183,33 @@ final class AgentAccessCoordinator: ObservableObject {
             return AgentConnection(id: $0.id.uuidString, name: $0.name, engine: $0.engine.rawValue,
                 readOnly: readOnly,
                 queryLanguage: $0.engine == .mongodb ? "mongodb-json" : $0.engine == .cassandra ? "cql" : "sql",
-                readOnlyEnforcement: readOnly ? ([.postgresql, .mysql, .mariadb, .sqlite].contains($0.engine) ? "localAndServer" : "local") : "off")
+                readOnlyEnforcement: readOnly ? ([.postgresql, .mysql, .mariadb, .sqlite, .duckdb].contains($0.engine) ? "localAndServer" : "local") : "off")
         }
         return AgentResponse(id: request.id, ok: true, connections: entries)
     }
 
     private func valid(_ clientID: UUID, profile: SavedConnection, operation: Operation? = nil) -> Bool {
         !stopped && !retired.contains(clientID) && operation?.cancelled != true &&
-            grants[clientID]?.profiles[profile.id] == profile && profiles().contains(profile)
+            grants[clientID]?.profiles[profile.id] == profile && isCurrent(profile, among: profiles())
+    }
+
+    private func isCurrent(_ profile: SavedConnection, among current: [SavedConnection]) -> Bool {
+        current.contains { $0 == profile && sameFileSelection(profile, path: $0.duckdb?.path) }
+    }
+
+    private func sameFileSelection(_ profile: SavedConnection, path: String?) -> Bool {
+        if profile.engine != .duckdb { return true }
+        guard let savedPath = profile.duckdb?.path, let path else { return false }
+        return savedPath.utf8.elementsEqual(path.utf8)
     }
 
     private func run(_ clientID: UUID, _ request: AgentRequest, auditContext: AuditContext) async -> AgentResponse {
         guard let profileID = request.profileId.flatMap(UUID.init(uuidString:)),
               let profile = grants[clientID]?.profiles[profileID], valid(clientID, profile: profile) else {
             return failure(request, "This connection is not available to this agent.")
+        }
+        if profile.engine == .duckdb && request.method == "command" {
+            return failure(request, "Shared DuckDB profiles support read queries and catalog listings.")
         }
         let limit = request.maxRows ?? 100, timeout = request.timeoutSeconds ?? 30
         guard (1...1_000).contains(limit), (1...60).contains(timeout),
@@ -221,7 +253,12 @@ final class AgentAccessCoordinator: ObservableObject {
         }
         do {
             guard var connection = try await settings(profile), valid(clientID, profile: profile, operation: operation),
-                  profile.matches(connection) else { throw AgentFailure() }
+                  profile.matches(connection), connection.duckdbFileIdentity == nil else { throw AgentFailure() }
+            if profile.engine == .duckdb {
+                guard let identity = grants[clientID]?.duckDBFiles[profileID]?.identity, let path = connection.duckdb?.path,
+                      sameFileSelection(profile, path: path), DuckDBAgentFileLease.open(at: path)?.identity == identity else { throw AgentFailure() }
+                connection.duckdbFileIdentity = identity
+            }
             connection.policy.readOnly = catalog != nil || profile.policy.readOnly || grants[clientID]?.writes[profileID] != true
             auditContext.permission = connection.policy.readOnly ? "read" : "write"
             let backend = try await backendFactory()
@@ -233,6 +270,14 @@ final class AgentAccessCoordinator: ObservableObject {
             operation.sessionID = connected.sessionId
             guard let sessionID = operation.sessionID, valid(clientID, profile: profile, operation: operation) else {
                 await close(operation); throw AgentFailure()
+            }
+            if profile.engine == .duckdb {
+                let required: Set<String> = catalog == nil
+                    ? ["execute", "operationAssessment", "executionPolicy", NativeValue.capability]
+                    : ["catalog", DuckDBCatalogAdmission.catalogCapability]
+                guard connected.engine == .duckdb, connected.transactionStatus == .idle,
+                      required.union(["serverReadOnly", DuckDBAgentFileIdentity.capability])
+                        .isSubset(of: Set(connected.capabilities ?? [])) else { throw AgentFailure() }
             }
             var command: BackendCommand
             if let catalog {
@@ -273,6 +318,9 @@ final class AgentAccessCoordinator: ObservableObject {
                       let authorization = assessment.authorization else { throw AgentFailure() }
                 // The helper assesses every engine; PostgreSQL/MySQL also install server readonly.
                 if connection.policy.readOnly && assessment.operations[0].kind != "read" { throw AgentFailure() }
+                if profile.engine == .duckdb {
+                    guard assessment.decision == "allow", assessment.operations[0].statements[0].kind == "read" else { throw AgentFailure() }
+                }
                 operation.mayWrite = assessment.operations[0].kind != "read"
                 if assessment.decision == "confirm" {
                     var effectiveProfile = profile; effectiveProfile.policy = connection.policy
@@ -285,6 +333,10 @@ final class AgentAccessCoordinator: ObservableObject {
                 }
                 command = .execute(sessionId: sessionID, queryId: queryID, sql: sql)
                 command.authorization = authorization
+                if profile.engine == .duckdb {
+                    command.stream = nil
+                    command.resultValues = NativeValue.format
+                }
             }
             guard valid(clientID, profile: profile, operation: operation) else { throw AgentFailure() }
             operation.submitted = true
@@ -292,6 +344,16 @@ final class AgentAccessCoordinator: ObservableObject {
             operation.completed = true
             guard valid(clientID, profile: profile, operation: operation), reply.type == "query.result",
                   reply.sessionId == sessionID, reply.queryId == queryID else { throw AgentFailure() }
+            if profile.engine == .duckdb {
+                guard reply.connected != false, reply.transactionStatus == .idle, reply.resultSets == nil,
+                      let columns = reply.columns, !columns.isEmpty,
+                      columns.allSatisfy({ $0.engine == .duckdb }) else { throw AgentFailure() }
+                if catalog == nil {
+                    guard let native = reply.nativeValues, native.allSatisfy({ row in
+                        zip(row, columns).allSatisfy { $0.engine == "duckdb" && $0.nativeType == $1.nativeType }
+                    }) else { throw AgentFailure() }
+                }
+            }
             let response = try bounded(reply, request: request, limit: limit)
             await close(operation)
             guard valid(clientID, profile: profile, operation: operation) else { throw AgentFailure() }

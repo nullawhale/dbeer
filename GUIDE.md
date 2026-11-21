@@ -44,6 +44,14 @@ grid displays up to 200 rows per page. Tables with an eligible primary key can
 open additional pages. Views and keyless tables display their first page.
 Data editing, custom browse filters and backups are outside this preview.
 
+You can also share a DuckDB profile with a connected MCP client. DBeer limits
+the grant to the approved file and allows single read-only SQL queries and
+bounded schema, table and column metadata. The helper verifies that it opened
+the same native file before returning data. If the file is replaced, share a
+new profile or approve the current file again. Agent access requires a fresh
+native owner and can refuse files with an active WAL or other file descriptors
+it cannot attribute to the approved database.
+
 Disconnect before moving or replacing an open file. Choose a regular file with
 one filesystem name. DuckDB reserves `?` and `#` in connection paths. If another application holds
 a write lock, close it before opening the database in DBeer.

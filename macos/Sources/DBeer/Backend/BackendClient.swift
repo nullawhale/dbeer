@@ -5,7 +5,7 @@ import Foundation
 /// Keep this distinct from a malformed or oversized reply from the helper.
 enum BackendRequestError: LocalizedError, Sendable, Equatable {
     case cancelledBeforeDispatch, invalidCommand, duplicateRequest, frameTooLarge, encodingFailed, unsupportedSSHConfiguration, unsupportedPasswordCommand, unsupportedQueryParameters, unsupportedTableImport, unsupportedSessionMonitor, unsupportedDuckDB
-    case unsupportedDuckDBCreation
+    case unsupportedDuckDBCreation, unsupportedDuckDBAgentSharing
 
     var errorDescription: String? {
         let explanation: String
@@ -21,6 +21,7 @@ enum BackendRequestError: LocalizedError, Sendable, Equatable {
         case .unsupportedTableImport: explanation = "This helper does not support table import. Rebuild the matching app and helper."
         case .unsupportedDuckDB: explanation = "This helper does not support local read-only DuckDB connections."
         case .unsupportedDuckDBCreation: explanation = "This helper does not support creating local DuckDB files."
+        case .unsupportedDuckDBAgentSharing: explanation = "This helper does not support binding shared DuckDB files."
         case .unsupportedSessionMonitor: explanation = "This helper does not support the session monitor. Rebuild the matching app and helper."
         }
         return explanation + " The command was not sent."
@@ -98,6 +99,7 @@ actor BackendClient {
     private var ready = false
     private var duckDBCreateSupported = false
     private var duckDBReadOnlySupported = false
+    private var duckDBAgentFileIdentitySupported = false
     private var duckDBCatalogCapabilities: Set<String> = []
     private var capturedExportSupported = false
     private var sshTunnelsSupported = false
@@ -1482,6 +1484,13 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
+        if let connection = command.connection, connection.duckdbFileIdentity != nil {
+            guard command.type == "connect", connection.engine == .duckdb, connection.hasValidNativeFields,
+                  command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
+                throw BackendRequestError.invalidCommand
+            }
+            guard duckDBAgentFileIdentitySupported else { throw BackendRequestError.unsupportedDuckDBAgentSharing }
+        }
         if command.type == "duckdb.create" {
             guard let connection = command.connection, connection.engine == .duckdb, connection.hasValidNativeFields,
                   command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
@@ -1658,7 +1667,9 @@ actor BackendClient {
         }
         if command.type == "connect", reply.type == "connect.result", reply.engine == .duckdb {
             let capabilities = Set(reply.capabilities ?? [])
+            let expectsAgentIdentity = command.connection?.duckdbFileIdentity != nil
             guard capabilities.contains(duckDBReadOnlyCapability),
+                  capabilities.contains(DuckDBAgentFileIdentity.capability) == expectsAgentIdentity,
                   capabilities.intersection(DuckDBCatalogAdmission.capabilities).isSubset(of: duckDBCatalogCapabilities) else {
                 fail(BackendTransportError(.invalidMessage))
                 return
@@ -1838,6 +1849,7 @@ actor BackendClient {
         if reply.type == "hello.ack" {
             duckDBCreateSupported = reply.capabilities?.contains(duckDBCreateCapability) == true
             duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
+            duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.capabilities)
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
             sshTunnelsSupported = reply.capabilities?.contains("sshTunnelsV1") == true

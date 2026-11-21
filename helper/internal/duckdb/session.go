@@ -37,10 +37,11 @@ var instances = struct {
 }{byFile: make(map[fileIdentity]*localInstance), byPath: make(map[string]fileIdentity)}
 
 type Session struct {
-	conn     db.Connection
-	selected string
-	resolved string
-	identity fileIdentity
+	conn                  db.Connection
+	selected              string
+	resolved              string
+	identity              fileIdentity
+	agentIdentityVerified bool
 }
 
 func Available() bool { return true }
@@ -114,7 +115,7 @@ func openReadOnly(path string) (db.Database, error) {
 	return database, nil
 }
 
-func acquire(ctx context.Context, path string, identity fileIdentity) (db.Connection, error) {
+func acquire(ctx context.Context, path string, identity fileIdentity, attest bool) (db.Connection, error) {
 	instances.Lock()
 	defer instances.Unlock()
 	var conn db.Connection
@@ -127,6 +128,17 @@ func acquire(ctx context.Context, path string, identity fileIdentity) (db.Connec
 	instance := instances.byFile[identity]
 	if instance != nil && instance.path != path {
 		return conn, errors.New("The selected DuckDB file moved. Disconnect its existing sessions and choose it again.")
+	}
+	var before map[int32]duckDBRegularDescriptor
+	if attest {
+		if instance != nil {
+			return conn, errors.New("Agent access requires a fresh native DuckDB owner.")
+		}
+		var err error
+		before, err = captureDuckDBRegularDescriptors()
+		if err != nil {
+			return conn, errors.New("Cannot verify the DuckDB file for agent access.")
+		}
 	}
 	if instance == nil {
 		database, err := openReadOnly(path)
@@ -141,6 +153,14 @@ func acquire(ctx context.Context, path string, identity fileIdentity) (db.Connec
 			db.Close(&instance.database)
 		}
 		return conn, errors.New("Cannot start a session on the selected DuckDB file.")
+	}
+	if attest {
+		after, err := captureDuckDBRegularDescriptors()
+		if err != nil || !attestDuckDBNativeOpen(before, after, identity) {
+			db.Disconnect(&conn)
+			db.Close(&instance.database)
+			return conn, errors.New("Cannot verify the DuckDB file for agent access.")
+		}
 	}
 	instance.owners++
 	instances.byFile[identity] = instance
@@ -160,11 +180,18 @@ func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, e
 	if err := validateNativeFilePath(path); err != nil {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
-	conn, err := acquire(ctx, path, identity)
+	attest := settings.DuckDBFileIdentity != nil
+	if attest {
+		device, inode, valid := settings.DuckDBFileIdentity.Numbers()
+		if !valid || device != uint32(identity.device) || inode != identity.inode {
+			return nil, &adapter.ConnectionError{Category: "conflict", Message: "The DuckDB file approved for agent access changed."}
+		}
+	}
+	conn, err := acquire(ctx, path, identity, attest)
 	if err != nil {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
-	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity}
+	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest}
 	if !session.sameFile() {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "conflict", Message: "The selected DuckDB file changed while opening it."}
@@ -194,6 +221,10 @@ func (s *Session) SetReadOnly(ctx context.Context, readOnly bool) error {
 		return errors.New("Cannot verify the DuckDB read-only and external-access settings.")
 	}
 	return ctx.Err()
+}
+
+func (s *Session) AgentFileIdentityVerified() bool {
+	return s.conn.Ptr != nil && s.agentIdentityVerified
 }
 
 func (s *Session) TransactionStatus() string { return "idle" }

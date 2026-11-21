@@ -15,6 +15,12 @@ func (connection Connection) CassandraConsistency() string {
 }
 
 func (connection Connection) Valid() bool {
+	if identity := connection.DuckDBFileIdentity; identity != nil {
+		_, _, valid := identity.Numbers()
+		if !valid || connection.DatabaseEngine() != "duckdb" || connection.Policy == nil || !connection.Policy.ReadOnly {
+			return false
+		}
+	}
 	if connection.DatabaseEngine() == "duckdb" {
 		return connection.DuckDB != nil && connection.DuckDB.Valid() && connection.SQLite == nil && connection.MongoDB == nil &&
 			connection.Host == "" && connection.Port == 0 && connection.Database == "" && connection.User == "" &&

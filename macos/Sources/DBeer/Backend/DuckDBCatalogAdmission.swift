@@ -17,7 +17,8 @@ enum DuckDBCatalogAdmission {
         case "objects":
             return tableOrView && request.schema?.isEmpty == false && request.object == nil && request.page == nil
         case "columns", "keys", "foreignKeys", "definition", "name", "select":
-            return tableOrView && request.schema?.isEmpty == false && request.object?.isEmpty == false && request.page == nil
+            return (tableOrView || request.kind == "columns" && request.objectKind == nil) &&
+                request.schema?.isEmpty == false && request.object?.isEmpty == false && request.page == nil
         case "browse":
             return capabilities.contains(browseCapability) && tableOrView && request.schema?.isEmpty == false &&
                 request.object?.isEmpty == false && (0...1_000_000).contains(request.page ?? 0)

@@ -9,6 +9,8 @@
   catalog, inspect definitions and keys, and open bounded table or view data.
 - Stream DuckDB query results with client backpressure and preserve original
   JSON text, variable-length lists and ordered maps within the result limits.
+- Read explicitly shared DuckDB files through MCP with a native file identity
+  check and read-only catalog and query scopes.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

@@ -636,6 +636,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if engine == "duckdb" {
+						if witnessed, ok := physical.(interface{ AgentFileIdentityVerified() bool }); ok &&
+							pending.Connection != nil && pending.Connection.DuckDBFileIdentity != nil && witnessed.AgentFileIdentityVerified() {
+							response.Capabilities = append(response.Capabilities, protocol.DuckDBAgentFileIdentityCapability)
+						}
 						if _, ok := physical.(adapter.DuckDBCatalogSession); ok {
 							response.Capabilities = append(response.Capabilities, "catalog", protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability)
 						}
