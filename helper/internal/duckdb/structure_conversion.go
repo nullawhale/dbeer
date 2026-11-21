@@ -11,7 +11,7 @@ import (
 	db "github.com/duckdb/duckdb-go-bindings"
 )
 
-const reviewedPayloadConversionShape = reviewedBigintTableColumns + `
+const reviewedPlainPayloadFilters = `
 	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
 	                  WHERE k.constraint_type <> 'PRIMARY KEY' AND NOT
 	                    (k.constraint_type = 'NOT NULL' AND system.main.len(k.constraint_column_indexes) = 1
@@ -30,7 +30,11 @@ const reviewedPayloadConversionShape = reviewedBigintTableColumns + `
 	                  WHERE v.database_oid = t.database_oid AND NOT v.internal)
 	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_functions() f
 	                  WHERE f.database_name = t.database_name AND NOT f.internal
-	                     AND f.function_type IN ('macro','table_macro'))` + reviewedBigintNoForeignReferences
+	                     AND f.function_type IN ('macro','table_macro'))`
+
+const reviewedPayloadConversionShape = reviewedBigintTableColumns + reviewedPlainPayloadFilters + reviewedBigintNoForeignReferences
+
+const reviewedPayloadAppendShape = reviewedBigintTableColumns + reviewedPlainPayloadFilters + reviewedBigintNoForeignReferencesFilter + ` ORDER BY c.column_index LIMIT 4`
 
 const reviewedPayloadRows = 1000
 const widenedDuckDBPayloadType = "DECIMAL(38,0)"
@@ -57,17 +61,31 @@ func (state reviewedPayloadState) digest() string {
 }
 
 func (s *Session) observeReviewedPayload(ctx context.Context, target tableedit.Target, nativeType string) (reviewedPayloadState, error) {
+	return s.observeReviewedPayloadWithAppend(ctx, target, nativeType, "")
+}
+
+func (s *Session) observeReviewedPayloadWithAppend(ctx context.Context, target tableedit.Target, nativeType, appended string) (reviewedPayloadState, error) {
 	var state reviewedPayloadState
 	if !s.sameFile() || !target.Valid() || target.Create || target.Reconcile || target.Schema != "main" {
 		return state, tableedit.ErrUnsupported
 	}
-	proof, err := s.reviewedPayloadTable(ctx, target.Schema, target.Table, reviewedPayloadConversionShape, nativeType, true)
+	shape := reviewedPayloadConversionShape
+	if appended != "" {
+		shape = reviewedPayloadAppendShape
+	}
+	proof, err := s.reviewedPayloadTableWithAppend(ctx, target.Schema, target.Table, shape, nativeType, true, appended)
 	if err != nil {
 		return state, err
 	}
 	qualified := catalogRelation{database: proof.target.Catalog}.name(target.Schema, target.Table, true)
 	key, value := quoteCatalogIdentifier(proof.target.Key), quoteCatalogIdentifier(proof.target.Value)
-	_, rows, err := s.catalogQuery(ctx, "SELECT "+key+",CAST("+value+" AS VARCHAR) FROM "+qualified+" ORDER BY "+key+" LIMIT 1001")
+	projection := key + ",CAST(" + value + " AS VARCHAR)"
+	count := 2
+	if appended != "" {
+		projection += "," + quoteCatalogIdentifier(appended)
+		count++
+	}
+	_, rows, err := s.catalogQuery(ctx, "SELECT "+projection+" FROM "+qualified+" ORDER BY "+key+" LIMIT 1001")
 	if err != nil {
 		return state, err
 	}
@@ -76,7 +94,7 @@ func (s *Session) observeReviewedPayload(ctx context.Context, target tableedit.T
 	}
 	state.table, state.rows = proof, make([]reviewedPayloadRow, 0, len(rows))
 	for _, row := range rows {
-		if len(row) != 2 {
+		if len(row) != count || appended != "" && row[2] != nil {
 			return reviewedPayloadState{}, tableedit.ErrUnsupported
 		}
 		primary, keyValid := row[0].(int64)
@@ -90,10 +108,14 @@ func (s *Session) observeReviewedPayload(ctx context.Context, target tableedit.T
 }
 
 func (s *Session) readReviewedPayload(ctx context.Context, target tableedit.Target, nativeType string) (reviewedPayloadState, error) {
+	return s.readReviewedPayloadWithAppend(ctx, target, nativeType, "")
+}
+
+func (s *Session) readReviewedPayloadWithAppend(ctx context.Context, target tableedit.Target, nativeType, appended string) (reviewedPayloadState, error) {
 	var state reviewedPayloadState
 	var err error
 	result := s.withReadOnlyTransaction(ctx, protocol.Command{}, func() protocol.Response {
-		state, err = s.observeReviewedPayload(ctx, target, nativeType)
+		state, err = s.observeReviewedPayloadWithAppend(ctx, target, nativeType, appended)
 		if err != nil {
 			return protocol.Response{Type: "error"}
 		}

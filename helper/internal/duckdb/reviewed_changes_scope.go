@@ -32,12 +32,13 @@ const reviewedBigintTableColumns = visibleCatalogRelations + `, target AS (
 	CROSS JOIN primary_column p
 	WHERE NOT c.internal`
 
-const reviewedBigintNoForeignReferences = `
+const reviewedBigintNoForeignReferencesFilter = `
 	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_constraints() k
 	                  WHERE k.database_oid = t.database_oid AND k.schema_oid = t.schema_oid
 	                    AND k.constraint_type = 'FOREIGN KEY'
-	                    AND system.main.lower(k.referenced_table) = system.main.lower(t.name))
-	ORDER BY c.column_index LIMIT 3`
+	                    AND system.main.lower(k.referenced_table) = system.main.lower(t.name))`
+
+const reviewedBigintNoForeignReferences = reviewedBigintNoForeignReferencesFilter + ` ORDER BY c.column_index LIMIT 3`
 
 const reviewedChangeShape = reviewedBigintTableColumns + `
 	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
@@ -70,6 +71,10 @@ func (s *Session) reviewedBigintTable(ctx context.Context, schema, table, shape 
 }
 
 func (s *Session) reviewedPayloadTable(ctx context.Context, schema, table, shape, payloadType string, nullableValue bool) (reviewedChangeTable, error) {
+	return s.reviewedPayloadTableWithAppend(ctx, schema, table, shape, payloadType, nullableValue, "")
+}
+
+func (s *Session) reviewedPayloadTableWithAppend(ctx context.Context, schema, table, shape, payloadType string, nullableValue bool, appended string) (reviewedChangeTable, error) {
 	var proof reviewedChangeTable
 	if !s.SupportsReviewedChanges() || !validReviewedChangeName(schema) || !validReviewedChangeName(table) {
 		return proof, errReviewedChangeShape
@@ -78,12 +83,27 @@ func (s *Session) reviewedPayloadTable(ctx context.Context, schema, table, shape
 	if err != nil {
 		return proof, err
 	}
-	if len(rows) != 2 || len(rows[0]) != 12 || len(rows[1]) != 12 {
+	count := 2
+	if appended != "" {
+		count = 3
+	}
+	if len(rows) != count {
 		return proof, errReviewedChangeShape
 	}
-	a, b := rows[0], rows[1]
-	for i := range 7 {
-		if a[i] != b[i] {
+	for _, row := range rows {
+		if len(row) != 12 {
+			return proof, errReviewedChangeShape
+		}
+		for i, field := range row[:7] {
+			if field != rows[0][i] {
+				return proof, errReviewedChangeShape
+			}
+		}
+	}
+	a := rows[0]
+	if appended != "" {
+		column := rows[2]
+		if column[7] != appended || column[8] != "BIGINT" || column[9] != true || column[10] != true || column[11] != false {
 			return proof, errReviewedChangeShape
 		}
 	}
@@ -96,7 +116,7 @@ func (s *Session) reviewedPayloadTable(ctx context.Context, schema, table, shape
 	}
 	proof.databaseOID, proof.schemaOID, proof.tableOID = databaseOID, schemaOID, tableOID
 	proof.key = -1
-	for i, row := range rows {
+	for i, row := range rows[:2] {
 		name, ok := row[7].(string)
 		isKey, keyKnown := row[11].(bool)
 		expectedType := payloadType

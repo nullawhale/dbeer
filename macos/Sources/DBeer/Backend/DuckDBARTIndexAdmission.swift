@@ -25,7 +25,7 @@ enum DuckDBARTIndexAdmission {
     static func validBaselineShape(_ baseline: StructureBaseline, removing: Bool = false) -> Bool {
         guard baseline.engine == "duckdb", target(baseline.target), let catalog = baseline.duckDBCatalog,
               (1...256).contains(catalog.utf8.count), !catalog.utf8.contains(0),
-              baseline.duckDBARTIndexTableIdentity.map(StructureBaseline.digest) == true, baseline.duckDBPayloadWidenTableIdentity == nil,
+              baseline.duckDBARTIndexTableIdentity.map(StructureBaseline.digest) == true, baseline.duckDBPayloadWidenTableIdentity == nil, baseline.duckDBColumnAppendTableIdentity == nil,
               baseline.advanced == nil, baseline.dependencyProof == false,
               baseline.limitations == [removing ? dropLimitation : limitation],
               baseline.mariaDBNumericRebuildAvailable == nil, baseline.mariaDBMixedRebuildAvailable == nil,
@@ -120,6 +120,7 @@ enum DuckDBStructureScope: String {
     case artIndex = "duckdbARTIndex"
     case artIndexDrop = "duckdbARTIndexDrop"
     case payloadWiden = "duckdbPayloadWiden"
+    case columnAppend = "duckdbColumnAppend"
 
     var capability: String {
         switch self {
@@ -127,6 +128,7 @@ enum DuckDBStructureScope: String {
         case .artIndex: DuckDBARTIndexAdmission.capability
         case .artIndexDrop: DuckDBARTIndexAdmission.dropCapability
         case .payloadWiden: DuckDBPayloadWidenAdmission.capability
+        case .columnAppend: DuckDBColumnAppendAdmission.capability
         }
     }
 
@@ -136,7 +138,11 @@ enum DuckDBStructureScope: String {
     }
 
     func target(_ target: StructureTarget) -> Bool {
-        self == .table ? DuckDBStructureCreateAdmission.target(target) : DuckDBARTIndexAdmission.target(target)
+        switch self {
+        case .table: DuckDBStructureCreateAdmission.target(target)
+        case .columnAppend: DuckDBColumnAppendAdmission.target(target)
+        default: DuckDBARTIndexAdmission.target(target)
+        }
     }
 
     func admitsLoad(_ baseline: StructureBaseline) -> Bool {
@@ -146,6 +152,7 @@ enum DuckDBStructureScope: String {
         case .artIndex: return baseline.indexes == [] && DuckDBARTIndexAdmission.validBaselineShape(baseline)
         case .artIndexDrop: return DuckDBARTIndexAdmission.admitsDropLoad(baseline)
         case .payloadWiden: return DuckDBPayloadWidenAdmission.admitsLoad(baseline)
+        case .columnAppend: return DuckDBColumnAppendAdmission.admitsLoad(baseline)
         }
     }
 
@@ -155,6 +162,7 @@ enum DuckDBStructureScope: String {
         case .artIndex: DuckDBARTIndexAdmission.validDraft(draft, for: baseline)
         case .artIndexDrop: DuckDBARTIndexAdmission.validDropDraft(draft, for: baseline)
         case .payloadWiden: DuckDBPayloadWidenAdmission.validDraft(draft, for: baseline)
+        case .columnAppend: DuckDBColumnAppendAdmission.validDraft(draft, for: baseline)
         }
     }
 
@@ -164,6 +172,7 @@ enum DuckDBStructureScope: String {
         case .artIndex: DuckDBARTIndexAdmission.matchesPlan(plan, draft, baseline)
         case .artIndexDrop: DuckDBARTIndexAdmission.matchesDropPlan(plan, draft, baseline)
         case .payloadWiden: DuckDBPayloadWidenAdmission.matchesPlan(plan, draft, baseline)
+        case .columnAppend: DuckDBColumnAppendAdmission.matchesPlan(plan, draft, baseline)
         }
     }
 
@@ -174,6 +183,7 @@ enum DuckDBStructureScope: String {
         case .artIndex: DuckDBARTIndexAdmission.observes(observed, target: target, draft: draft, original: original)
         case .artIndexDrop: DuckDBARTIndexAdmission.observesDrop(observed, target: target, draft: draft, original: original)
         case .payloadWiden: DuckDBPayloadWidenAdmission.observes(observed, target: target, draft: draft, original: original)
+        case .columnAppend: DuckDBColumnAppendAdmission.observes(observed, target: target, draft: draft, original: original)
         }
     }
 }

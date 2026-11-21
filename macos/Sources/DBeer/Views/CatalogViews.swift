@@ -230,6 +230,11 @@ struct CatalogBranchView: View {
         if workspace.canInspectDuckDBStorage(node) {
             menu.addCatalogAction("Inspect Storage…") { Task { await workspace.inspectDuckDBStorage(node) } }
         }
+        if workspace.canAppendDuckDBColumn(node) {
+            menu.addCatalogAction("Append Nullable BIGINT Column…") {
+                Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .columnAppend) }
+            }
+        }
         if workspace.canManagePhysicalStructure(node) {
             menu.addCatalogAction(PhysicalOperationLabels.title(for: workspace.services[node.profileID]?.engine) + "…") { workspace.openPhysicalStructure(node) }
         }

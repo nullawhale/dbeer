@@ -10,6 +10,8 @@
   Explain and Analyze actions.
 - Inspect the latest eligible DuckDB Estimate for a read-only ART index suggestion.
 - Inspect bounded row-group and segment storage for persistent DuckDB tables.
+- Append one nullable BIGINT column through reviewed DuckDB structure editing.
+- Open a reviewed DuckDB Create Table draft from a bound ER diagram.
 - Profile one scalar column from a fresh bounded read-only DuckDB snapshot
   on the original table connection.
 

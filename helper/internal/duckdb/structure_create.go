@@ -20,7 +20,7 @@ func (s *Session) SupportsReviewedStructureCreate() bool {
 }
 
 func (s *Session) SupportsRetainedStructureStatus() bool {
-	return s.managedStructure || s.managedARTIndexPurpose != "" || s.managedPayloadWiden || s.managedAtomicCreate
+	return s.managedStructure || s.managedARTIndexPurpose != "" || s.managedPayloadWiden || s.managedAtomicCreate || s.managedColumnAppend
 }
 
 func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (tableedit.Baseline, error) {

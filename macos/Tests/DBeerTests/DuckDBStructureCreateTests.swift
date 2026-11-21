@@ -198,12 +198,55 @@ struct DuckDBStructureCreateTests {
             let verified = try await workspace.catalog(.init(kind: "objects", schema: "main", objectKind: "table"), profileID: profile.id)
             #expect(verified.catalogRecords.contains { $0["name"] == "chosen" })
             await workspace.closeTableStructure()
+            try await verifyReviewedERCreate(workspace, diagram: diagram, graph: graph, original: selected)
+            #expect(decisions == 3)
         } catch {
             await workspace.closeTableStructure()
             await workspace.shutdown()
             throw error
         }
         await workspace.shutdown()
+    }
+
+    private func verifyReviewedERCreate(_ workspace: ApplicationWorkspace, diagram: SQLDocument,
+                                        graph: ERDiagramModel, original: ERTableID) async throws {
+        let profile = original.profileID
+        let action = ERStructureAction.create(profileID: profile, schema: "main")
+        #expect(workspace.erStructureUnavailableReason(diagram, action: .create(profileID: profile, schema: "temp")) != nil)
+        #expect(workspace.erStructureUnavailableReason(diagram, action: .edit(original)) != nil)
+        #expect(workspace.erStructureUnavailableReason(diagram, action: .addForeignKey(original)) != nil)
+        let invocation = try workspace.prepareERStructure(diagram, action: action)
+        await workspace.openERStructure(diagram, action: action)
+        let editor = try #require(workspace.structureEditor)
+        #expect(editor.create && editor.duckDBStructureScope == .table)
+        editor.table = "diagram table"
+        await editor.load()
+        _ = try #require(editor.baseline, Comment(rawValue: editor.error ?? "Diagram Create load failed"))
+        editor.draft = DuckDBStructureCreateAdmission.draft(primary: "diagram id", value: "measure")
+        await editor.preparePreview()
+        let plan = try #require(editor.preview, Comment(rawValue: editor.error ?? "Diagram Create preview failed"))
+        #expect(plan.sql == [#"CREATE TABLE "local example"."main"."diagram table" ("diagram id" BIGINT NOT NULL, "measure" BIGINT, PRIMARY KEY ("diagram id"));"#])
+
+        let pending = ERTableID(profileID: profile, schema: "main", name: "diagram table")
+        let unobserved = StructureOutcome(executionId: "unobserved", planId: plan.id, state: "applied",
+            steps: [.init(state: "applied")], refreshError: "The native comparison was unavailable.")
+        await workspace.refreshERStructureResult(invocation,
+            review: .init(outcome: unobserved, plan: plan, draft: editor.draft))
+        #expect(!graph.stored.tables.contains(pending) && graph.metadata[pending] == nil)
+
+        await editor.apply()
+        let receipt = try #require(editor.outcome, Comment(rawValue: editor.error ?? "Diagram Create apply failed"))
+        #expect(receipt.state == "applied" && receipt.observed?.target.table == pending.name)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while graph.metadata[pending]?.columnState.isAvailable != true, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(graph.stored.tables.contains(original) && graph.stored.tables.contains(pending))
+        #expect(graph.metadata[pending]?.columns.map(\.name) == ["diagram id", "measure"])
+        #expect(workspace.erDiagramContext(graph, profileID: profile) == invocation.context)
+        await editor.checkExecutionStatus()
+        #expect(editor.outcome == receipt)
+        await workspace.closeTableStructure()
     }
 
     private func settings(_ path: String, managed: Bool) -> ConnectionSettings {

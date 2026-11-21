@@ -62,6 +62,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private var restoredDraftDocument: StructureDraftDocument?
     private var sessionID: String?
     private var executionSessionID: String?
+    private var columnAppendExecutionBaseline: StructureBaseline?
     private var sessionNeedsReplacement = false
     private var queryID: String?
     private var cancelRequested = false
@@ -154,6 +155,12 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         guard let name = duckDBARTIndexToRemove, !isBusy, !closing, !invalidated, outcome == nil else { return }
         draft = selected ? DuckDBARTIndexAdmission.dropDraft(name: name) : initialDraft
     }
+    var isDuckDBColumnAppend: Bool { duckDBStructureScope == .columnAppend }
+    func setDuckDBAppendedColumnName(_ name: String) {
+        guard isDuckDBColumnAppend, baseline != nil, outcome == nil, !isBusy, !closing, !invalidated else { return }
+        draft = name.isEmpty ? initialDraft : DuckDBColumnAppendAdmission.draft(name: name)
+    }
+
     var isDuckDBPayloadWiden: Bool { duckDBStructureScope == .payloadWiden }
     var duckDBPayloadColumn: String? {
         guard isDuckDBPayloadWiden, let baseline, DuckDBPayloadWidenAdmission.admitsLoad(baseline) else { return nil }
@@ -553,6 +560,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             outcomeReview = nil
             outcome = nil
             executionSessionID = nil
+            columnAppendExecutionBaseline = nil
             draft = restoredDraftDocument?.draft ?? initialDraft
             restoredDraftDocument = nil
             fileNotice = nil
@@ -579,6 +587,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         guard sessionID == originalSession else { throw BackendTransportError(.invalidMessage) }
         sessionID = nil
         executionSessionID = nil
+        columnAppendExecutionBaseline = nil
         sessionNeedsReplacement = false
         operationSupport = nil
         try requireBinding()
@@ -701,6 +710,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             guard preview == plan, draft == reviewedDraft, authoringPermitted else { throw ExecutionPolicyError(message: "The draft changed. Prepare a fresh preview.") }
             isApplying = true
             executionSessionID = sessionID
+            if isDuckDBColumnAppend { columnAppendExecutionBaseline = baseline }
             let reply = try await request("apply", .init(apply: apply), authorization: authorization)
             guard reply.valid(for: "structure.apply.result"), let acknowledged = reply.outcome,
                   matchesExecution(acknowledged, plan: plan, executionID: apply.executionId) else {
@@ -810,7 +820,9 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         if plan.droppedTarget && profile.engine == .mariadb { return value.observed == nil }
         if let scope = duckDBStructureScope {
             guard let observed = value.observed else { return value.state == "applying" || value.refreshError?.isEmpty == false }
-            return value.state == "applied" && scope.observes(observed, target: plan.target, draft: outcomeReview?.draft ?? draft, original: baseline)
+            if scope == .columnAppend && columnAppendExecutionBaseline == nil { return false }
+            let original = columnAppendExecutionBaseline ?? baseline
+            return value.state == "applied" && scope.observes(observed, target: plan.target, draft: outcomeReview?.draft ?? draft, original: original)
         }
         guard let observed = value.observed else { return true }
         let reviewed = outcomeReview?.draft ?? draft

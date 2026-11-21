@@ -18,7 +18,7 @@ extension ApplicationWorkspace {
         let node = CatalogNode(profileID: action.profileID, name: action.table?.name ?? action.schema,
             kind: action.createsTable ? .schema : .object, schema: action.schema,
             object: action.table?.name ?? "", objectKind: action.createsTable ? "" : "table", engine: source.engine)
-        guard structureEditor == nil, canEditTableStructure(node) else {
+        guard structureEditor == nil, action.createsTable ? canCreateTableStructure(node) : canEditTableStructure(node) else {
             throw ERDiagramFailure("Close the current structure draft or finish the active profile operation before editing this table.")
         }
         return .init(documentID: document.id, source: source, context: context, action: action, model: model)
@@ -68,6 +68,12 @@ extension ApplicationWorkspace {
                 stopERDiagramSource(model, profileID: id, reason: "Structure execution has no terminal acknowledgement. Inspect the database and reconcile explicitly before another edit; diagram facts remain stale.")
             }
             return
+        }
+        if invocation.source.engine == .duckdb {
+            guard invocation.action.createsTable, review.plan.target.create, review.outcome.state == "applied",
+                  StructureTarget.sameIdentifier(review.plan.target.schema, invocation.action.schema),
+                  let observed = review.outcome.observed,
+                  DuckDBStructureCreateAdmission.observes(observed, target: review.plan.target, draft: review.draft) else { return }
         }
         // Capture the owners before the first read; unrelated navigation cannot redirect a refresh.
         let owners = documents.compactMap { document -> (SQLDocument, ERDiagramModel, UInt64)? in

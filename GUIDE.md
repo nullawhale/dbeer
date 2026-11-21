@@ -145,6 +145,11 @@ column and verifies the original table and its rows after commit. Use
 DBeer reviews the exact DROP INDEX and verifies that the index has gone
 from the original table after commit.
 
+Use **Append Nullable BIGINT Column…** on an eligible dependency-free
+two-column BIGINT table in an opted-in DuckDB profile. Review the exact column
+name and then confirm Apply. The transaction preserves the original rows and
+leaves the new column NULL for each existing row.
+
 Use **Widen BIGINT to DECIMAL** on an eligible table in an opted-in DuckDB
 file. The table has a BIGINT primary key, one nullable BIGINT value column,
 and up to 1,000 rows. Preview the conversion to DECIMAL(38,0) and review it

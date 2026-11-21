@@ -52,6 +52,11 @@ extension ApplicationWorkspace {
             canStartDuckDBStructure(node, scope: .payloadWiden)
     }
 
+    func canAppendDuckDBColumn(_ node: CatalogNode) -> Bool {
+        node.kind == .object && node.objectKind == "table" && StructureTarget.identifier(node.name) &&
+            canStartDuckDBStructure(node, scope: .columnAppend)
+    }
+
     private func canStartDuckDBStructure(_ node: CatalogNode, scope: DuckDBStructureScope) -> Bool {
         guard let service = services[node.profileID], service.engine == .duckdb else { return false }
         return canManageWorkspace && structureEditor == nil && tableImporter == nil && migrationComposer == nil &&
@@ -67,6 +72,7 @@ extension ApplicationWorkspace {
         case .artIndex: admitted = !create && canCreateDuckDBARTIndex(node)
         case .artIndexDrop: admitted = !create && canRemoveDuckDBARTIndex(node)
         case .payloadWiden: admitted = !create && canWidenDuckDBPayload(node)
+        case .columnAppend: admitted = !create && canAppendDuckDBColumn(node)
         case .table: admitted = false
         case nil: admitted = create ? canCreateTableStructure(node) : canEditTableStructure(node)
         }

@@ -28,7 +28,7 @@ enum DuckDBStructureCreateAdmission {
 
     static func validBaselineShape(_ baseline: StructureBaseline) -> Bool {
         guard let catalog = baseline.duckDBCatalog, (1...256).contains(catalog.utf8.count), !catalog.contains("\0"),
-              baseline.duckDBARTIndexTableIdentity == nil, baseline.duckDBPayloadWidenTableIdentity == nil,
+              baseline.duckDBARTIndexTableIdentity == nil, baseline.duckDBPayloadWidenTableIdentity == nil, baseline.duckDBColumnAppendTableIdentity == nil,
               baseline.target.schema == "main", baseline.target.reconcile == nil, baseline.advanced == nil, baseline.indexes == [],
               baseline.dependencyProof == false, baseline.limitations == [limitation],
               baseline.mariaDBNumericRebuildAvailable == nil, baseline.mariaDBMixedRebuildAvailable == nil,

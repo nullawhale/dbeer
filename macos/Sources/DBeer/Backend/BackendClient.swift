@@ -112,6 +112,7 @@ actor BackendClient {
     private var duckDBARTIndexDropSupported = false
     private var duckDBPayloadWidenSupported = false
     private var duckDBAtomicCreateMigrationSupported = false
+    private var duckDBColumnAppendSupported = false
     private var duckDBStructureCreateOwners: [String: DuckDBStructureCreateOwner] = [:]
     private var duckDBAtomicCreateMigrationOwners: [String: DuckDBAtomicCreateMigrationOwner] = [:]
     private var duckDBReviewedRowsSupported = false
@@ -1927,6 +1928,7 @@ actor BackendClient {
         case .artIndex: duckDBARTIndexSupported
         case .artIndexDrop: duckDBARTIndexDropSupported
         case .payloadWiden: duckDBPayloadWidenSupported
+        case .columnAppend: duckDBColumnAppendSupported
         }
     }
 
@@ -1948,6 +1950,7 @@ actor BackendClient {
                 reply.capabilities?.count == expected.count && capabilities == expected &&
                 reply.transactionStatus == .idle && reply.explainSupport == nil
         }
+        let columnAppend = capabilities.contains(DuckDBColumnAppendAdmission.capability)
         if let purpose = connection?.sessionPurpose, let scope = DuckDBStructureScope(rawValue: purpose) {
             return supportsDuckDBStructure(scope) && duckDBReviewedWritesSupported && reviewedWrites && !expectsAgentIdentity &&
                 reply.capabilities?.count == scope.dedicatedCapabilities.count &&
@@ -2005,6 +2008,7 @@ actor BackendClient {
             (!indexDrop || duckDBARTIndexDropSupported && ordinaryManaged) &&
             (!payloadWiden || duckDBPayloadWidenSupported && ordinaryManaged) &&
             (!atomicCreate || duckDBAtomicCreateMigrationSupported && ordinaryManaged) &&
+            (!columnAppend || duckDBColumnAppendSupported && ordinaryManaged) &&
             capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
@@ -2343,6 +2347,7 @@ actor BackendClient {
             duckDBARTIndexDropSupported = reply.capabilities?.contains(DuckDBARTIndexAdmission.dropCapability) == true
             duckDBPayloadWidenSupported = reply.capabilities?.contains(DuckDBPayloadWidenAdmission.capability) == true
             duckDBAtomicCreateMigrationSupported = reply.capabilities?.contains(DuckDBAtomicCreateMigrationAdmission.capability) == true
+            duckDBColumnAppendSupported = reply.capabilities?.contains(DuckDBColumnAppendAdmission.capability) == true
             duckDBReviewedRowsSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.negotiatedCapabilities)

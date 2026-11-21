@@ -51,6 +51,11 @@ struct TableStructureDraftFields: View {
                     }, set: { model.setDuckDBARTIndexRemoval($0) }))
                     .disabled(!canEdit)
                 }
+            } else if model.isDuckDBColumnAppend {
+                TextField("New nullable BIGINT column", text: Binding(get: { model.draft.columns.first?.name ?? "" }, set: {
+                    guard canEdit else { return }
+                    model.setDuckDBAppendedColumnName($0)
+                })).textFieldStyle(.roundedBorder).disabled(!canEdit)
             } else if model.isDuckDBPayloadWiden {
                 if let column = model.duckDBPayloadColumn {
                     LabeledContent("Column", value: column)

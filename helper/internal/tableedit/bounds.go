@@ -15,7 +15,8 @@ func ValidBaseline(b Baseline) bool {
 		if !validDuckDBStructureBaseline(b) {
 			return false
 		}
-	} else if b.DuckDBCatalog != "" || b.DuckDBPayloadWiden || b.DuckDBPayloadWidenTableIdentity != "" {
+	} else if b.DuckDBCatalog != "" || b.DuckDBPayloadWiden || b.DuckDBPayloadWidenTableIdentity != "" ||
+		b.DuckDBColumnAppend || b.DuckDBColumnAppendTableIdentity != "" {
 		return false
 	}
 	raw, e := json.Marshal(b)
@@ -66,6 +67,12 @@ func validDuckDBStructureBaseline(b Baseline) bool {
 	if b.Target.Schema != "main" || !IsDigest(b.Scope) || b.DuckDBCatalog == "" || len(b.DuckDBCatalog) > 256 ||
 		!utf8.ValidString(b.DuckDBCatalog) || strings.ContainsRune(b.DuckDBCatalog, 0) ||
 		b.Advanced != nil || b.DependencyProof {
+		return false
+	}
+	if b.DuckDBColumnAppend {
+		return validDuckDBColumnAppendBaseline(b)
+	}
+	if b.DuckDBColumnAppendTableIdentity != "" {
 		return false
 	}
 	if b.DuckDBPayloadWiden {

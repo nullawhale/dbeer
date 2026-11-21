@@ -58,6 +58,7 @@ type Session struct {
 	managedAtomicCreate    bool
 	managedARTIndexPurpose string
 	managedPayloadWiden    bool
+	managedColumnAppend    bool
 	managedChangesIdentity string
 	readOnlyActive         bool
 	valueSearch            bool
@@ -265,6 +266,7 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 		managedStructure:       settings.SessionPurpose == "structure",
 		managedAtomicCreate:    settings.SessionPurpose == protocol.DuckDBAtomicCreateMigrationPurpose,
 		managedPayloadWiden:    settings.SessionPurpose == protocol.DuckDBPayloadWidenPurpose,
+		managedColumnAppend:    settings.SessionPurpose == protocol.DuckDBColumnAppendPurpose,
 		managedChangesIdentity: instanceIdentity,
 		valueSearch:            settings.SessionPurpose == protocol.DuckDBValueSearchPurpose, captureSearchMatches: settings.DuckDBSearchMatches}
 	if !session.sameFile() {
@@ -281,6 +283,9 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 	}
 	if session.managedPayloadWiden {
 		return duckDBPayloadWidenOwner{session}, nil
+	}
+	if session.managedColumnAppend {
+		return duckDBColumnAppendOwner{session}, nil
 	}
 	return session, nil
 }

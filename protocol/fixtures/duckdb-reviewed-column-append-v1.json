@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "capability": "duckdbColumnAppendV1",
+  "connection": {
+    "type": "connect",
+    "requestId": "connect-append",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "sessionPurpose": "duckdbColumnAppend",
+      "duckdb": {
+        "path": "/synthetic/native append.duckdb",
+        "reviewedWrites": true
+      },
+      "policy": {
+        "environment": "development",
+        "readOnly": false
+      }
+    }
+  },
+  "load": {
+    "type": "structure.load",
+    "requestId": "load",
+    "sessionId": "reviewed-append-owner",
+    "queryId": "q-load",
+    "structure": {
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      }
+    }
+  },
+  "preview": {
+    "type": "structure.preview",
+    "requestId": "preview",
+    "sessionId": "reviewed-append-owner",
+    "queryId": "q-preview",
+    "structure": {
+      "baselineId": "baseline",
+      "draft": {
+        "columns": [
+          {
+            "name": "future\"value",
+            "type": {
+              "kind": "bigint"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "baseline": {
+    "id": "baseline",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "engine": "duckdb",
+    "duckDBCatalog": "native append",
+    "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+    "columns": [
+      {
+        "name": "id",
+        "nativeType": "BIGINT",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "payload",
+        "nativeType": "BIGINT",
+        "nullable": true,
+        "canModify": false
+      }
+    ],
+    "keys": [
+      {
+        "name": "PRIMARY",
+        "kind": "primary",
+        "columns": [
+          "id"
+        ],
+        "supported": false
+      }
+    ],
+    "indexes": [],
+    "dependencyProof": false,
+    "limitations": [
+      "Append one nullable BIGINT column with no default to a plain two-column table."
+    ],
+    "duckDBColumnAppendTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "plan": {
+    "id": "plan",
+    "baselineId": "baseline",
+    "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "sql": [
+      "ALTER TABLE \"native append\".\"main\".\"witness\" ADD COLUMN \"future\"\"value\" BIGINT;"
+    ],
+    "risks": [
+      "Existing rows receive NULL in the new column. Apply verifies the original table and exact values. BIGINT Grid editing is unavailable after the append."
+    ],
+    "destructive": false
+  },
+  "outcome": {
+    "executionId": "append-column",
+    "planId": "plan",
+    "state": "applied",
+    "steps": [
+      {
+        "state": "applied"
+      }
+    ],
+    "observed": {
+      "id": "observed",
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native append",
+      "fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "payload",
+          "nativeType": "BIGINT",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "future\"value",
+          "nativeType": "BIGINT",
+          "nullable": true,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "name": "PRIMARY",
+          "kind": "primary",
+          "columns": [
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [],
+      "dependencyProof": false,
+      "limitations": [
+        "Append one nullable BIGINT column with no default to a plain two-column table."
+      ],
+      "duckDBColumnAppendTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  },
+  "unknown": {
+    "executionId": "append-column",
+    "planId": "plan",
+    "state": "outcomeUnknown",
+    "steps": [
+      {
+        "state": "unknown"
+      }
+    ],
+    "refreshError": "Inspect the current DuckDB table separately to reconcile this retained result."
+  }
+}

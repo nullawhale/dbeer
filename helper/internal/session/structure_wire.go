@@ -15,6 +15,11 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		if b == nil {
 			return nil
 		}
+		if b.Engine == "duckdb" && b.DuckDBColumnAppend {
+			projected := *b
+			projected.DuckDBColumnAppendTableIdentity = b.NativeTargetID
+			return &projected
+		}
 		if b.Engine == "duckdb" && b.DuckDBPayloadWiden {
 			projected := *b
 			projected.DuckDBPayloadWidenTableIdentity = b.NativeTargetID

@@ -13,7 +13,7 @@ enum DuckDBPayloadWidenAdmission {
         guard baseline.engine == "duckdb", DuckDBARTIndexAdmission.target(baseline.target),
               let catalog = baseline.duckDBCatalog, (1...256).contains(catalog.utf8.count), !catalog.utf8.contains(0),
               baseline.duckDBPayloadWidenTableIdentity.map(StructureBaseline.digest) == true,
-              baseline.duckDBARTIndexTableIdentity == nil, baseline.advanced == nil,
+              baseline.duckDBARTIndexTableIdentity == nil, baseline.duckDBColumnAppendTableIdentity == nil, baseline.advanced == nil,
               baseline.mariaDBNumericRebuildAvailable == nil, baseline.mariaDBMixedRebuildAvailable == nil,
               baseline.mariaDBTimestampHistory == nil, baseline.mariaDBTimestampHistoryAppendAvailable == nil,
               baseline.dependencyProof == false, baseline.limitations == [limitation], baseline.indexes == [],
