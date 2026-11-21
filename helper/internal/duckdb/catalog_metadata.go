@@ -15,7 +15,7 @@ const duckDBMetadataRows = 10000
 const duckDBMetadataConsistency = "repeatableRead"
 
 func (s *Session) SupportsDuckDBCatalogMetadata() bool {
-	return s.conn.Ptr != nil && !s.managedWrites && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch
+	return s.conn.Ptr != nil && !s.managedWrites && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch && s.schemaWatch == nil
 }
 
 func (s *Session) DuckDBCatalogMetadataFileCurrent() bool {

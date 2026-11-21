@@ -30,7 +30,7 @@ func (s *Session) failure(ctx context.Context, c protocol.Command, category, mes
 }
 
 func (s *Session) SupportsDuckDBRunToFile() bool {
-	return s.conn.Ptr != nil && !s.managedWrites && !s.agentIdentityVerified && !s.valueSearch && !s.readOnlyActive
+	return s.conn.Ptr != nil && !s.managedWrites && !s.agentIdentityVerified && !s.valueSearch && s.schemaWatch == nil && !s.readOnlyActive
 }
 
 func (s *Session) Execute(ctx context.Context, c protocol.Command) protocol.Response {
@@ -51,7 +51,7 @@ func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adap
 		s.Close()
 		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), false)
 	}
-	if s.valueSearch || c.Type != "execute" || c.Export != nil &&
+	if s.valueSearch || s.schemaWatch != nil || c.Type != "execute" || c.Export != nil &&
 		(!s.SupportsDuckDBRunToFile() || !c.Export.ValidForDuckDBRunToFile() ||
 			c.ResultValues != protocol.NativeResultValuesFormat || sink == nil || c.Authorization == "") {
 		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)

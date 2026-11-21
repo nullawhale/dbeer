@@ -1,0 +1,23 @@
+{
+  "version": 6,
+  "capability": "duckdbSchemaWatchV1",
+  "connect": {
+    "type": "connect", "requestId": "scope",
+    "connection": {
+      "engine": "duckdb", "host": "", "port": 0, "database": "", "user": "", "password": "", "sslMode": "disable",
+      "sessionPurpose": "schemaWatch", "duckdbSchemaWatchSource": "original-managed-service",
+      "policy": {"environment": "development", "readOnly": true},
+      "duckdb": {"path": "/example/scope.duckdb"}
+    }
+  },
+  "poll": {
+    "type": "monitor.schema", "requestId": "poll", "sessionId": "dedicated-watch", "queryId": "selected",
+    "schemaObservation": {"action": "poll", "tables": [{"schema": "main", "name": "café"}]}
+  },
+  "observation": {
+    "engine": "duckdb", "action": "poll", "tables": [{"schema": "main", "name": "café"}],
+    "mode": "fingerprint", "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "observedAt": "2026-11-21T10:00:00Z", "installed": false, "canInstall": false, "canRemove": false,
+    "complete": true, "notices": ["Checks only selected persistent tables."]
+  }
+}

@@ -136,6 +136,9 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	switch command.Type {
 	case "execute", "operation.assess", "cancel", "disconnect":
 		return true
+	case "monitor.schema":
+		observer, ok := physical.(adapter.DuckDBSchemaObserver)
+		return ok && observer.SupportsDuckDBSchemaWatch() && command.ValidDuckDBSchemaWatchPoll()
 	case "catalog":
 		_, ok := physical.(adapter.DuckDBCatalogSession)
 		return ok && command.Catalog != nil
@@ -338,7 +341,19 @@ func (manager *Manager) run() {
 					continue
 				}
 				id := hex.EncodeToString(randomID[:])
-				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure", importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor", manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
+				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure", importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
+				if command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose {
+					source := owners[command.Connection.DuckDBSchemaWatchSource]
+					identity := source.schemaWatchSourceIdentity(command.Connection.DuckDB.Path)
+					if identity == "" {
+						if !emit(protocol.ErrorResponse(command, "capability", "The original managed DuckDB observation source is unavailable.")) {
+							return
+						}
+						continue
+					}
+					owner.schemaWatchSource = source
+					command.Connection.DuckDBSchemaWatchIdentity = identity
+				}
 				manager.controlMu.Lock()
 				owners[id] = owner
 				manager.controlMu.Unlock()
@@ -395,30 +410,33 @@ type owner struct {
 	mariaDBIntegerNarrowingLoaded       bool
 	mariaDBAutoIncrementEnableLoaded    bool
 
-	metadata           catalogmetadata.Store
-	structure          tableedit.Store
-	migration          tableedit.MigrationStore
-	physicalDDL        tableedit.PhysicalStore
-	structureOnly      bool
-	importOnly         bool
-	monitorOnly        bool
-	id                 string
-	manager            *Manager
-	commands           chan protocol.Command
-	shutdown           chan struct{}
-	routeMu            sync.Mutex
-	closing            bool
-	controlMu          sync.Mutex
-	activeQuery        string
-	activeCancel       context.CancelFunc
-	credit             *creditState
-	stopOnce           sync.Once
-	externalDisconnect *protocol.Command
-	stopRequested      bool
-	closedPhysical     bool
-	authMu             sync.Mutex
-	grant              *operationGrant
-	approvedExplainSQL string
+	metadata            catalogmetadata.Store
+	structure           tableedit.Store
+	migration           tableedit.MigrationStore
+	physicalDDL         tableedit.PhysicalStore
+	structureOnly       bool
+	importOnly          bool
+	monitorOnly         bool
+	schemaWatchSource   *owner
+	schemaWatchPath     string
+	schemaWatchIdentity string
+	id                  string
+	manager             *Manager
+	commands            chan protocol.Command
+	shutdown            chan struct{}
+	routeMu             sync.Mutex
+	closing             bool
+	controlMu           sync.Mutex
+	activeQuery         string
+	activeCancel        context.CancelFunc
+	credit              *creditState
+	stopOnce            sync.Once
+	externalDisconnect  *protocol.Command
+	stopRequested       bool
+	closedPhysical      bool
+	authMu              sync.Mutex
+	grant               *operationGrant
+	approvedExplainSQL  string
 }
 
 // Control is deliberately separate from ordinary routing and result queues.
@@ -574,6 +592,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 	connection := *connectCommand.Connection
 	engine := connection.DatabaseEngine()
 	managedDuckDBOwner := engine == "duckdb" && connection.DuckDB != nil && connection.DuckDB.ReviewedWrites
+	duckDBSchemaWatchOwner := engine == "duckdb" && connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose
 	duckDBValueSearchOwner := engine == "duckdb" && connection.SessionPurpose == protocol.DuckDBValueSearchPurpose
 	ordinaryDuckDBOwner := engine == "duckdb" && !managedDuckDBOwner && connection.SessionPurpose == "" && connection.DuckDBFileIdentity == nil
 	policy := protocol.ExecutionPolicy{Environment: "unspecified"}
@@ -614,7 +633,12 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					}
 				}
 			}
-			if owner.monitorOnly {
+			if duckDBSchemaWatchOwner {
+				observer, ok := physical.(adapter.DuckDBSchemaObserver)
+				if !ok || !observer.SupportsDuckDBSchemaWatch() {
+					err = &adapter.ConnectionError{Category: "capability", Message: "The dedicated DuckDB observer is unavailable."}
+				}
+			} else if owner.monitorOnly {
 				if _, ok := physical.(adapter.SessionMonitor); !ok {
 					err = &adapter.ConnectionError{Category: "capability", Message: "Session monitoring is unavailable for this adapter."}
 				}
@@ -642,6 +666,11 @@ func (owner *owner) run(connectCommand protocol.Command) {
 	transportFailed := false
 	for {
 		if stopping && !routingClosed {
+			if managedDuckDBOwner {
+				owner.controlMu.Lock()
+				owner.schemaWatchIdentity = ""
+				owner.controlMu.Unlock()
+			}
 			outgoing = append(outgoing, owner.closeRouting()...)
 			routingClosed = true
 		}
@@ -745,6 +774,16 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							outgoing = append(outgoing, response)
 							continue
 						}
+						if duckDBSchemaWatchOwner {
+							if owner.schemaWatchSource.schemaWatchSourceIdentity(connection.DuckDB.Path) != connection.DuckDBSchemaWatchIdentity {
+								outgoing = append(outgoing, protocol.ErrorResponse(pending, "conflict", "The original managed DuckDB observation source changed."))
+								stopping = true
+								continue
+							}
+							response.Capabilities = []string{"cancel", protocol.SchemaObservationCapability, protocol.DuckDBSchemaWatchCapability}
+							outgoing = append(outgoing, response)
+							continue
+						}
 						if duckDBValueSearchOwner {
 							search, ok := physical.(interface{ SupportsDuckDBValueSearch() bool })
 							if !ok || !search.SupportsDuckDBValueSearch() || !policy.ReadOnly || txStatus != "idle" {
@@ -759,6 +798,12 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							continue
 						}
 						if managedDuckDBOwner {
+							if origin, ok := physical.(interface{ DuckDBManagedSchemaWatchIdentity() string }); ok {
+								identity := origin.DuckDBManagedSchemaWatchIdentity()
+								owner.controlMu.Lock()
+								owner.schemaWatchPath, owner.schemaWatchIdentity = connection.DuckDB.Path, identity
+								owner.controlMu.Unlock()
+							}
 							response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
 								return capability == protocol.DuckDBReadOnlyCapability || capability == "serverReadOnly"
 							})
@@ -902,7 +947,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				outgoing = append(outgoing, response)
 				continue
 			}
-			if engine == "duckdb" && (duckDBValueSearchOwner && !command.ValidDuckDBValueSearchCommand() ||
+			if engine == "duckdb" && (duckDBSchemaWatchOwner && command.Type != "cancel" && command.Type != "disconnect" && !command.ValidDuckDBSchemaWatchPoll() ||
+				duckDBValueSearchOwner && !command.ValidDuckDBValueSearchCommand() ||
 				!duckDBAllowsCommand(physical, command) ||
 				hasDuckDBParameterIntent(command) &&
 					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" || !duckDBTypedParametersSupported(physical) || command.Export != nil) ||
@@ -1024,7 +1070,18 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						} else if isCatalogMetadata(command.Type) {
 							result <- operation{response: owner.runCatalogMetadata(ctx, physical, command)}
 						} else if command.Type == "monitor.schema" {
-							result <- operation{response: runSchemaObservation(ctx, physical, command, engine)}
+							isOriginal := func() bool {
+								return !duckDBSchemaWatchOwner || owner.schemaWatchSource.schemaWatchSourceIdentity(connection.DuckDB.Path) ==
+									connection.DuckDBSchemaWatchIdentity
+							}
+							var response protocol.Response
+							if isOriginal() {
+								response = runSchemaObservation(ctx, physical, command, engine)
+							}
+							if !isOriginal() {
+								response = protocol.ErrorResponse(command, "conflict", "The original managed DuckDB observation source changed.")
+							}
+							result <- operation{response: response}
 						} else if command.Type == "monitor.snapshot" {
 							result <- operation{response: runMonitor(ctx, physical, command, engine)}
 						} else if isStructure(command.Type) {

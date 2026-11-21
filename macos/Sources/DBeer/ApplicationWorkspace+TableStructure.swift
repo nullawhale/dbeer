@@ -227,7 +227,7 @@ extension ApplicationWorkspace {
                     for document in self.documents where document.profileID == profile.id { document.markQueryResultStale() }
                 }
                 self.recordStructureOutcome(profile.id, schema: review.plan.target.schema, table: review.plan.target.table,
-                    review: review, refreshMetadata: refresh)
+                    review: review, refreshMetadata: refresh, preserveSchemaObservation: observedCreate)
                 if observedCreate {
                     Task { @MainActor [weak self] in
                         guard current() else { return }

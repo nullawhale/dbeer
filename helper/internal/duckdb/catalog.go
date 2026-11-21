@@ -227,6 +227,9 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 	if s.valueSearch && !c.ValidDuckDBValueSearchCommand() {
 		return s.failure(ctx, c, "capability", "This DuckDB search owner accepts only bounded catalog reads.", false)
 	}
+	if s.schemaWatch != nil {
+		return s.failure(ctx, c, "capability", "This DuckDB owner accepts only selected schema observations.", false)
+	}
 	request := c.Catalog
 	if request == nil || !request.Valid() || request.Identity != "" || c.Export != nil || len(c.Parameters) != 0 ||
 		(request.ObjectKind != "" && request.ObjectKind != "table" && request.ObjectKind != "view") {

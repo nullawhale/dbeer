@@ -15,6 +15,13 @@ func (connection Connection) CassandraConsistency() string {
 }
 
 func (connection Connection) Valid() bool {
+	if connection.SessionPurpose == DuckDBSchemaWatchPurpose {
+		if connection.DatabaseEngine() != "duckdb" || !ValidID(connection.DuckDBSchemaWatchSource) {
+			return false
+		}
+	} else if connection.DuckDBSchemaWatchSource != "" {
+		return false
+	}
 	if identity := connection.DuckDBFileIdentity; identity != nil {
 		_, _, valid := identity.Numbers()
 		if !valid || connection.DatabaseEngine() != "duckdb" || connection.Policy == nil || !connection.Policy.ReadOnly {
@@ -28,7 +35,7 @@ func (connection Connection) Valid() bool {
 			connection.SSLRootCert == "" && connection.SSLMode == "disable" && len(connection.ContactPoints) == 0 &&
 			connection.LocalDatacenter == "" && connection.Consistency == "" &&
 			(connection.SessionPurpose == "" || connection.SessionPurpose == "structure" && connection.DuckDB.ReviewedWrites ||
-				connection.SessionPurpose == DuckDBValueSearchPurpose &&
+				(connection.SessionPurpose == DuckDBValueSearchPurpose || connection.SessionPurpose == DuckDBSchemaWatchPurpose) &&
 					connection.Policy != nil && connection.Policy.ReadOnly && connection.DuckDBFileIdentity == nil && !connection.DuckDB.ReviewedWrites) &&
 			(connection.Policy == nil || connection.Policy.Valid()) &&
 			(!connection.DuckDB.ReviewedWrites || connection.DuckDBFileIdentity == nil && connection.Policy != nil && !connection.Policy.ReadOnly)

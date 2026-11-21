@@ -15,7 +15,7 @@ import (
 // Only immutable ownership properties are read here. The Manager can gate a
 // queued request while the original owner is still processing another one.
 func (s *Session) SupportsDuckDBTypedParameters() bool {
-	return !s.managedWrites && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch
+	return !s.managedWrites && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch && s.schemaWatch == nil
 }
 
 func runRawTypedRead(ctx context.Context, conn db.Connection, sql string, parameters []protocol.QueryParameter,

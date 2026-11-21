@@ -17,7 +17,7 @@ import (
 var errDuckDBBrowseFilter = errors.New("This DuckDB filter does not match a supported stored column, comparison or exact value.")
 
 func (s *Session) SupportsDuckDBBrowseFilters() bool {
-	return s.conn.Ptr != nil && !s.agentIdentityVerified
+	return s.conn.Ptr != nil && !s.agentIdentityVerified && s.schemaWatch == nil
 }
 
 func (s *Session) compileBrowseFilters(ctx context.Context, relation catalogRelation, root protocol.CatalogFilterExpression) (string, []any, error) {

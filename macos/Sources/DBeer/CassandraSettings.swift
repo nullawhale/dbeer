@@ -21,6 +21,11 @@ enum CassandraSettings {
 
 extension ConnectionSettings {
     var hasValidNativeFields: Bool {
+        if sessionPurpose == DuckDBSchemaWatchAdmission.purpose {
+            guard engine == .duckdb, duckdbSchemaWatchSource.map(BackendMessage.validID) == true else { return false }
+        } else if duckdbSchemaWatchSource != nil {
+            return false
+        }
         if let identity = duckdbFileIdentity,
            engine != .duckdb || !identity.isValid || !policy.readOnly || duckdb?.reviewedWrites == true { return false }
         if engine.usesLocalDatabaseFile {
@@ -28,7 +33,8 @@ extension ConnectionSettings {
                 policy.readOnly == (duckdb?.reviewedWrites != true) &&
                 (sessionPurpose == nil || duckdbFileIdentity == nil &&
                  (sessionPurpose == "structure" && duckdb?.reviewedWrites == true ||
-                  sessionPurpose == DuckDBValueSearchAdmission.purpose && policy.readOnly))
+                  (sessionPurpose == DuckDBValueSearchAdmission.purpose || sessionPurpose == DuckDBSchemaWatchAdmission.purpose) &&
+                    policy.readOnly))
                 : sqlite?.isValid == true && duckdb == nil
             return validFile && host.isEmpty && port == 0 && database.isEmpty && user.isEmpty &&
                 password.isEmpty && passwordCommand == nil && ssh == nil && sslMode == "disable" && sslRootCert == nil &&

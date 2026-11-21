@@ -30,7 +30,7 @@ func (s *Session) PhysicalBackup(ctx context.Context, destination string) error 
 func (s *Session) reserveBackupOwner() (fileBackupOwner, func(), error) {
 	instances.Lock()
 	instance := instances.byFile[s.identity]
-	if s.conn.Ptr == nil || s.agentIdentityVerified || s.managedWrites || s.valueSearch || instance == nil || instance.owners != 1 || instance.backingUp || instance.path != s.resolved {
+	if s.conn.Ptr == nil || s.agentIdentityVerified || s.managedWrites || s.valueSearch || s.schemaWatch != nil || instance == nil || instance.owners != 1 || instance.backingUp || instance.path != s.resolved {
 		instances.Unlock()
 		return fileBackupOwner{}, nil, errBackupOwner
 	}

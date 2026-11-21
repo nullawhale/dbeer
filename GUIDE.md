@@ -61,6 +61,10 @@ Open **ER Diagram** from a connected DuckDB schema or table to build a diagram
 from declared foreign keys. The table picker searches the selected schema.
 Each source is bound to its saved local file and must be confirmed after a
 profile change.
+On a connected DuckDB profile with **Allow Reviewed Changes**, ER schema
+observation checks the selected tables through read-only snapshots on the
+original file. When a selected table changes, the diagram marks its metadata
+stale. Use **Build** to read the new definition.
 
 Use **Explain** on an ordinary read-only DuckDB query to see its estimated
 plan, including queries with supported typed parameters. **Analyze** asks for

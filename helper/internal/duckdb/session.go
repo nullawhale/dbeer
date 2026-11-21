@@ -30,6 +30,8 @@ type localInstance struct {
 	database               db.Database
 	path                   string
 	owners                 int
+	managedOwners          int
+	watchGeneration        uint64
 	backingUp              bool
 	backupFiles            backupSourceHandles
 	managedWrites          bool
@@ -54,6 +56,7 @@ type Session struct {
 	managedChangesIdentity string
 	readOnlyActive         bool
 	valueSearch            bool
+	schemaWatch            *duckDBSchemaWatchLease
 	changesReview          *reviewedChangeLease
 }
 
@@ -196,6 +199,9 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 		}
 	}
 	instance.owners++
+	if managedWrites {
+		instance.managedOwners++
+	}
 	instances.byFile[identity] = instance
 	instances.byPath[path] = identity
 	return conn, instance.managedChangesIdentity, nil
@@ -224,6 +230,9 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 	}
 	if err := validateNativeFilePath(path); err != nil {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
+	}
+	if settings.SessionPurpose == protocol.DuckDBSchemaWatchPurpose {
+		return attachDuckDBSchemaWatch(ctx, selected, path, identity, settings.DuckDBSchemaWatchIdentity)
 	}
 	attest := settings.DuckDBFileIdentity != nil
 	if attest {
@@ -258,6 +267,9 @@ func (s *Session) sameFile() bool {
 }
 
 func (s *Session) SetReadOnly(ctx context.Context, readOnly bool) error {
+	if readOnly && s.schemaWatch != nil {
+		return s.proveDuckDBSchemaWatch(ctx)
+	}
 	if !readOnly || s.managedWrites {
 		return errors.New("DuckDB sessions require native read-only access.")
 	}
@@ -274,7 +286,7 @@ func (s *Session) proveAccessMode(ctx context.Context) error {
 	stop := interruptRawRead(ctx, s.conn)
 	defer stop()
 	mode := "read_only"
-	if s.managedWrites {
+	if s.managedWrites || s.schemaWatch != nil {
 		mode = "read_write"
 	}
 	if !proveRawAccessMode(s.conn, mode) {
@@ -304,6 +316,12 @@ func (s *Session) Close() {
 	defer instances.Unlock()
 	instance := instances.byFile[s.identity]
 	instance.owners--
+	if s.managedWrites {
+		instance.managedOwners--
+		if instance.managedOwners == 0 {
+			instance.watchGeneration++
+		}
+	}
 	if instance.owners == 0 {
 		db.Close(&instance.database)
 		instance.backupFiles.close()

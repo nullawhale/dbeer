@@ -60,6 +60,7 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     var sqlite: SQLiteSettings?
     var duckdb: DuckDBSettings?
     var duckdbFileIdentity: DuckDBAgentFileIdentity?
+    var duckdbSchemaWatchSource: String?
 
     init(host: String, port: Int, database: String, user: String, password: String,
          sslMode: String, sslRootCert: String? = nil, engine: DatabaseEngine = .postgresql,
@@ -86,7 +87,7 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite, duckdb, duckdbFileIdentity
+        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite, duckdb, duckdbFileIdentity, duckdbSchemaWatchSource
     }
 
     init(from decoder: Decoder) throws {
@@ -95,6 +96,7 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
         sqlite = try values.decodeIfPresent(SQLiteSettings.self, forKey: .sqlite)
         duckdb = try values.decodeIfPresent(DuckDBSettings.self, forKey: .duckdb)
         duckdbFileIdentity = try values.decodeIfPresent(DuckDBAgentFileIdentity.self, forKey: .duckdbFileIdentity)
+        duckdbSchemaWatchSource = try values.decodeIfPresent(String.self, forKey: .duckdbSchemaWatchSource)
         mongodb = try values.decodeIfPresent(MongoDBSettings.self, forKey: .mongodb)
         ssh = try values.decodeIfPresent(SSHSettings.self, forKey: .ssh)
         engine = try values.decodeIfPresent(DatabaseEngine.self, forKey: .engine) ?? .postgresql

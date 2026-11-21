@@ -3847,7 +3847,8 @@ final class ApplicationWorkspace: ObservableObject {
         invalidateStructureMetadata(profileID)
     }
 
-    func recordStructureOutcome(_ profileID: UUID, schema: String, table: String, review: TableStructureExecutionReview, refreshMetadata: Bool = true) {
+    func recordStructureOutcome(_ profileID: UUID, schema: String, table: String, review: TableStructureExecutionReview,
+                                refreshMetadata: Bool = true, preserveSchemaObservation: Bool = false) {
         if let index = structureOutcomeReports.firstIndex(where: { $0.outcome.executionId == review.outcome.executionId }) {
             structureOutcomeReports[index].review = review
         } else {
@@ -3856,12 +3857,12 @@ final class ApplicationWorkspace: ObservableObject {
         guard refreshMetadata else { return }
         schemaComparison?.dismissPlan()
         dataComparison?.dismissPlan()
-        invalidateStructureMetadata(profileID)
+        invalidateStructureMetadata(profileID, preserveSchemaObservation: preserveSchemaObservation)
     }
 
-    func invalidateStructureMetadata(_ profileID: UUID) {
+    func invalidateStructureMetadata(_ profileID: UUID, preserveSchemaObservation: Bool = false) {
         if tableImporter?.profile.id == profileID { tableImporter?.invalidate() }
-        invalidateERDiagrams(profileID: profileID,
+        invalidateERDiagrams(profileID: profileID, preserveSchemaObservation: preserveSchemaObservation,
             reason: "The table structure may have changed. Build explicitly to refresh metadata.")
         completionLoads.removeValue(forKey: profileID)?.task.cancel()
         completionCatalog.remove(profileID: profileID)

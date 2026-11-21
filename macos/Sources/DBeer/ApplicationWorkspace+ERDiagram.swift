@@ -184,9 +184,11 @@ extension ApplicationWorkspace {
         }
     }
 
-    func stopERDiagramSource(_ model: ERDiagramModel, profileID: UUID, reason: String = "Stopped loading. Build this source explicitly to retry.") {
+    func stopERDiagramSource(_ model: ERDiagramModel, profileID: UUID,
+                             reason: String = "Stopped loading. Build this source explicitly to retry.",
+                             preserveSchemaObservation: Bool = false) {
         let state = model.sourceState(profileID)
-        if let observation = state.observation {
+        if let observation = state.observation, !preserveSchemaObservation {
             model.sourceStates[profileID, default: .init()].observation = nil
             Task { await observation.stop() }
         }
@@ -258,9 +260,15 @@ extension ApplicationWorkspace {
         } catch { model.notice = error.localizedDescription }
     }
 
+    func supportsERSchemaObservation(_ engine: DatabaseEngine, profileID: UUID) -> Bool {
+        if [.postgresql, .mysql, .mariadb].contains(engine) { return true }
+        return library.savedConnections.first(where: { $0.id == profileID })
+            .map { $0.engine == engine && DuckDBSchemaWatchAdmission.allows($0) } == true
+    }
+
     private func makeERSchemaObservation(_ document: SQLDocument, profileID: UUID) -> ERSchemaObservation? {
         guard canStartOperation(document), let model = document.erDiagramModel,
-              let context = erDiagramContext(model, profileID: profileID), [.postgresql, .mysql, .mariadb].contains(context.engine),
+              let context = erDiagramContext(model, profileID: profileID), supportsERSchemaObservation(context.engine, profileID: profileID),
               let profile = library.savedConnections.first(where: { $0.id == context.profileID }),
               let binding = SessionMonitorProfileBinding(profile) else { return nil }
         let tables = model.stored.tables.filter { $0.profileID == context.profileID }
@@ -280,13 +288,24 @@ extension ApplicationWorkspace {
             guard current() else { throw CancellationError() }
             let client = try await self.ensureHelper()
             guard await client.supportsSchemaObservation() else { throw ERDiagramFailure("This helper does not support schema observation.") }
-            settings.sessionPurpose = "monitor"; settings.policy.readOnly = true
+            settings.policy.readOnly = true
+            if profile.engine == .duckdb {
+                guard await client.supportsDuckDBSchemaWatch() else {
+                    throw ERDiagramFailure("This helper does not support DuckDB schema observation.")
+                }
+                settings.sessionPurpose = DuckDBSchemaWatchAdmission.purpose
+                settings.duckdbSchemaWatchSource = context.sessionID
+                settings.duckdb?.reviewedWrites = false
+            } else {
+                settings.sessionPurpose = "monitor"
+            }
             try await SSHConnectionReview.prepare(settings, client: client, ownerID: attempt, reviewID: reviewID)
             guard current() else { throw CancellationError() }
             lease.client = client
             let reply = try await client.request(.connect(settings))
             guard let session = reply.sessionId else { throw BackendTransportError(.invalidMessage) }
-            guard current(), reply.capabilities?.contains("schemaObservationV1") == true else {
+            guard current(), reply.capabilities?.contains("schemaObservationV1") == true,
+                  profile.engine != .duckdb || Set(reply.capabilities ?? []) == DuckDBSchemaWatchAdmission.ownerCapabilities else {
                 _ = try? await client.request(.disconnect(sessionId: session)); throw CancellationError()
             }
             return session
@@ -300,7 +319,8 @@ extension ApplicationWorkspace {
         }, metadataChanged: { [weak model] reason in model?.markObservedSchemaStale(reason, profileID: context.profileID) },
             changed: { [weak model] in model?.objectWillChange.send() })
     }
-    func invalidateERDiagrams(profileID: UUID? = nil, includePreparing: Bool = false, reason: String) {
+    func invalidateERDiagrams(profileID: UUID? = nil, includePreparing: Bool = false,
+                             preserveSchemaObservation: Bool = false, reason: String) {
         for document in documents {
             if profileID == nil || document.profileID == profileID { document.incomingRelationships?.stop() }
             guard let model = document.erDiagramModel else { continue }
@@ -310,7 +330,7 @@ extension ApplicationWorkspace {
                 guard includePreparing || state.context != nil || state.request != nil || state.observation != nil ||
                     model.searchContext?.profileID == profileID || model.visibleTableDiscovery?.profileID == profileID ||
                     model.neighbourDiscovery?.target.profileID == profileID else { continue }
-                stopERDiagramSource(model, profileID: profileID, reason: reason)
+                stopERDiagramSource(model, profileID: profileID, reason: reason, preserveSchemaObservation: preserveSchemaObservation)
             } else { stopERDiagram(model, reason: reason) }
         }
     }

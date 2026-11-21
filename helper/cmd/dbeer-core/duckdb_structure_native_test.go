@@ -5,11 +5,13 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"dbeer/helper/internal/exportfile"
 	"dbeer/helper/internal/protocol"
 	"dbeer/helper/internal/tableedit"
 )
@@ -66,12 +68,22 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBStructureCreateCapability) {
+	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBStructureCreateCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBSchemaWatchCapability) {
 		t.Fatal("native CREATE TABLE capability was not negotiated")
 	}
 	send(protocol.Command{Type: "duckdb.create", RequestID: "file", Connection: &settings})
 	if reply := read(); reply.Type != "duckdb.create.result" {
 		t.Fatal("could not create a disposable DuckDB file", reply.Category)
+	}
+	watchSettings := settings
+	watchSettings.DuckDB = &protocol.DuckDBSettings{Path: path}
+	watchSettings.SessionPurpose = protocol.DuckDBSchemaWatchPurpose
+	watchSettings.DuckDBSchemaWatchSource = "unknown"
+	watchSettings.Policy = &protocol.ExecutionPolicy{Environment: "development", ReadOnly: true}
+	send(protocol.Command{Type: "connect", RequestID: "unowned-watch", Connection: &watchSettings})
+	if refusal := read(); refusal.Type != "error" || refusal.Category != "capability" {
+		t.Fatal("observation opened a standalone managed file")
 	}
 	settings.SessionPurpose = "structure"
 	send(protocol.Command{Type: "connect", RequestID: "readonly", Connection: &settings})
@@ -93,6 +105,63 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 	if peer.Type != "connect.result" || !slices.Contains(peer.Capabilities, protocol.DuckDBStructureCreateCapability) || slices.Contains(peer.Capabilities, tableedit.Capability) {
 		t.Fatal("ordinary managed owner failed to negotiate dedicated entry point")
 	}
+	watchSettings.DuckDBSchemaWatchSource = peer.SessionID
+	send(protocol.Command{Type: "connect", RequestID: "watch", Connection: &watchSettings})
+	watcher := read()
+	if watcher.Type != "connect.result" || !slices.Equal(watcher.Capabilities,
+		[]string{"cancel", protocol.SchemaObservationCapability, protocol.DuckDBSchemaWatchCapability}) {
+		t.Fatalf("observer admitted a different owner or capability: %s %s %v", watcher.Type, watcher.Category, watcher.Capabilities)
+	}
+	send(protocol.Command{Type: "execute", RequestID: "watch-raw", QueryID: "watch-raw", SessionID: watcher.SessionID, SQL: "SELECT 1"})
+	if refusal := read(); refusal.Type != "error" || refusal.Category != "capability" || !refusal.SQLNotExecuted {
+		t.Fatal("dedicated observer admitted arbitrary SQL")
+	}
+	folder, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exportPath := filepath.Join(folder, "watch.parquet")
+	destination, err := exportfile.CaptureDestination(exportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := protocol.ExportRequest{Format: "parquet", Path: exportPath, Destination: &destination}
+	send(protocol.Command{Type: "operation.assess", RequestID: "watch-export-review", QueryID: "watch-export-review", SessionID: watcher.SessionID,
+		Operations: []protocol.OperationRequest{{Type: "execute", SQL: "SELECT 1::BIGINT AS id", Export: &export}}})
+	if refusal := read(); refusal.Type != "error" || refusal.Category != "capability" {
+		t.Fatal("dedicated observer could assess a Parquet export")
+	}
+	send(protocol.Command{Type: "execute", RequestID: "watch-export", QueryID: "watch-export", SessionID: watcher.SessionID,
+		SQL: "SELECT 1::BIGINT AS id", Authorization: "unapproved", Stream: true, ResultValues: protocol.NativeResultValuesFormat, Export: &export})
+	if refusal := read(); refusal.Type != "error" || refusal.Category != "capability" || !refusal.SQLNotExecuted {
+		t.Fatal("dedicated observer could dispatch Parquet Run to File")
+	}
+	if _, err := os.Lstat(exportPath); !os.IsNotExist(err) {
+		t.Fatal("dedicated observer created a Parquet destination")
+	}
+	send(protocol.Command{Type: "monitor.schema", RequestID: "watch-preview", QueryID: "watch-preview", SessionID: watcher.SessionID,
+		SchemaObservation: &protocol.SchemaObservationRequest{Action: "previewInstall", Tables: []protocol.SchemaObservationTable{}}})
+	if refusal := read(); refusal.Type != "error" || refusal.Category != "capability" {
+		t.Fatal("DuckDB observer admitted notification installation")
+	}
+	poll := func(id, name string) string {
+		t.Helper()
+		target := protocol.SchemaObservationTable{Schema: "main", Name: name}
+		send(protocol.Command{Type: "monitor.schema", RequestID: id, QueryID: id, SessionID: watcher.SessionID,
+			SchemaObservation: &protocol.SchemaObservationRequest{Action: "poll", Tables: []protocol.SchemaObservationTable{target}}})
+		if started := read(); started.Type != "query.started" || started.SessionID != watcher.SessionID || started.QueryID != id {
+			t.Fatalf("watch did not route to its original owner: %s %s", started.Type, started.Category)
+		}
+		reply := read()
+		observation := reply.SchemaObservation
+		if reply.Type != "monitor.schema.result" || !reply.Connected || reply.TransactionStatus != "idle" ||
+			reply.SessionID != watcher.SessionID || reply.QueryID != id || observation == nil || !observation.Valid() || !observation.Complete ||
+			observation.Engine != "duckdb" || !slices.Equal(observation.Tables, []protocol.SchemaObservationTable{target}) {
+			t.Fatalf("watch lost exact correlated native scope: %s %s %s", reply.Type, reply.Category, reply.Message)
+		}
+		return observation.Revision
+	}
+	before, other := poll("before", "scoped"), poll("unrelated-before", "other")
 	request := tableedit.Request{Target: &tableedit.Target{Schema: "main", Table: "scoped", Create: true}}
 	send(protocol.Command{Type: "structure.load", RequestID: "wrong-owner", QueryID: "wrong-query", SessionID: peer.SessionID, Structure: &request})
 	if refusal := read(); refusal.Type != "error" || refusal.Category != "capability" {
@@ -141,6 +210,9 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 		terminal.Structure.Outcome.ExecutionID != apply.ExecutionID {
 		t.Fatal("unproven CREATE outcome escaped original owner")
 	}
+	if got := poll("after", "scoped"); got == before || poll("unrelated-after", "other") != other {
+		t.Fatal("watch missed the authorized selected DDL or observed an unrelated table")
+	}
 	send(protocol.Command{Type: "structure.apply", RequestID: "repeat", QueryID: "repeat-query", SessionID: owner.SessionID,
 		Structure: &tableedit.Request{Apply: &apply}, Authorization: review.Assessment.Authorization})
 	if refusal := read(); refusal.Type != "error" || refusal.Category != "policy" {
@@ -150,6 +222,33 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 	if state == nil || state.State != "applied" || state.ExecutionID != apply.ExecutionID ||
 		state.Observed == nil || state.Observed.ID != terminal.Structure.Outcome.Observed.ID {
 		t.Fatal("Check Status did not return the original CREATE observation")
+	}
+	moved := filepath.Join(filepath.Dir(path), "moved.duckdb")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	send(protocol.Command{Type: "catalog", RequestID: "retire-source", QueryID: "retire-source", SessionID: peer.SessionID,
+		Catalog: &protocol.CatalogRequest{Kind: "schemas"}})
+	if read().Type != "query.started" {
+		t.Fatal("managed source did not begin its identity check")
+	}
+	if retired := read(); retired.Type != "error" || retired.Connected {
+		t.Fatal("managed source survived moving the selected file")
+	}
+	if err := os.Rename(moved, path); err != nil {
+		t.Fatal(err)
+	}
+	send(protocol.Command{Type: "monitor.schema", RequestID: "watch-retired", QueryID: "watch-retired", SessionID: watcher.SessionID,
+		SchemaObservation: &protocol.SchemaObservationRequest{Action: "poll", Tables: []protocol.SchemaObservationTable{{Schema: "main", Name: "scoped"}}}})
+	if read().Type != "query.started" {
+		t.Fatal("retired observer did not produce its terminal")
+	}
+	if stopped := read(); stopped.Type != "error" || stopped.Category != "conflict" || stopped.Connected {
+		t.Fatal("observer survived retirement of its original source while another writer kept the file open")
+	}
+	if retained := structure("structure.status", "writer-still-open", tableedit.Request{}, "").Structure.Outcome; retained == nil ||
+		retained.ExecutionID != apply.ExecutionID || retained.State != "applied" {
+		t.Fatal("retiring a read observer affected the independent structure owner")
 	}
 	send(protocol.Command{Type: "shutdown", RequestID: "shutdown"})
 	if reply := read(); reply.Type != "shutdown.ack" {

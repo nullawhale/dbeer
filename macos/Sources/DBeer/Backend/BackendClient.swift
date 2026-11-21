@@ -159,6 +159,7 @@ actor BackendClient {
     private var tableImportSupported = false
     private var sessionMonitorSupported = false
     private var schemaObservationSupported = false
+    private var duckDBSchemaWatchSupported = false
     private var databaseToolsSupported = false
     private var dataTransferSupported = false
     private var duckDBTransferSourceSupported = false
@@ -1008,6 +1009,7 @@ actor BackendClient {
     func supportsTableImport() -> Bool { tableImportSupported }
     func supportsSessionMonitor() -> Bool { sessionMonitorSupported }
     func supportsSchemaObservation() -> Bool { schemaObservationSupported }
+    func supportsDuckDBSchemaWatch() -> Bool { schemaObservationSupported && duckDBSchemaWatchSupported }
     func supportsDatabaseTools() -> Bool { databaseToolsSupported }
     func supportsDataTransfer() -> Bool { dataTransferSupported }
 
@@ -1151,6 +1153,10 @@ actor BackendClient {
         }
         if command.type == "monitor.schema" {
             guard schemaObservationSupported, command.validSchemaObservationCommand else { throw BackendRequestError.invalidCommand }
+            if let session = command.sessionId, sessionEngines[session] == .duckdb {
+                guard supportsDuckDBSchemaWatch(), sessionCapabilities[session] == DuckDBSchemaWatchAdmission.ownerCapabilities,
+                      command.schemaObservation?.action == "poll" else { throw BackendRequestError.invalidCommand }
+            }
         } else if command.schemaObservation != nil { throw BackendRequestError.invalidCommand }
         let isCatalogMetadata = ["catalog.page", "catalog.batch", "catalog.close"].contains(command.type)
         if isCatalogMetadata {
@@ -1618,6 +1624,10 @@ actor BackendClient {
         }
         if let session = command.sessionId, sessionEngines[session] == .duckdb {
             let capabilities = sessionCapabilities[session] ?? []
+            if capabilities.contains(DuckDBSchemaWatchAdmission.capability),
+               !["monitor.schema", "cancel", "disconnect"].contains(command.type) {
+                throw BackendRequestError.invalidCommand
+            }
             if capabilities.contains(DuckDBValueSearchAdmission.capability), !DuckDBValueSearchAdmission.admits(command) {
                 throw BackendRequestError.invalidCommand
             }
@@ -1641,12 +1651,20 @@ actor BackendClient {
                 guard duckDBReadOnlySupported else { throw BackendRequestError.unsupportedDuckDB }
             }
         }
-        if command.connection?.sessionPurpose == DuckDBValueSearchAdmission.purpose {
+        if command.connection?.sessionPurpose == DuckDBSchemaWatchAdmission.purpose ||
+           command.connection?.sessionPurpose == DuckDBValueSearchAdmission.purpose {
             guard command.type == "connect", let connection = command.connection, connection.engine == .duckdb,
                   command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
                 throw BackendRequestError.invalidCommand
             }
-            guard duckDBValueSearchSupported else { throw BackendRequestError.unsupportedDuckDB }
+            if connection.sessionPurpose == DuckDBSchemaWatchAdmission.purpose {
+                guard supportsDuckDBSchemaWatch(), let source = connection.duckdbSchemaWatchSource,
+                      sessionEngines[source] == .duckdb,
+                      sessionCapabilities[source]?.contains(DuckDBReviewedWriteAdmission.capability) == true,
+                      duckDBStructureCreateOwners[source] == nil else { throw BackendRequestError.unsupportedDuckDB }
+            } else {
+                guard duckDBValueSearchSupported else { throw BackendRequestError.unsupportedDuckDB }
+            }
         } else if let purpose = command.connection?.sessionPurpose {
             let localCreate = command.connection?.engine == .duckdb && purpose == "structure" && command.type == "connect" &&
                 command.connection?.duckdb?.reviewedWrites == true && duckDBStructureCreateSupported
@@ -1838,12 +1856,18 @@ actor BackendClient {
                 capabilities == DuckDBValueSearchAdmission.ownerCapabilities && reply.transactionStatus == .idle &&
                 reply.explainSupport == nil && DuckDBCatalogAdmission.capabilities.isSubset(of: duckDBCatalogCapabilities)
         }
+        if connection?.sessionPurpose == DuckDBSchemaWatchAdmission.purpose {
+            return supportsDuckDBSchemaWatch() && !reviewedWrites && !expectsAgentIdentity &&
+                connection?.policy.readOnly == true && reply.capabilities?.count == DuckDBSchemaWatchAdmission.ownerCapabilities.count &&
+                capabilities == DuckDBSchemaWatchAdmission.ownerCapabilities && reply.transactionStatus == .idle && reply.explainSupport == nil
+        }
         let boundQueries = capabilities.contains(DuckDBQueryParameters.queryCapability)
         let boundPlans = capabilities.contains(DuckDBQueryParameters.explainCapability)
         let ordinaryReadOnly = !reviewedWrites && !expectsAgentIdentity && connection?.sessionPurpose == nil &&
             connection?.policy.readOnly == true && reply.transactionStatus == .idle
         let pagedCatalog = capabilities.contains(DuckDBCatalogAdmission.metadataCapability)
-        return !capabilities.contains(DuckDBValueSearchAdmission.capability) &&
+        return !capabilities.contains(DuckDBSchemaWatchAdmission.capability) &&
+            !capabilities.contains(DuckDBValueSearchAdmission.capability) &&
             (!boundQueries || queryParametersSupported && ordinaryReadOnly) &&
             (!boundPlans || boundQueries && explains && explainParametersSupported) &&
             pagedCatalog == capabilities.contains("catalogMetadataV1") &&
@@ -2205,6 +2229,7 @@ actor BackendClient {
             tableImportSupported = reply.capabilities?.contains("tableImportV1") == true
             sessionMonitorSupported = reply.capabilities?.contains("sessionMonitorV1") == true
             schemaObservationSupported = reply.capabilities?.contains("schemaObservationV1") == true
+            duckDBSchemaWatchSupported = reply.capabilities?.contains(DuckDBSchemaWatchAdmission.capability) == true
             databaseToolsSupported = reply.capabilities?.contains("databaseToolsV1") == true
             dataTransferSupported = reply.capabilities?.contains("dataTransferV1") == true
             duckDBTransferSourceSupported = reply.capabilities?.contains(DuckDBTransferSourceAdmission.capability) == true

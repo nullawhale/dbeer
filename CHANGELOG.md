@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Observe selected ER table definitions on a connected managed DuckDB profile.
+  Read-only polls report schema changes and leave rebuilding explicit.
+
 - Page persistent DuckDB table names and ordered column metadata on the
   original read-only connection, with an explicit notice when capture is limited.
 
