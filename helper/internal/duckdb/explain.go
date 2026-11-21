@@ -36,6 +36,9 @@ func (s *Session) PrepareExplain(request protocol.ExplainRequest) (adapter.Prepa
 	if request.DuckDBWorkingCopy {
 		return s.prepareWorkingCopyExplain(request)
 	}
+	if request.DuckDBFormat != "" && s.transferSourceVerified {
+		return adapter.PreparedExplain{}, errors.New("Native raw formats require the original ordinary DuckDB owner.")
+	}
 	return adapter.PrepareExplain(s.ExplainSupport(), request)
 }
 
@@ -55,7 +58,8 @@ func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) 
 	if err != nil {
 		return s.failure(ctx, command, "validation", err.Error(), false)
 	}
-	if prepared.Preview.SQL != command.PreparedExplainSQL || prepared.Request.Parameters != nil && command.Authorization == "" {
+	if prepared.Preview.SQL != command.PreparedExplainSQL ||
+		(prepared.Request.Parameters != nil || prepared.Request.DuckDBFormat != "") && command.Authorization == "" {
 		return s.failure(ctx, command, "policy", "DuckDB Explain requires the exact approved preparation.", false)
 	}
 
@@ -87,8 +91,12 @@ func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) 
 	}
 	native := protocol.Response{Type: "query.result", Connected: true, TransactionStatus: s.TransactionStatus(),
 		DurationMS: float64(time.Since(start)) / float64(time.Millisecond)}
-	response := adapter.FinishExplain(ctx, command, native, prepared, &capture, normalizeExplainJSON)
-	if response.Explain.Status == "rawOnly" && prepared.Request.Mode == "analyze" && len(capture.Raw) <= 128 {
+	normalize := normalizeExplainJSON
+	if prepared.Request.DuckDBFormat != "" {
+		normalize = nil
+	}
+	response := adapter.FinishExplain(ctx, command, native, prepared, &capture, normalize)
+	if normalize != nil && response.Explain.Status == "rawOnly" && prepared.Request.Mode == "analyze" && len(capture.Raw) <= 128 {
 		var state map[string]string
 		if json.Unmarshal([]byte(capture.Raw), &state) == nil && len(state) == 1 &&
 			(state["result"] == "error" || state["result"] == "empty") {

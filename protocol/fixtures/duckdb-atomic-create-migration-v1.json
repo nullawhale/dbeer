@@ -1,0 +1,592 @@
+{
+  "version": 1,
+  "capability": "duckdbAtomicCreateMigrationV1",
+  "connection": {
+    "type": "connect",
+    "requestId": "connect",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "sessionPurpose": "duckdbAtomicCreateMigration",
+      "duckdb": {
+        "path": "/synthetic/native migration.duckdb",
+        "reviewedWrites": true
+      },
+      "policy": {
+        "environment": "development",
+        "readOnly": false
+      }
+    }
+  },
+  "load": {
+    "type": "structure.load",
+    "requestId": "load",
+    "sessionId": "migration-owner",
+    "queryId": "load-query",
+    "structure": {
+      "target": {
+        "schema": "main",
+        "table": "New \"Records",
+        "create": true
+      }
+    }
+  },
+  "preview": {
+    "type": "structure.migration.preview",
+    "requestId": "review",
+    "sessionId": "migration-owner",
+    "queryId": "review-query",
+    "structure": {
+      "migration": {
+        "draft": {
+          "version": 1,
+          "objects": [
+            {
+              "id": "first",
+              "target": {
+                "schema": "main",
+                "table": "New \"Records",
+                "create": true
+              },
+              "draft": {
+                "columns": [
+                  {
+                    "name": "id",
+                    "type": {
+                      "kind": "bigint"
+                    },
+                    "nullable": false,
+                    "default": {
+                      "kind": "none"
+                    }
+                  },
+                  {
+                    "name": "amount",
+                    "type": {
+                      "kind": "bigint"
+                    },
+                    "nullable": true,
+                    "default": {
+                      "kind": "none"
+                    }
+                  }
+                ],
+                "keys": [
+                  {
+                    "action": "add",
+                    "kind": "primary",
+                    "name": "PRIMARY",
+                    "columns": [
+                      "id"
+                    ]
+                  }
+                ]
+              },
+              "after": []
+            },
+            {
+              "id": "second",
+              "target": {
+                "schema": "main",
+                "table": "Later Witness",
+                "create": true
+              },
+              "draft": {
+                "columns": [
+                  {
+                    "name": "ID",
+                    "type": {
+                      "kind": "bigint"
+                    },
+                    "nullable": false,
+                    "default": {
+                      "kind": "none"
+                    }
+                  },
+                  {
+                    "name": "value",
+                    "type": {
+                      "kind": "bigint"
+                    },
+                    "nullable": true,
+                    "default": {
+                      "kind": "none"
+                    }
+                  }
+                ],
+                "keys": [
+                  {
+                    "action": "add",
+                    "kind": "primary",
+                    "name": "PRIMARY",
+                    "columns": [
+                      "ID"
+                    ]
+                  }
+                ]
+              },
+              "after": []
+            }
+          ],
+          "repairs": []
+        }
+      }
+    }
+  },
+  "plan": {
+    "id": "atomic-plan",
+    "digest": "7777777777777777777777777777777777777777777777777777777777777777",
+    "engine": "duckdb",
+    "duckDBAtomicCreate": true,
+    "draft": {
+      "version": 1,
+      "objects": [
+        {
+          "id": "first",
+          "target": {
+            "schema": "main",
+            "table": "New \"Records",
+            "create": true
+          },
+          "draft": {
+            "columns": [
+              {
+                "name": "id",
+                "type": {
+                  "kind": "bigint"
+                },
+                "nullable": false,
+                "default": {
+                  "kind": "none"
+                }
+              },
+              {
+                "name": "amount",
+                "type": {
+                  "kind": "bigint"
+                },
+                "nullable": true,
+                "default": {
+                  "kind": "none"
+                }
+              }
+            ],
+            "keys": [
+              {
+                "action": "add",
+                "kind": "primary",
+                "name": "PRIMARY",
+                "columns": [
+                  "id"
+                ]
+              }
+            ]
+          },
+          "after": []
+        },
+        {
+          "id": "second",
+          "target": {
+            "schema": "main",
+            "table": "Later Witness",
+            "create": true
+          },
+          "draft": {
+            "columns": [
+              {
+                "name": "ID",
+                "type": {
+                  "kind": "bigint"
+                },
+                "nullable": false,
+                "default": {
+                  "kind": "none"
+                }
+              },
+              {
+                "name": "value",
+                "type": {
+                  "kind": "bigint"
+                },
+                "nullable": true,
+                "default": {
+                  "kind": "none"
+                }
+              }
+            ],
+            "keys": [
+              {
+                "action": "add",
+                "kind": "primary",
+                "name": "PRIMARY",
+                "columns": [
+                  "ID"
+                ]
+              }
+            ]
+          },
+          "after": []
+        }
+      ],
+      "repairs": []
+    },
+    "baselines": [
+      {
+        "id": "baseline-1",
+        "target": {
+          "schema": "main",
+          "table": "New \"Records",
+          "create": true
+        },
+        "engine": "duckdb",
+        "duckDBCatalog": "native migration",
+        "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+        "columns": [],
+        "keys": [],
+        "indexes": [],
+        "dependencyProof": false,
+        "limitations": [
+          "Create a persistent table in main with a BIGINT primary key and one nullable BIGINT value."
+        ]
+      },
+      {
+        "id": "baseline-2",
+        "target": {
+          "schema": "main",
+          "table": "Later Witness",
+          "create": true
+        },
+        "engine": "duckdb",
+        "duckDBCatalog": "native migration",
+        "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+        "columns": [],
+        "keys": [],
+        "indexes": [],
+        "dependencyProof": false,
+        "limitations": [
+          "Create a persistent table in main with a BIGINT primary key and one nullable BIGINT value."
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "object_first",
+        "objectId": "first",
+        "phase": "object",
+        "target": {
+          "schema": "main",
+          "table": "New \"Records",
+          "create": true
+        },
+        "draft": {
+          "columns": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            },
+            {
+              "name": "amount",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": true,
+              "default": {
+                "kind": "none"
+              }
+            }
+          ],
+          "keys": [
+            {
+              "action": "add",
+              "kind": "primary",
+              "name": "PRIMARY",
+              "columns": [
+                "id"
+              ]
+            }
+          ]
+        },
+        "sql": [
+          "CREATE TABLE \"native migration\".\"main\".\"New \"\"Records\" (\"id\" BIGINT NOT NULL, \"amount\" BIGINT, PRIMARY KEY (\"id\"));"
+        ],
+        "digest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "before": [
+          {
+            "target": {
+              "schema": "main",
+              "table": "New \"Records",
+              "create": true
+            },
+            "initialFingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+            "identityDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "afterSteps": []
+          },
+          {
+            "target": {
+              "schema": "main",
+              "table": "Later Witness",
+              "create": true
+            },
+            "initialFingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+            "identityDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "afterSteps": []
+          }
+        ],
+        "after": [
+          {
+            "target": {
+              "schema": "main",
+              "table": "New \"Records",
+              "create": true
+            },
+            "initialFingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+            "identityDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "afterSteps": [
+              "object_first"
+            ]
+          },
+          {
+            "target": {
+              "schema": "main",
+              "table": "Later Witness",
+              "create": true
+            },
+            "initialFingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+            "identityDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "afterSteps": [
+              "object_first"
+            ]
+          }
+        ],
+        "risks": [
+          "Create a persistent table in main with a BIGINT primary key and one nullable BIGINT value."
+        ],
+        "atomic": true
+      },
+      {
+        "id": "object_second",
+        "objectId": "second",
+        "phase": "object",
+        "target": {
+          "schema": "main",
+          "table": "Later Witness",
+          "create": true
+        },
+        "draft": {
+          "columns": [
+            {
+              "name": "ID",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            },
+            {
+              "name": "value",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": true,
+              "default": {
+                "kind": "none"
+              }
+            }
+          ],
+          "keys": [
+            {
+              "action": "add",
+              "kind": "primary",
+              "name": "PRIMARY",
+              "columns": [
+                "ID"
+              ]
+            }
+          ]
+        },
+        "sql": [
+          "CREATE TABLE \"native migration\".\"main\".\"Later Witness\" (\"ID\" BIGINT NOT NULL, \"value\" BIGINT, PRIMARY KEY (\"ID\"));"
+        ],
+        "digest": "6666666666666666666666666666666666666666666666666666666666666666",
+        "before": [
+          {
+            "target": {
+              "schema": "main",
+              "table": "New \"Records",
+              "create": true
+            },
+            "initialFingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+            "identityDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "afterSteps": [
+              "object_first"
+            ]
+          },
+          {
+            "target": {
+              "schema": "main",
+              "table": "Later Witness",
+              "create": true
+            },
+            "initialFingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+            "identityDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "afterSteps": [
+              "object_first"
+            ]
+          }
+        ],
+        "after": [
+          {
+            "target": {
+              "schema": "main",
+              "table": "New \"Records",
+              "create": true
+            },
+            "initialFingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+            "identityDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "afterSteps": [
+              "object_first",
+              "object_second"
+            ]
+          },
+          {
+            "target": {
+              "schema": "main",
+              "table": "Later Witness",
+              "create": true
+            },
+            "initialFingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+            "identityDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "afterSteps": [
+              "object_first",
+              "object_second"
+            ]
+          }
+        ],
+        "risks": [
+          "Create a persistent table in main with a BIGINT primary key and one nullable BIGINT value."
+        ],
+        "atomic": true
+      }
+    ],
+    "risks": [
+      "Both tables are created in one DuckDB transaction. A failed CREATE rolls back the group before COMMIT."
+    ],
+    "destructive": false
+  },
+  "outcome": {
+    "planId": "atomic-plan",
+    "executionId": "native-group",
+    "state": "applied",
+    "duckDBAtomicCreate": true,
+    "reconciliationRequired": true,
+    "steps": [
+      {
+        "id": "object_first",
+        "state": "applied",
+        "statements": [
+          {
+            "state": "applied"
+          }
+        ],
+        "observed": [
+          {
+            "target": {
+              "schema": "main",
+              "table": "New \"Records",
+              "create": false
+            },
+            "fingerprint": "8888888888888888888888888888888888888888888888888888888888888888",
+            "identityDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      {
+        "id": "object_second",
+        "state": "applied",
+        "statements": [
+          {
+            "state": "applied"
+          }
+        ],
+        "observed": [
+          {
+            "target": {
+              "schema": "main",
+              "table": "Later Witness",
+              "create": false
+            },
+            "fingerprint": "9999999999999999999999999999999999999999999999999999999999999999",
+            "identityDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      }
+    ]
+  },
+  "rolledBack": {
+    "planId": "atomic-plan",
+    "executionId": "native-group",
+    "state": "failed",
+    "duckDBAtomicCreate": true,
+    "reconciliationRequired": true,
+    "steps": [
+      {
+        "id": "object_first",
+        "state": "failed",
+        "statements": [
+          {
+            "state": "rolledBack"
+          }
+        ]
+      },
+      {
+        "id": "object_second",
+        "state": "failed",
+        "statements": [
+          {
+            "state": "failed"
+          }
+        ]
+      }
+    ]
+  },
+  "unknown": {
+    "planId": "atomic-plan",
+    "executionId": "native-group",
+    "state": "outcomeUnknown",
+    "duckDBAtomicCreate": true,
+    "reconciliationRequired": true,
+    "steps": [
+      {
+        "id": "object_first",
+        "state": "outcomeUnknown",
+        "statements": [
+          {
+            "state": "unknown"
+          }
+        ]
+      },
+      {
+        "id": "object_second",
+        "state": "outcomeUnknown",
+        "statements": [
+          {
+            "state": "unknown"
+          }
+        ]
+      }
+    ]
+  }
+}

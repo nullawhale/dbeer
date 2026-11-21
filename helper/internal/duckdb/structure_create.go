@@ -20,12 +20,12 @@ func (s *Session) SupportsReviewedStructureCreate() bool {
 }
 
 func (s *Session) SupportsRetainedStructureStatus() bool {
-	return s.managedStructure || s.managedARTIndexPurpose != "" || s.managedPayloadWiden
+	return s.managedStructure || s.managedARTIndexPurpose != "" || s.managedPayloadWiden || s.managedAtomicCreate
 }
 
 func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (tableedit.Baseline, error) {
 	var empty tableedit.Baseline
-	if !s.SupportsReviewedStructureCreate() || !s.sameFile() || !target.Valid() || target.Schema != "main" || !target.Create || target.Reconcile {
+	if !s.supportsDuckDBCreateReview() || !s.sameFile() || !target.Valid() || target.Schema != "main" || !target.Create || target.Reconcile {
 		return empty, tableedit.ErrUnsupported
 	}
 	_, rows, err := s.catalogQuery(ctx, visibleCatalogRelations+` SELECT system.main.current_database(), v.database_oid, v.oid,
@@ -58,7 +58,7 @@ func (s *Session) StructurePrepare(ctx context.Context, base tableedit.Baseline,
 	if err := ctx.Err(); err != nil {
 		return prepared, err
 	}
-	if !s.SupportsReviewedStructureCreate() {
+	if !s.supportsDuckDBCreateReview() {
 		return prepared, tableedit.ErrUnsupported
 	}
 	sql, _, err := duckDBCreateSQL(base, draft)

@@ -71,7 +71,8 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
 	if hello := read(); hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBExplainCapability) ||
 		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
-		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) {
+		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBRawExplainFormatsCapability) {
 		t.Fatal("compiled native Explain did not negotiate")
 	}
 	send(protocol.Command{Type: "duckdb.create", RequestID: "create", Connection: &settings})
@@ -99,6 +100,7 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		!slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || !slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBRawExplainFormatsCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || !slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) ||
 		owner.TransactionStatus != "idle" {
 		t.Fatal("only the exact native read-only mode should be offered")
@@ -431,6 +433,72 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 			t.Fatal("native bound Explain did not complete with the selected shape", mode, terminal.Type, terminal.Category)
 		}
 	}
+
+	for _, format := range []string{"text", "graphviz"} {
+		for _, mode := range []string{"plan", "analyze"} {
+			id := "raw-" + format + "-" + mode
+			request := makeRequest(boundPlan, mode)
+			request.DuckDBFormat = format
+			request.Parameters = []protocol.QueryParameter{parameter("limit", "integer", "47")}
+			command := protocol.Command{Type: "explain.run", RequestID: id, QueryID: id, SessionID: owner.SessionID, Explain: &request}
+			send(command)
+			mustRefuse(read())
+			review := assess(id, request)
+			wantDecision, prefix := "allow", "EXPLAIN ("
+			if mode == "analyze" {
+				wantDecision, prefix = "confirm", "EXPLAIN (ANALYZE, "
+			}
+			if review.Assessment == nil || review.Assessment.Decision != wantDecision || review.Assessment.Authorization == "" ||
+				len(review.Assessment.Operations) != 1 {
+				t.Fatal("raw Explain lost its approval", format, mode, review.Category)
+			}
+			preview := review.Assessment.Operations[0].Explain
+			if preview == nil || !preview.Support.Valid() || preview.Format != format || preview.DuckDBWorkingCopy != "" ||
+				preview.Support.Format != "json" || preview.SQL != prefix+"FORMAT "+strings.ToUpper(format)+")\n"+
+				strings.Replace(boundPlan, ":limit", "CAST($1 AS BIGINT)", 1) {
+				t.Fatal("raw preview rewrote the wrong selection", format, mode)
+			}
+			command.RequestID, command.QueryID = "substitute-"+id, "substitute-"+id
+			command.Authorization = review.Assessment.Authorization
+			altered := request
+			altered.DuckDBFormat = "graphviz"
+			if format == "graphviz" {
+				altered.DuckDBFormat = "text"
+			}
+			command.Explain = &altered
+			send(command)
+			mustRefuse(read())
+
+			review = assess("exact-"+id, request)
+			if review.Assessment == nil || review.Assessment.Authorization == "" {
+				t.Fatal("failed to independently review exact raw scope", format, mode, review.Category)
+			}
+			command.RequestID, command.QueryID = "exact-"+id, "exact-"+id
+			command.Authorization, command.Explain = review.Assessment.Authorization, &request
+			send(command)
+			started, terminal := read(), read()
+			result := terminal.Explain
+			if started.Type != "query.started" || started.QueryID != command.QueryID || terminal.RequestID != command.RequestID ||
+				terminal.Type != "explain.result" || terminal.SessionID != owner.SessionID || terminal.TransactionStatus != "idle" ||
+				!terminal.Connected || !terminal.SQLCompleted || terminal.OutcomeUnknown || result == nil || !result.Valid() ||
+				result.Format != format || result.Status != "rawOnly" || result.Mode != mode || !result.Complete ||
+				len(result.Roots) != 0 || len(result.Nodes) != 0 || len(result.Metrics) != 0 ||
+				format == "text" && !strings.HasPrefix(strings.TrimSpace(result.Raw), "╭") ||
+				format == "graphviz" && !strings.HasPrefix(strings.TrimSpace(result.Raw), "digraph G {") {
+				t.Fatal("raw Explain did not settle on the reviewed original owner", format, mode, terminal.Type, terminal.Category)
+			}
+			command.RequestID, command.QueryID = "replay-"+id, "replay-"+id
+			send(command)
+			mustRefuse(read())
+		}
+	}
+	for _, sql := range []string{"INSERT INTO witness VALUES (2, 9)", "SELECT 1; SELECT 2"} {
+		request := makeRequest(sql, "analyze")
+		request.DuckDBFormat = "text"
+		if refusal := assess("raw-refusal", request); refusal.Type != "error" || refusal.Assessment != nil {
+			t.Fatal("non-read acquired the raw native format review")
+		}
+	}
 	const longSQL = "SELECT sum(a.i*b.i) FROM range(150000) a(i), range(150000) b(i)"
 	long := makeRequest(longSQL, "analyze")
 	review := assess("cancel", long)
@@ -486,7 +554,8 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		if owner.Type != "connect.result" || owner.ExplainSupport != nil ||
 			slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
 			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
-			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) {
+			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) ||
+			slices.Contains(owner.Capabilities, protocol.DuckDBRawExplainFormatsCapability) {
 			t.Fatal("a scoped owner could not connect or was offered Explain")
 		}
 		scopeCapability := protocol.DuckDBReviewedWriteCapability

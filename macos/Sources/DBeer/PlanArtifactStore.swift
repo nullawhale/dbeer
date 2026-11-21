@@ -4,9 +4,11 @@ import Foundation
 /// Explicit user artifacts retain only the SQL and evidence from the original
 /// Explain operation. Runtime ownership and connection settings are excluded.
 struct PlanArtifact: Codable, Equatable, Sendable, Identifiable {
-    static let currentVersion = 7
+    private static let structuredVersion = 7
+    private static let rawFormatVersion = 8
+    static let currentVersion = rawFormatVersion
     static let maximumBytes = 16 * 1_024 * 1_024
-    var version = Self.currentVersion
+    var version = Self.structuredVersion
     var id: UUID
     var title: String
     var capturedAt: Date
@@ -22,6 +24,8 @@ struct PlanArtifact: Codable, Equatable, Sendable, Identifiable {
         (1...Self.currentVersion).contains(version) && request.context == nil && request.writeIntent == nil &&
         (version >= 7 || request.duckDBWorkingCopy == nil && result.duckDBWorkingCopy == nil) &&
         request.workingCopyStatement == result.duckDBWorkingCopy &&
+        (request.duckDBFormat == nil ? version <= Self.structuredVersion : version == Self.rawFormatVersion) &&
+        (result.support.engine == .duckdb ? result.format == (request.duckDBFormat?.rawValue ?? "json") : request.duckDBFormat == nil) &&
         (version >= 6 || result.dml == nil && result.support.dml == nil) &&
         (version >= 5 || result.advancedMetrics == nil && result.nodes.allSatisfy { $0.advancedMetrics == nil }) &&
         (version >= 4 || request.options == nil && result.options == nil && result.format == nil && result.support.options == nil && result.support.analyzeUnavailableReason == nil && result.support.notices == nil &&
@@ -53,7 +57,8 @@ struct PlanArtifact: Codable, Equatable, Sendable, Identifiable {
         // Artifact timestamps use millisecond UTC precision, matching existing
         // snapshot files. Plan metric decimal strings retain every source digit.
         let capturedAt = Date(timeIntervalSince1970: (plan.capturedAt.timeIntervalSince1970 * 1_000).rounded() / 1_000)
-        let artifact = Self(id: UUID(), title: title, capturedAt: capturedAt,
+        let version = plan.request.duckDBFormat == nil ? Self.structuredVersion : Self.rawFormatVersion
+        let artifact = Self(version: version, id: UUID(), title: title, capturedAt: capturedAt,
             profileName: plan.profile?.name, environment: plan.profile?.policy.environment,
             sourceWasStale: sourceWasStale, request: plan.request.portable, result: result,
             baselineName: baselineName.flatMap { $0.isEmpty ? nil : $0 }, source: plan.sourceEvidence)
@@ -95,6 +100,7 @@ struct PlanArtifact: Codable, Equatable, Sendable, Identifiable {
         if version >= 2 { allowedRequestKeys.formUnion(["parameters", "planKind"]) }
         if version >= 4 { allowedRequestKeys.insert("options") }
         if version >= 7 { allowedRequestKeys.insert("duckDBWorkingCopy") }
+        if version >= rawFormatVersion { allowedRequestKeys.insert("duckDBFormat") }
         guard Set(request.keys).isSubset(of: allowedRequestKeys) else { throw PlanArtifactError.invalid }
         guard let result = fields["result"] as? [String: Any],
               let support = result["support"] as? [String: Any],

@@ -33,7 +33,7 @@ func PrepareExplain(s protocol.ExplainSupport, r protocol.ExplainRequest) (Prepa
 		bound, err = queryparams.BindGeneric(r.SQL, r.Parameters)
 	}
 	target, targetOK := safety.ClassifyExplainTarget(s.Engine, bound.AssessmentSQL)
-	if !r.Valid() || r.DuckDBWorkingCopy || err != nil || !targetOK {
+	if !r.Valid() || r.DuckDBWorkingCopy || r.DuckDBFormat != "" && s.Engine != "duckdb" || err != nil || !targetOK {
 		return p, errors.New("Visual Explain requires one unwrapped SELECT, INSERT, UPDATE, DELETE or supported CTE; client commands, wrappers and multiple statements are unavailable.")
 	}
 	if !s.Valid() || len(s.Modes) == 0 {
@@ -164,10 +164,14 @@ func PrepareExplain(s protocol.ExplainSupport, r protocol.ExplainRequest) (Prepa
 		if r.Context != nil && r.Context.TransactionStatus != "idle" {
 			return p, errors.New("DuckDB Explain requires its original idle read-only owner.")
 		}
-		p.Prefix = "EXPLAIN (FORMAT JSON)\n"
-		if r.Mode == "analyze" {
-			p.Prefix = "EXPLAIN (ANALYZE, FORMAT JSON)\n"
+		if r.DuckDBFormat != "" {
+			format = r.DuckDBFormat
 		}
+		native := "FORMAT " + strings.ToUpper(format)
+		if r.Mode == "analyze" {
+			native = "ANALYZE, " + native
+		}
+		p.Prefix = "EXPLAIN (" + native + ")\n"
 	} else {
 		return p, errors.New("Unsupported relational Explain engine.")
 	}
@@ -338,6 +342,8 @@ func FinishExplain(ctx context.Context, command protocol.Command, response proto
 	if c.Limited {
 		result.Status = "limited"
 		result.Diagnostic = "The SQL completed. Plan capture exceeded 4 MiB; Raw Plan is an incomplete prefix."
+	} else if parse == nil {
+		result.Diagnostic = "Captured the selected native format."
 	} else if !c.Invalid && ctx.Err() == nil {
 		nodes, roots, metrics, err := parse(ctx, c.Raw, p.Request.Mode)
 		if err == nil {

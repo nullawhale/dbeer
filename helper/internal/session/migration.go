@@ -22,33 +22,57 @@ func (owner *owner) runMigration(ctx context.Context, physical adapter.Session, 
 	if c.Type != "structure.migration.status" && c.Type != "structure.migration.close" && physical.TransactionStatus() != "idle" {
 		return reject("policy", "The original migration session is not idle. Retained status remains available; do not reconnect or replay uncertain writes.")
 	}
-	a, ok := physical.(tableedit.MigrationAdapter)
-	if !ok {
-		return reject("capability", "This adapter does not support guarded migrations.")
-	}
 	request := c.Structure.Migration
 	var reply tableedit.MigrationReply
 	var err error
-	switch c.Type {
-	case "structure.migration.preview":
-		owner.invalidateGrant()
-		owner.structure.Close()
-		reply, err = owner.migration.Preview(ctx, a, *request.Draft)
-	case "structure.migration.apply":
-		reply, err = owner.migration.Apply(ctx, a, *request.Apply)
-	case "structure.migration.export":
-		reply, err = owner.migration.Export(*request.Apply)
-	case "structure.migration.reconcile":
-		owner.invalidateGrant()
-		reply, err = owner.migration.Reconcile(ctx, a)
-	case "structure.migration.status":
-		reply = owner.migration.Status()
-	case "structure.migration.close":
-		owner.invalidateGrant()
-		owner.migration.Close()
-		reply = owner.migration.Status()
-	default:
-		return reject("protocol", "Unknown migration request.")
+	if atomic, ok := physical.(duckDBAtomicCreateMigrationOwner); ok && atomic.DuckDBAtomicCreateMigrationOwner() {
+		if !c.Structure.ValidDuckDBAtomicCreateMigration(c.Type) {
+			return reject("capability", "Use the dedicated DuckDB atomic CREATE migration workflow.")
+		}
+		a, ok := physical.(tableedit.DuckDBAtomicCreateMigrationAdapter)
+		if !ok {
+			return reject("capability", "This owner cannot run the reviewed DuckDB CREATE group.")
+		}
+		switch c.Type {
+		case "structure.migration.preview":
+			owner.invalidateGrant()
+			owner.structure.Close()
+			reply, err = owner.migration.PreviewDuckDBAtomicCreate(ctx, a, *request.Draft)
+		case "structure.migration.apply":
+			reply, err = owner.migration.ApplyDuckDBAtomicCreate(ctx, a, *request.Apply)
+		case "structure.migration.close":
+			owner.invalidateGrant()
+			owner.migration.Close()
+			reply = owner.migration.Status()
+		default:
+			reply = owner.migration.Status()
+		}
+	} else {
+		a, ok := physical.(tableedit.MigrationAdapter)
+		if !ok {
+			return reject("capability", "This adapter does not support guarded migrations.")
+		}
+		switch c.Type {
+		case "structure.migration.preview":
+			owner.invalidateGrant()
+			owner.structure.Close()
+			reply, err = owner.migration.Preview(ctx, a, *request.Draft)
+		case "structure.migration.apply":
+			reply, err = owner.migration.Apply(ctx, a, *request.Apply)
+		case "structure.migration.export":
+			reply, err = owner.migration.Export(*request.Apply)
+		case "structure.migration.reconcile":
+			owner.invalidateGrant()
+			reply, err = owner.migration.Reconcile(ctx, a)
+		case "structure.migration.status":
+			reply = owner.migration.Status()
+		case "structure.migration.close":
+			owner.invalidateGrant()
+			owner.migration.Close()
+			reply = owner.migration.Status()
+		default:
+			return reject("protocol", "Unknown migration request.")
+		}
 	}
 	if err != nil {
 		return reject("validation", err.Error())

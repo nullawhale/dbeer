@@ -119,6 +119,9 @@ private struct WorkspaceCommands: Commands {
             commandItem(.explainAnalyze)
             commandItem(.explainOnWorkingCopy)
             commandItem(.analyzeOnWorkingCopy)
+            Menu("DuckDB Raw Plan") {
+                ForEach(AppCommandID.duckDBRawExplainCommands, id: \.self) { commandItem($0) }
+            }
             Menu("Run to File") {
                 commandItem(.runToJSON)
                 commandItem(.runToCSV)

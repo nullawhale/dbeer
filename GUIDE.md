@@ -88,6 +88,8 @@ confirmation before running the query with the reviewed values on that same
 tab. Its elapsed time and accumulated operator time are separate measurements.
 When DuckDB completes a query without returning an operator profile, **Raw
 Plan** shows the native response and DBeer leaves the timing fields empty.
+The **DuckDB Raw Plan** menu offers native Text and DOT for Estimate or
+Analyze. DBeer displays and saves the selected format as plain text.
 
 For a direct, parameterless `INSERT INTO`, `UPDATE` or `DELETE FROM`, open
 **Explain on Working Copy** or **Analyze on Working Copy** from the Query menu
@@ -128,6 +130,12 @@ and a primary-key column. The other column accepts NULL. The dedicated
 operation previews the exact SQL and verifies the new table inside its native
 transaction before committing. DBeer retains the result on the original
 operation owner.
+
+On the `main` schema of an opted-in DuckDB file, use **Compose Migration**
+to review two new tables with the same BIGINT column shape. Apply sends both
+CREATE statements in one native transaction. The execution report retains the
+whole group and its available observations. Use the catalog to inspect current
+tables after an uncertain outcome.
 
 Use **Create ART Index** on an eligible `main` table in an opted-in DuckDB
 file. The table has a BIGINT primary key, one other NOT NULL BIGINT column,

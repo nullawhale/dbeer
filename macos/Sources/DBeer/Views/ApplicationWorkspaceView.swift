@@ -834,6 +834,13 @@ struct SQLDocumentPane: View {
                             Button("Run Script") { perform(.runScript) }.disabled(!canPerform(.runScript))
                             Button(commands.title(for: .explain, engine: document.profileID.flatMap { id in workspace.library.savedConnections.first { $0.id == id }?.engine })) { perform(.explain) }.disabled(!canPerform(.explain))
                             Button(commands.title(for: .explainAnalyze, engine: document.profileID.flatMap { id in workspace.library.savedConnections.first { $0.id == id }?.engine })) { perform(.explainAnalyze) }.disabled(!canPerform(.explainAnalyze))
+                            if document.runtime?.capabilities.contains(DuckDBExplainAdmission.rawFormatsCapability) == true {
+                                Menu("DuckDB Raw Plan") {
+                                    ForEach(AppCommandID.duckDBRawExplainCommands, id: \.self) { command in
+                                        Button(commands.title(for: command)) { perform(command) }.disabled(!canPerform(command))
+                                    }
+                                }
+                            }
                             if document.runtime?.capabilities.contains(DuckDBExplainAdmission.workingCopyCapability) == true {
                                 Button(commands.title(for: .explainOnWorkingCopy)) { perform(.explainOnWorkingCopy) }.disabled(!canPerform(.explainOnWorkingCopy))
                                 Button(commands.title(for: .analyzeOnWorkingCopy)) { perform(.analyzeOnWorkingCopy) }.disabled(!canPerform(.analyzeOnWorkingCopy))

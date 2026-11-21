@@ -55,6 +55,7 @@ type Session struct {
 	transferSourceVerified bool
 	managedWrites          bool
 	managedStructure       bool
+	managedAtomicCreate    bool
 	managedARTIndexPurpose string
 	managedPayloadWiden    bool
 	managedChangesIdentity string
@@ -261,6 +262,7 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest,
 		transferSourceVerified: transferSource, managedWrites: managedWrites,
 		managedStructure:       settings.SessionPurpose == "structure",
+		managedAtomicCreate:    settings.SessionPurpose == protocol.DuckDBAtomicCreateMigrationPurpose,
 		managedPayloadWiden:    settings.SessionPurpose == protocol.DuckDBPayloadWidenPurpose,
 		managedChangesIdentity: instanceIdentity,
 		valueSearch:            settings.SessionPurpose == protocol.DuckDBValueSearchPurpose, captureSearchMatches: settings.DuckDBSearchMatches}

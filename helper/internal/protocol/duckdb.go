@@ -19,9 +19,12 @@ const (
 
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 const DuckDBExplainCapability = "duckdbExplainV1"
+const DuckDBRawExplainFormatsCapability = "duckdbExplainRawFormatsV1"
 const DuckDBWorkingCopyExplainCapability = "duckdbWorkingCopyExplainV1"
 const DuckDBWorkingCopyExplainCTECapability = "duckdbWorkingCopyExplainCTEV1"
 const DuckDBStructureCreateCapability = "duckdbStructureCreateV1"
+const DuckDBAtomicCreateMigrationCapability = "duckdbAtomicCreateMigrationV1"
+const DuckDBAtomicCreateMigrationPurpose = "duckdbAtomicCreateMigration"
 const DuckDBARTIndexCreateCapability = "duckdbARTIndexCreateV1"
 const DuckDBARTIndexPurpose = "duckdbARTIndex"
 const DuckDBARTIndexDropCapability = "duckdbARTIndexDropV1"

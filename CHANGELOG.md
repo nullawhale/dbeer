@@ -6,6 +6,8 @@
   reviewed private working copy. Keep the original connection read-only.
 - Review a single DuckDB INSERT CTE with an exact RETURNING result on a
   private working copy.
+- Capture native DuckDB Text and DOT plans through explicit read-only
+  Explain and Analyze actions.
 - Profile one scalar column from a fresh bounded read-only DuckDB snapshot
   on the original table connection.
 
@@ -70,6 +72,8 @@
   exports and comparisons.
 - Review creation of an eligible two-column BIGINT table in an opted-in
   DuckDB file and verify its exact definition before committing.
+- Review two eligible DuckDB CREATE TABLE statements in one native transaction
+  and retain the original group receipt.
 - Follow confirmed DuckDB local links on the connection that loaded the row,
   and see those links in the ER diagram.
 - Compare supported table data across two distinct read-only DuckDB files.

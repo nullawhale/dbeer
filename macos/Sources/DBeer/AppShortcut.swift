@@ -41,6 +41,20 @@ struct AppCommandID: RawRepresentable, Codable, Hashable, Identifiable, Sendable
     static let explainAnalyze = Self(rawValue: "query.explainAnalyze")
     static let explainOnWorkingCopy = Self(rawValue: "query.explainOnWorkingCopy")
     static let analyzeOnWorkingCopy = Self(rawValue: "query.analyzeOnWorkingCopy")
+    static let explainDuckDBText = Self(rawValue: "query.explainDuckDBText")
+    static let analyzeDuckDBText = Self(rawValue: "query.analyzeDuckDBText")
+    static let explainDuckDBDOT = Self(rawValue: "query.explainDuckDBDOT")
+    static let analyzeDuckDBDOT = Self(rawValue: "query.analyzeDuckDBDOT")
+    static let duckDBRawExplainCommands = [explainDuckDBText, analyzeDuckDBText, explainDuckDBDOT, analyzeDuckDBDOT]
+    var duckDBRawExplain: (format: DuckDBRawExplainFormat, mode: ExplainMode)? {
+        switch self {
+        case .explainDuckDBText: (.text, .plan)
+        case .analyzeDuckDBText: (.text, .analyze)
+        case .explainDuckDBDOT: (.graphviz, .plan)
+        case .analyzeDuckDBDOT: (.graphviz, .analyze)
+        default: nil
+        }
+    }
     var workingCopyExplainMode: ExplainMode? {
         switch self {
         case .explainOnWorkingCopy: .plan
@@ -166,6 +180,10 @@ struct AppCommandDescriptor: Identifiable, Hashable, Sendable {
         .init(id: .explainAnalyze, title: "Explain Analyze…", scope: .sqlDocument),
         .init(id: .explainOnWorkingCopy, title: "Explain on Working Copy…", scope: .sqlDocument),
         .init(id: .analyzeOnWorkingCopy, title: "Analyze on Working Copy…", scope: .sqlDocument),
+        .init(id: .explainDuckDBText, title: "Explain as Text", scope: .sqlDocument),
+        .init(id: .analyzeDuckDBText, title: "Explain Analyze as Text…", scope: .sqlDocument),
+        .init(id: .explainDuckDBDOT, title: "Explain as DOT", scope: .sqlDocument),
+        .init(id: .analyzeDuckDBDOT, title: "Explain Analyze as DOT…", scope: .sqlDocument),
         .init(id: .stop, title: "Stop", scope: .document),
         .init(id: .runToJSON, title: "Run to JSON File…", scope: .sqlDocument),
         .init(id: .runToCSV, title: "Run to CSV File…", scope: .sqlDocument),

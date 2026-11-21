@@ -254,7 +254,7 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBReadOnlyCapability,
 						protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability, protocol.DuckDBCreateCapability,
 						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBLogicalBackupCapability,
-						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBPayloadWidenCapability,
+						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBPayloadWidenCapability, protocol.DuckDBAtomicCreateMigrationCapability,
 						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBSchemaBundleCapability,
 						protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability, protocol.DuckDBTransferTargetCapability,
 						protocol.DuckDBBrowseFiltersCapability, protocol.DuckDBBrowseSortCapability,
@@ -266,7 +266,7 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBParquetRunToFileCapability)
 				}
 				if duckdb.ExplainAvailable() {
-					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability, protocol.DuckDBWorkingCopyExplainCapability, protocol.DuckDBWorkingCopyExplainCTECapability)
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability, protocol.DuckDBRawExplainFormatsCapability, protocol.DuckDBWorkingCopyExplainCapability, protocol.DuckDBWorkingCopyExplainCTECapability)
 				}
 			}
 			if !emit(response) {

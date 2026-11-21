@@ -1,0 +1,170 @@
+{
+  "version": 1,
+  "capability": "duckdbExplainRawFormatsV1",
+  "cases": [
+    {
+      "assessment": {
+        "type": "operation.assess",
+        "requestId": "fixture-review",
+        "sessionId": "fixture-owner",
+        "queryId": "fixture-review-query",
+        "operations": [
+          {
+            "type": "explain.run",
+            "explain": {
+              "sql": "SELECT 42 AS witness",
+              "mode": "plan",
+              "context": {
+                "documentId": "doc",
+                "targetDocumentId": "doc",
+                "rangeLocation": 0,
+                "rangeLength": 20,
+                "profileId": "fixture-profile",
+                "sessionId": "fixture-owner",
+                "transactionStatus": "idle"
+              },
+              "duckDBFormat": "text"
+            }
+          }
+        ]
+      },
+      "run": {
+        "type": "explain.run",
+        "requestId": "fixture-raw-text",
+        "sessionId": "fixture-owner",
+        "queryId": "fixture-query",
+        "authorization": "one-use",
+        "explain": {
+          "sql": "SELECT 42 AS witness",
+          "mode": "plan",
+          "context": {
+            "documentId": "doc",
+            "targetDocumentId": "doc",
+            "rangeLocation": 0,
+            "rangeLength": 20,
+            "profileId": "fixture-profile",
+            "sessionId": "fixture-owner",
+            "transactionStatus": "idle"
+          },
+          "duckDBFormat": "text"
+        }
+      },
+      "preview": {
+        "sql": "EXPLAIN (FORMAT TEXT)\nSELECT 42 AS witness",
+        "mode": "plan",
+        "format": "text",
+        "support": {
+          "engine": "duckdb",
+          "serverVersion": "v2.0.0",
+          "format": "json",
+          "modes": [
+            "plan",
+            "analyze"
+          ]
+        }
+      },
+      "result": {
+        "support": {
+          "engine": "duckdb",
+          "serverVersion": "v2.0.0",
+          "format": "json",
+          "modes": [
+            "plan",
+            "analyze"
+          ]
+        },
+        "mode": "plan",
+        "status": "rawOnly",
+        "format": "text",
+        "raw": "╭─ Projection ────────╮\n│ witness: 42          │\n╰─────────────────────╯\n",
+        "complete": true,
+        "diagnostic": "Captured the selected native format.",
+        "roots": [],
+        "nodes": [],
+        "metrics": {}
+      }
+    },
+    {
+      "assessment": {
+        "type": "operation.assess",
+        "requestId": "fixture-review",
+        "sessionId": "fixture-owner",
+        "queryId": "fixture-review-query",
+        "operations": [
+          {
+            "type": "explain.run",
+            "explain": {
+              "sql": "SELECT 42 AS witness",
+              "mode": "analyze",
+              "context": {
+                "documentId": "doc",
+                "targetDocumentId": "doc",
+                "rangeLocation": 0,
+                "rangeLength": 20,
+                "profileId": "fixture-profile",
+                "sessionId": "fixture-owner",
+                "transactionStatus": "idle"
+              },
+              "duckDBFormat": "graphviz"
+            }
+          }
+        ]
+      },
+      "run": {
+        "type": "explain.run",
+        "requestId": "fixture-raw-graphviz",
+        "sessionId": "fixture-owner",
+        "queryId": "fixture-query",
+        "authorization": "one-use",
+        "explain": {
+          "sql": "SELECT 42 AS witness",
+          "mode": "analyze",
+          "context": {
+            "documentId": "doc",
+            "targetDocumentId": "doc",
+            "rangeLocation": 0,
+            "rangeLength": 20,
+            "profileId": "fixture-profile",
+            "sessionId": "fixture-owner",
+            "transactionStatus": "idle"
+          },
+          "duckDBFormat": "graphviz"
+        }
+      },
+      "preview": {
+        "sql": "EXPLAIN (ANALYZE, FORMAT GRAPHVIZ)\nSELECT 42 AS witness",
+        "mode": "analyze",
+        "format": "graphviz",
+        "support": {
+          "engine": "duckdb",
+          "serverVersion": "v2.0.0",
+          "format": "json",
+          "modes": [
+            "plan",
+            "analyze"
+          ]
+        }
+      },
+      "result": {
+        "support": {
+          "engine": "duckdb",
+          "serverVersion": "v2.0.0",
+          "format": "json",
+          "modes": [
+            "plan",
+            "analyze"
+          ]
+        },
+        "mode": "analyze",
+        "status": "rawOnly",
+        "format": "graphviz",
+        "raw": "digraph G {\n  node_1 [label=\"RESULT_COLLECTOR\"];\n}\n",
+        "complete": true,
+        "diagnostic": "Captured the selected native format.",
+        "roots": [],
+        "nodes": [],
+        "metrics": {}
+      }
+    }
+  ]
+}

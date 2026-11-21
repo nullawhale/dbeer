@@ -38,16 +38,20 @@ enum DuckDBStructureCreateAdmission {
     }
 
     static func matchesPlan(_ plan: StructurePlan, _ draft: StructureDraft, _ baseline: StructureBaseline) -> Bool {
-        guard validDraft(draft), let catalog = baseline.duckDBCatalog,
+        guard let catalog = baseline.duckDBCatalog, let sql = statement(draft, target: plan.target, catalog: catalog),
               plan.baselineId.utf8.elementsEqual(baseline.id.utf8), plan.target == baseline.target,
               plan.sql.count == 1, plan.risks == [limitation], plan.destructive != true,
               plan.resultTarget == nil, !plan.droppedTarget, plan.consequences.isEmpty, plan.validationChecks.isEmpty else { return false }
+        return plan.sql[0].utf8.elementsEqual(sql.utf8)
+    }
+
+    static func statement(_ draft: StructureDraft, target: StructureTarget, catalog: String) -> String? {
+        guard validDraft(draft), self.target(target) else { return nil }
         func quote(_ identifier: String) -> String { "\"" + identifier.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        let name = [catalog, plan.target.schema, plan.target.table].map(quote).joined(separator: ".")
+        let name = [catalog, target.schema, target.table].map(quote).joined(separator: ".")
         let first = quote(draft.columns[0].name)
         let second = quote(draft.columns[1].name)
-        let sql = "CREATE TABLE \(name) (\(first) BIGINT NOT NULL, \(second) BIGINT, PRIMARY KEY (\(first)));"
-        return plan.sql[0].utf8.elementsEqual(sql.utf8)
+        return "CREATE TABLE \(name) (\(first) BIGINT NOT NULL, \(second) BIGINT, PRIMARY KEY (\(first)));"
     }
 
     static func observes(_ baseline: StructureBaseline, target: StructureTarget, draft: StructureDraft) -> Bool {

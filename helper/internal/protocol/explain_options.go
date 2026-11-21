@@ -111,6 +111,8 @@ func (o ExplainOptionSupport) Valid(engine string) bool {
 	}
 	return false
 }
+func validDuckDBRawExplainFormat(format string) bool { return format == "text" || format == "graphviz" }
+
 func validExplainFormat(engine, format string, result bool) bool {
 	if engine == "duckdb" {
 		return format == "json"
@@ -147,6 +149,9 @@ func (o ExplainOptionSupport) Accepts(options ExplainOptions, engine, mode strin
 	return options.MySQL.Format == "auto" || containsExplainString(allowed, options.MySQL.Format)
 }
 func validExplainSelection(s ExplainSupport, options *ExplainOptions, mode, format, status string) bool {
+	if s.Engine == "duckdb" && validDuckDBRawExplainFormat(format) {
+		return options == nil && (status == "" || status == "rawOnly" || status == "limited")
+	}
 	if !validExplainFormat(s.Engine, format, status != "") {
 		return false
 	}

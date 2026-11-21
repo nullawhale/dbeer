@@ -35,6 +35,7 @@ func (c ExplainContext) Valid() bool {
 }
 
 type ExplainRequest struct {
+	DuckDBFormat      string              `json:"duckDBFormat,omitempty"`
 	DuckDBWorkingCopy bool                `json:"duckDBWorkingCopy,omitempty"`
 	WriteIntent       *ExplainWriteIntent `json:"writeIntent,omitempty"`
 	SQL               string              `json:"sql"`
@@ -46,6 +47,11 @@ type ExplainRequest struct {
 }
 
 func (r ExplainRequest) Valid() bool {
+	if r.DuckDBFormat != "" && (!validDuckDBRawExplainFormat(r.DuckDBFormat) || r.DuckDBWorkingCopy ||
+		r.WriteIntent != nil || r.Options != nil || r.PlanKind != "" || r.Context == nil || r.Context.TransactionStatus != "idle" ||
+		r.Context.DocumentID != r.Context.TargetDocumentID) {
+		return false
+	}
 	if r.DuckDBWorkingCopy && (r.WriteIntent != nil || r.Parameters != nil || r.Options != nil || r.PlanKind != "" || r.Context == nil || r.Context.TransactionStatus != "idle") {
 		return false
 	}
@@ -54,12 +60,16 @@ func (r ExplainRequest) Valid() bool {
 		(r.Context == nil || r.Context.Valid() && r.Context.RangeLength == len(utf16.Encode([]rune(r.SQL))))
 }
 func parseExplain(raw json.RawMessage) (*ExplainRequest, bool) {
-	fields, ok := changesObject(raw, "sql|mode|parameters|planKind|context|options|writeIntent|duckDBWorkingCopy", "sql", "mode")
+	fields, ok := changesObject(raw, "sql|mode|parameters|planKind|context|options|writeIntent|duckDBWorkingCopy|duckDBFormat", "sql", "mode")
 	if !ok {
 		return nil, false
 	}
 	var r ExplainRequest
 	if !stringField(fields, "sql", &r.SQL) || !stringField(fields, "mode", &r.Mode) {
+		return nil, false
+	}
+	if _, exists := fields["duckDBFormat"]; exists &&
+		(!stringField(fields, "duckDBFormat", &r.DuckDBFormat) || !validDuckDBRawExplainFormat(r.DuckDBFormat)) {
 		return nil, false
 	}
 	if marker, exists := fields["duckDBWorkingCopy"]; exists {
@@ -241,6 +251,10 @@ func validDuckDBWorkingCopyStatement(statement string) bool {
 }
 
 func (r ExplainResult) Valid() bool {
+	if r.Support.Engine == "duckdb" && validDuckDBRawExplainFormat(r.Format) &&
+		(r.DuckDBWorkingCopy != "" || r.DML != nil || len(r.Metrics) != 0 || r.Status == "rawOnly" && (!r.Complete || r.Raw == "")) {
+		return false
+	}
 	if r.DuckDBWorkingCopy != "" && (r.Support.Engine != "duckdb" || r.DML != nil ||
 		!validDuckDBWorkingCopyStatement(r.DuckDBWorkingCopy) || r.Status != "tree") {
 		return false

@@ -54,19 +54,23 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         self.allowsMariaDBOrdinaryMigration = allowsMariaDBOrdinaryMigration
         self.allowsMariaDBMigrationCreate = allowsMariaDBMigrationCreate
     }
+    var usesDuckDBAtomicCreate: Bool { profile.engine == .duckdb }
+    var objectLimit: Int { usesDuckDBAtomicCreate ? 2 : 16 }
     var usesMariaDBScope: Bool { profile.engine == .mariadb }
     var hasMariaDBCreateIntent: Bool { usesMariaDBScope && draft.wantsMariaDBMigrationCreate }
     var editable: Bool { !isBusy && !closing && !invalidated && !reconciliationRequired && !retainedIntentNeedsReview && report == nil }
     var canPreview: Bool { editable && objectEditor == nil && operationsAllowed() && draft.valid && !sessionUnavailable && draftFitsScope }
     var canApply: Bool { editable && objectEditor == nil && operationsAllowed() && preview != nil && !profile.policy.readOnly && !sessionUnavailable }
-    var canReconcile: Bool { !isBusy && !closing && !invalidated && report != nil && operationsAllowed() && !sessionUnavailable }
-    var canCheckStatus: Bool { !isBusy && !closing && !invalidated && executionSessionID != nil && executionSessionID == sessionID && operationsAllowed() }
+    var canReconcile: Bool { !usesDuckDBAtomicCreate && !isBusy && !closing && !invalidated && report != nil && operationsAllowed() && !sessionUnavailable }
+    var canCheckStatus: Bool { !isBusy && !closing && (!invalidated || usesDuckDBAtomicCreate) && executionSessionID != nil && executionSessionID == sessionID && operationsAllowed() }
     var hasIntent: Bool { !draft.objects.isEmpty || !draft.repairs.isEmpty }
     var portableDraft: MigrationDraftDocument { .init(draft: draft) }
     var draftFileLabel: String? { draftFileURL.map { $0.lastPathComponent + (savedDocument == portableDraft ? " · Saved" : " · Edited") } }
-    var exportablePlan: StructureMigrationPlan? { preview ?? report?.plan }
+    var canSaveDraft: Bool { !isBusy && !closing && portableDraft.valid && (!usesDuckDBAtomicCreate || draftFitsScope) }
+    var exportablePlan: StructureMigrationPlan? { usesDuckDBAtomicCreate ? nil : (preview ?? report?.plan) }
 
     private var draftFitsScope: Bool {
+        if usesDuckDBAtomicCreate { return DuckDBAtomicCreateMigrationAdmission.admitsDraft(draft) }
         guard usesMariaDBScope else { return true }
         if hasMariaDBCreateIntent {
             guard let create = draft.mariaDBMigrationCreateObject else { return false }
@@ -79,6 +83,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             draft.repairs.allSatisfy { permitsTarget($0.target) && ($0.replacement?.reference.map(permitsTarget) ?? true) }
     }
     func permitsTarget(_ target: StructureTarget) -> Bool {
+        if usesDuckDBAtomicCreate { return DuckDBStructureCreateAdmission.target(target) }
         guard usesMariaDBScope else { return true }
         guard StructureTarget.sameIdentifier(target.schema, initialTarget.schema) else { return false }
         return !target.create || (allowsMariaDBMigrationCreate && mariaDBRangeTailName(target.schema) && mariaDBRangeTailName(target.table))
@@ -103,7 +108,14 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         return fresh
     }
     private func request(_ operation: String, _ payload: StructureMigrationRequest = .init(), authorization: String? = nil) async throws -> StructureMigrationReply {
-        try requireBinding()
+        // Retained status belongs to this exact owner even if the origin profile has changed.
+        if usesDuckDBAtomicCreate && operation == "status" {
+            guard !closing, !stopRequested, operationsAllowed(), executionSessionID == sessionID else {
+                throw BackendTransportError(.notReady)
+            }
+        } else {
+            try requireBinding()
+        }
         guard let sessionID else { throw BackendTransportError(.notReady) }
         if sessionUnavailable && operation != "status" && operation != "close" { throw BackendTransportError(.notReady) }
         let query = UUID().uuidString; queryID = query
@@ -131,6 +143,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             let reply = try await request("preview", .init(draft: frozen))
             try requireBinding()
             guard draft == frozen, let plan = reply.plan, plan.valid, plan.engine == profile.engine.rawValue,
+                  (plan.duckDBAtomicCreate == true) == usesDuckDBAtomicCreate,
                   plan.draft == frozen, reply.draft == frozen else { throw BackendTransportError(.invalidMessage) }
             preview = plan
         } catch { self.error = error.localizedDescription }
@@ -149,7 +162,10 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             executionSessionID = owner; isApplying = true
             let reply = try await request("apply", .init(apply: invocation), authorization: grant)
             guard let outcome = reply.outcome, outcome.executionId == invocation.executionId,
-                  MigrationTransportAdmission.matches(outcome, plan: plan) else { throw BackendTransportError(.invalidMessage, outcomeUnknown: true) }
+                  MigrationTransportAdmission.matches(outcome, plan: plan),
+                  !usesDuckDBAtomicCreate || outcome.duckDBAtomicCreate == true && reply.draft == frozen else {
+                throw BackendTransportError(.invalidMessage, outcomeUnknown: true)
+            }
             retain(.init(plan: plan, outcome: outcome))
             if let retained = reply.draft { draft = retained }
             if !bindingIsCurrent() { invalidate() }
@@ -157,11 +173,17 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             self.error = error.localizedDescription
             guard isApplying else { return }
             let remote = (error as? BackendRemoteError)?.reply
-            let unknown = (error as? BackendTransportError)?.outcomeUnknown ?? (remote.map { $0.outcomeUnknown == true || $0.sqlNotExecuted != true } ?? true)
+            let unsentDuckDB = usesDuckDBAtomicCreate && error is BackendRequestError
+            if unsentDuckDB { executionSessionID = nil }
+            let unknown = !unsentDuckDB && ((error as? BackendTransportError)?.outcomeUnknown ??
+                (remote.map { $0.outcomeUnknown == true || $0.sqlNotExecuted != true } ?? true))
             let state = unknown ? "outcomeUnknown" : (stopRequested ? "cancelled" : "failed")
             let outcomes = plan.steps.map { step in StructureMigrationStepOutcome(id: step.id, state: unknown ? "outcomeUnknown" : "notStarted",
                 statements: step.sql.map { _ in .init(state: unknown ? "unknown" : "notStarted", message: unknown ? "Completion was lost. This statement may have run; reconciliation is required." : "No execution was acknowledged.") }) }
-            retain(.init(plan: plan, outcome: .init(planId: plan.id, executionId: invocation.executionId, state: state, steps: outcomes, reconciliationRequired: true)))
+            var outcome = StructureMigrationOutcome(planId: plan.id, executionId: invocation.executionId,
+                state: state, steps: outcomes, reconciliationRequired: true)
+            if usesDuckDBAtomicCreate { outcome.duckDBAtomicCreate = true }
+            retain(.init(plan: plan, outcome: outcome))
         }
     }
     private func retain(_ value: MigrationExecutionDocument) {
@@ -179,7 +201,8 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
                   MigrationTransportAdmission.matches(outcome, plan: old.plan), MigrationTransportAdmission.preserves(outcome, previous: old.outcome, plan: old.plan) else { throw BackendTransportError(.invalidMessage) }
             // Status never grants a new preview or replaces editable intent.
             retain(.init(plan: old.plan, outcome: outcome))
-            notice = "Retained acknowledgement loaded. Reconcile current structures explicitly before reviewing new intent."
+            notice = usesDuckDBAtomicCreate ? "Retained acknowledgement loaded. Refresh the Connections catalog to inspect the current tables."
+                : "Retained acknowledgement loaded. Reconcile current structures explicitly before reviewing new intent."
         } catch { self.error = "Status could not be verified. The existing report is kept. " + error.localizedDescription }
     }
     func reconcile() async {
@@ -206,7 +229,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         } catch { self.error = error.localizedDescription }
     }
     func reviewRetainedIntent() {
-        guard !isBusy, !closing, !invalidated, !reconciliationRequired, let old = report else { return }
+        guard !usesDuckDBAtomicCreate, !isBusy, !closing, !invalidated, !reconciliationRequired, let old = report else { return }
         if !history.contains(where: { $0.id == old.id }) { history.append(old) }
         report = nil; retainedIntentNeedsReview = false; preview = nil
         // Require renewed destructive consent when building a new plan.
@@ -219,14 +242,21 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         for index in draft.objects.indices { draft.objects[index].after.removeAll { $0 == id } }
     }
     func setPrerequisite(objectID: String, prerequisiteID: String, selected: Bool) {
-        guard editable, objectID != prerequisiteID, let i = draft.objects.firstIndex(where: { $0.id == objectID }), draft.objects.contains(where: { $0.id == prerequisiteID }) else { return }
+        guard !usesDuckDBAtomicCreate, editable, objectID != prerequisiteID, let i = draft.objects.firstIndex(where: { $0.id == objectID }), draft.objects.contains(where: { $0.id == prerequisiteID }) else { return }
         var values = draft.objects[i].after.filter { $0 != prerequisiteID }
         if selected { values.append(prerequisiteID) }
         draft.objects[i].after = values
     }
     func editObject(_ object: StructureMigrationObject?, target: StructureTarget) async {
-        guard editable, target.valid, objectEditor == nil, object != nil || draft.objects.count < 16 else { return }
+        guard editable, target.valid, objectEditor == nil, object != nil || draft.objects.count < objectLimit else { return }
         guard permitsTarget(target) else { error = "Choose an eligible table in this database."; return }
+        if usesDuckDBAtomicCreate {
+            if let object, !draft.objects.contains(where: { $0 == object && $0.target == target }) { return }
+            guard !hasDuckDBTargetAlias(target, except: object?.id) else {
+                error = "Choose a different DuckDB table name."
+                return
+            }
+        }
         if usesMariaDBScope {
             let otherObjects = draft.objects.contains { $0.id != object?.id }
             guard target.create ? (!otherObjects && draft.repairs.isEmpty) : !hasMariaDBCreateIntent else {
@@ -239,7 +269,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         do {
             let owner = try await ensureSession()
             let editor = TableStructureEditorModel(profile: profile, schema: target.schema, table: target.table, create: target.create,
-                connect: { owner }, send: send, authorize: { _, _, _ in nil }, bindingIsCurrent: bindingIsCurrent,
+                duckDBScope: usesDuckDBAtomicCreate ? .table : nil, connect: { owner }, send: send, authorize: { _, _, _ in nil }, bindingIsCurrent: bindingIsCurrent,
                 authoringSupported: { true }, indexAuthoringSupported: { self.profile.engine != .sqlite }, destructiveSupported: { true }, reconstructionSupported: { true }, changed: { _ in })
             editingObjectID = object?.id; objectEditor = editor
             // Ordinary structure loads retire the helper's migration preview.
@@ -253,9 +283,23 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             if let object { editor.draft = object.draft }
         } catch { objectEditor = nil; editingObjectID = nil; self.error = error.localizedDescription }
     }
+    private func hasDuckDBTargetAlias(_ target: StructureTarget, except objectID: String?) -> Bool {
+        func folded(_ name: String) -> [UInt8] { name.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 } }
+        return draft.objects.contains { $0.id != objectID && folded($0.target.table) == folded(target.table) }
+    }
+
     func stageObject() {
-        guard editable, let editor = objectEditor, editor.baseline != nil,
-              StructureDraftDocument(engine: profile.engine, target: editor.target, draft: editor.draft).valid else { return }
+        guard editable, let editor = objectEditor, editor.baseline != nil else { return }
+        if usesDuckDBAtomicCreate {
+            guard permitsTarget(editor.target), DuckDBStructureCreateAdmission.validDraft(editor.draft), draft.repairs.isEmpty,
+                  !hasDuckDBTargetAlias(editor.target, except: editingObjectID),
+                  editingObjectID != nil || draft.objects.count < objectLimit else {
+                error = "Choose distinct table and column names for a BIGINT primary key and a nullable BIGINT column."
+                return
+            }
+        } else if !StructureDraftDocument(engine: profile.engine, target: editor.target, draft: editor.draft).valid {
+            return
+        }
         if usesMariaDBScope && editor.target.create {
             guard allowsMariaDBMigrationCreate, editor.draft.mariaDBMigrationCreateKey != nil,
                   draft.repairs.isEmpty, draft.objects.allSatisfy({ $0.id == editingObjectID }) else {
@@ -277,12 +321,12 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
             after: draft.objects.first(where: { $0.id == editingObjectID })?.after ?? [])
         guard !draft.objects.contains(where: { $0.id != value.id && $0.target == value.target }) else { error = "That table is already selected. Edit its existing intent."; return }
         if let i = draft.objects.firstIndex(where: { $0.id == value.id }) { draft.objects[i] = value }
-        else if draft.objects.count < 16 { draft.objects.append(value) }
+        else if draft.objects.count < objectLimit { draft.objects.append(value) }
         objectEditor = nil; editingObjectID = nil
     }
     func cancelObjectEditor() { guard !isBusy else { return }; objectEditor = nil; editingObjectID = nil }
     func loadRepairTarget(_ target: StructureTarget) async {
-        guard editable, target.valid, !target.create, !hasMariaDBCreateIntent else { return }
+        guard !usesDuckDBAtomicCreate, editable, target.valid, !target.create, !hasMariaDBCreateIntent else { return }
         guard permitsTarget(target) else { error = "MariaDB foreign-key repair requires an owner in the selected database."; return }
         isBusy = true; error = nil; stopRequested = false; repairBaseline = nil
         defer { isBusy = false }
@@ -301,7 +345,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         } catch { self.error = error.localizedDescription }
     }
     func selectRepair(key: StructureKey) {
-        guard editable, !hasMariaDBCreateIntent, let baseline = repairBaseline, key.supported, key.kind == "foreign", draft.repairs.count < 16,
+        guard !usesDuckDBAtomicCreate, editable, !hasMariaDBCreateIntent, let baseline = repairBaseline, key.supported, key.kind == "foreign", draft.repairs.count < 16,
               !(draft.repairs.contains { $0.target == baseline.target && StructureTarget.sameIdentifier($0.key, key.name) }) else { return }
         guard !usesMariaDBScope || key.reference.map(permitsTarget) == true else {
             error = "MariaDB foreign-key repair requires both tables in the selected database."
@@ -315,7 +359,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
     func removeRepair(_ id: String) { guard editable else { return }; draft.repairs.removeAll { $0.id == id } }
     func setFileError(_ value: any Error) { error = value.localizedDescription }
     func saveDraft(to url: URL, expected: MigrationDraftDocument, version: SQLFileVersion?) async {
-        guard !isBusy, !closing, portableDraft == expected else { error = StructureDraftFileError.changedDraft.localizedDescription; return }
+        guard canSaveDraft, portableDraft == expected else { error = StructureDraftFileError.changedDraft.localizedDescription; return }
         isBusy = true; error = nil
         defer { isBusy = false }
         do {
@@ -331,6 +375,9 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         do {
             let loaded = try await Task.detached { try SQLFileBinding.read(url, maximumBytes: MigrationDraftDocument.maximumBytes) }.value
             let document = try MigrationDraftDocument.decode(loaded.text)
+            guard !usesDuckDBAtomicCreate || DuckDBAtomicCreateMigrationAdmission.admitsDraft(document.draft) else {
+                throw StructureDraftFileError.incompatibleTarget
+            }
             guard portableDraft == expected, sessionID == nil, !closing else { throw StructureDraftFileError.changedDraft }
             draft = document.draft; observations = []; preview = nil; repairBaseline = nil
             draftFileURL = url; draftFileVersion = loaded.version; savedDocument = document
@@ -360,7 +407,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
         } catch { self.error = error.localizedDescription }
     }
     func exportSQL(to url: URL, expected: StructureMigrationPlan, version: SQLFileVersion?) async {
-        guard !isBusy, !closing, StructureTarget.intentBytes(exportablePlan) == StructureTarget.intentBytes(Optional(expected)) else { error = StructureDraftFileError.changedDraft.localizedDescription; return }
+        guard !usesDuckDBAtomicCreate, !isBusy, !closing, StructureTarget.intentBytes(exportablePlan) == StructureTarget.intentBytes(Optional(expected)) else { error = StructureDraftFileError.changedDraft.localizedDescription; return }
         isBusy = true; error = nil
         defer { isBusy = false }
         do {
@@ -408,7 +455,11 @@ enum MigrationReviewText {
         return header.joined(separator: "\n") + "\n\n" + steps.joined(separator: "\n\n") + "\n"
     }
     static func confirmation(_ plan: StructureMigrationPlan) -> String {
-        "Apply every exact reviewed migration group and selected repair?\n\n" + sql(plan) + "\n" + plan.steps.map { step in
+        if plan.duckDBAtomicCreate == true {
+            return "Create these two tables in one DuckDB transaction?\n\n" +
+                plan.steps.flatMap(\.sql).joined(separator: "\n\n") + "\n\n" + plan.risks.joined(separator: "\n")
+        }
+        return "Apply every exact reviewed migration group and selected repair?\n\n" + sql(plan) + "\n" + plan.steps.map { step in
             "Expected before " + step.id + ": " + step.before.map { $0.target.schema + "." + $0.target.table + " at " + $0.initialFingerprint + " after [" + $0.afterSteps.joined(separator: ", ") + "]" }.joined(separator: "; ") +
             "\nExpected after: " + step.after.map { $0.target.schema + "." + $0.target.table + " after [" + $0.afterSteps.joined(separator: ", ") + "]" }.joined(separator: "; ") +
             "\n" + step.risks.joined(separator: "\n")

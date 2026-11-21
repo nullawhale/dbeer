@@ -121,7 +121,15 @@ type duckDBStructureCreator interface {
 	SupportsRetainedStructureStatus() bool
 }
 
+type duckDBAtomicCreateMigrationOwner interface {
+	DuckDBAtomicCreateMigrationOwner() bool
+	SupportsReviewedAtomicCreateMigration() bool
+}
+
 func duckDBStructureCapability(physical adapter.Session) string {
+	if atomic, ok := physical.(duckDBAtomicCreateMigrationOwner); ok && atomic.SupportsReviewedAtomicCreateMigration() {
+		return protocol.DuckDBAtomicCreateMigrationCapability
+	}
 	if structure, ok := physical.(duckDBStructureCreator); ok {
 		if structure.SupportsReviewedStructureCreate() {
 			return protocol.DuckDBStructureCreateCapability
@@ -140,6 +148,20 @@ func duckDBStructureCapability(physical adapter.Session) string {
 }
 
 func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) bool {
+	if atomic, ok := physical.(duckDBAtomicCreateMigrationOwner); ok && atomic.DuckDBAtomicCreateMigrationOwner() {
+		switch command.Type {
+		case "operation.assess":
+			return atomic.SupportsReviewedAtomicCreateMigration() && len(command.Operations) == 1 &&
+				command.Operations[0].Type == "structure.migration.apply"
+		case "structure.migration.status", "structure.migration.close":
+			return command.Structure != nil && command.Structure.ValidDuckDBAtomicCreateMigration(command.Type)
+		case "cancel", "disconnect":
+			return true
+		default:
+			return atomic.SupportsReviewedAtomicCreateMigration() && command.Structure != nil &&
+				command.Structure.ValidDuckDBAtomicCreateMigration(command.Type)
+		}
+	}
 	if structure, ok := physical.(duckDBStructureCreator); ok && structure.SupportsRetainedStructureStatus() {
 		switch command.Type {
 		case "operation.assess":
@@ -377,7 +399,7 @@ func (manager *Manager) run() {
 					continue
 				}
 				id := hex.EncodeToString(randomID[:])
-				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure" || command.Connection.SessionPurpose == protocol.DuckDBARTIndexPurpose || command.Connection.SessionPurpose == protocol.DuckDBARTIndexDropPurpose || command.Connection.SessionPurpose == protocol.DuckDBPayloadWidenPurpose, importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
+				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure" || command.Connection.SessionPurpose == protocol.DuckDBARTIndexPurpose || command.Connection.SessionPurpose == protocol.DuckDBARTIndexDropPurpose || command.Connection.SessionPurpose == protocol.DuckDBPayloadWidenPurpose || command.Connection.SessionPurpose == protocol.DuckDBAtomicCreateMigrationPurpose, importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
 				if command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose {
 					source := owners[command.Connection.DuckDBSchemaWatchSource]
 					identity := source.schemaWatchSourceIdentity(command.Connection.DuckDB.Path)
@@ -671,6 +693,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						want = protocol.DuckDBARTIndexDropCapability
 					case protocol.DuckDBPayloadWidenPurpose:
 						want = protocol.DuckDBPayloadWidenCapability
+					case protocol.DuckDBAtomicCreateMigrationPurpose:
+						want = protocol.DuckDBAtomicCreateMigrationCapability
 					}
 					if duckDBStructureCapability(physical) != want {
 						err = &adapter.ConnectionError{Category: "capability", Message: "The dedicated native DuckDB structure operation is unavailable."}
@@ -859,6 +883,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							if _, ok := physical.(duckDBStructureCreator); ok {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBPayloadWidenCapability)
 							}
+							if _, ok := physical.(duckDBAtomicCreateMigrationOwner); ok {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBAtomicCreateMigrationCapability)
+							}
 						}
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBPhysicalBackupCapability)
@@ -907,7 +934,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						if support, ok := duckDBExplainSupport(physical); ok && ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" {
 							response.ExplainSupport = &support
-							response.Capabilities = append(response.Capabilities, protocol.VisualExplainCapability, protocol.DuckDBExplainCapability)
+							response.Capabilities = append(response.Capabilities,
+								protocol.VisualExplainCapability, protocol.DuckDBExplainCapability, protocol.DuckDBRawExplainFormatsCapability)
 							if copyOwner, ok := physical.(interface{ SupportsDuckDBWorkingCopyExplain() bool }); ok && copyOwner.SupportsDuckDBWorkingCopyExplain() {
 								response.Capabilities = append(response.Capabilities,
 									protocol.DuckDBWorkingCopyExplainCapability, protocol.DuckDBWorkingCopyExplainCTECapability)

@@ -140,6 +140,11 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			if _, ok := duckDBExplainSupport(sessions[0]); !ok {
 				return protocol.ErrorResponse(command, "capability", "DuckDB Explain is unavailable for this owner.")
 			}
+		case "structure.migration.apply":
+			if policy.ReadOnly || !owner.structureOnly || len(sessions) == 0 ||
+				duckDBStructureCapability(sessions[0]) != protocol.DuckDBAtomicCreateMigrationCapability {
+				return protocol.ErrorResponse(command, "capability", "DuckDB atomic CREATE migration requires its dedicated managed owner.")
+			}
 		case "structure.apply":
 			if policy.ReadOnly || !owner.structureOnly || len(sessions) == 0 {
 				return protocol.ErrorResponse(command, "capability", "DuckDB reviewed structure requires its dedicated managed owner.")

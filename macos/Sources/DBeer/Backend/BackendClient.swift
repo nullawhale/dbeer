@@ -111,12 +111,15 @@ actor BackendClient {
     private var duckDBARTIndexSupported = false
     private var duckDBARTIndexDropSupported = false
     private var duckDBPayloadWidenSupported = false
+    private var duckDBAtomicCreateMigrationSupported = false
     private var duckDBStructureCreateOwners: [String: DuckDBStructureCreateOwner] = [:]
+    private var duckDBAtomicCreateMigrationOwners: [String: DuckDBAtomicCreateMigrationOwner] = [:]
     private var duckDBReviewedRowsSupported = false
     private var duckDBAgentFileIdentitySupported = false
     private var duckDBCatalogCapabilities: Set<String> = []
     private var duckDBCatalogMetadataSupported = false
     private var duckDBExplainSupported = false
+    private var duckDBRawExplainFormatsSupported = false
     private var duckDBWorkingCopyExplainSupported = false
     private var duckDBWorkingCopyExplainCTESupported = false
     private var sessionDuckDBExplainSupport: [String: ExplainSupport] = [:]
@@ -554,7 +557,12 @@ actor BackendClient {
         return sessionEngines[sessionId] == .mariadb && sessionCapabilities[sessionId]?.contains(structureMariaDBRangeTailCapability) == true
     }
     private func supportsMigrations(sessionId: String?, retainedStatus: Bool = false) -> Bool {
-        migrationsSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains(structureMigrationsCapability) == true
+        guard let sessionId else { return false }
+        if duckDBAtomicCreateMigrationOwners[sessionId] != nil {
+            return retainedStatus || sessionEngines[sessionId] == .duckdb
+        }
+        let capabilities = retainedStatus ? retainedStructureCapabilities[sessionId] : sessionCapabilities[sessionId]
+        return migrationsSupported && capabilities?.contains(structureMigrationsCapability) == true
     }
     private func supportsMariaDBMigrationCreate(sessionId: String?) -> Bool {
         guard mariaDBMigrationCreateSupported, let sessionId, sessionEngines[sessionId] == .mariadb else { return false }
@@ -1001,6 +1009,10 @@ actor BackendClient {
     func supportsDuckDBExplain(sessionId: String) -> Bool {
         duckDBExplainSupported && sessionDuckDBExplainSupport[sessionId] != nil && sessionTuningTransaction[sessionId] == .idle
     }
+    func supportsDuckDBRawExplain(sessionId: String) -> Bool {
+        duckDBRawExplainFormatsSupported && supportsDuckDBExplain(sessionId: sessionId) &&
+            sessionCapabilities[sessionId]?.contains(DuckDBExplainAdmission.rawFormatsCapability) == true
+    }
     func supportsDuckDBWorkingCopyExplain(sessionId: String, statement: DuckDBWorkingCopyStatement? = nil) -> Bool {
         guard duckDBWorkingCopyExplainSupported, supportsDuckDBExplain(sessionId: sessionId),
               let capabilities = sessionCapabilities[sessionId],
@@ -1056,6 +1068,14 @@ actor BackendClient {
             return try await send(command)
         }
         if let session = command.sessionId {
+            if duckDBAtomicCreateMigrationOwners[session] != nil {
+                guard captureAdmission == nil, onEvent == nil,
+                      !pending.values.contains(where: { $0.command.sessionId == session }) ||
+                        ["cancel", "structure.migration.status"].contains(command.type) else { throw BackendRequestError.invalidCommand }
+                if Task.isCancelled { throw BackendRequestError.cancelledBeforeDispatch }
+                try duckDBAtomicCreateMigrationOwners[session]?.admit(command, live: sessionEngines[session] == .duckdb)
+                return try await send(command)
+            }
             if duckDBStructureCreateOwners[session] != nil {
                 guard captureAdmission == nil, onEvent == nil,
                       !pending.values.contains(where: { $0.command.sessionId == session }) || ["cancel", "structure.status"].contains(command.type) else {
@@ -1369,6 +1389,9 @@ actor BackendClient {
         for explain in explainRequests {
             guard let session = command.sessionId, explain.valid,
                   explain.context.map({ $0.sessionId == session }) ?? true else { throw BackendRequestError.invalidCommand }
+            if explain.duckDBFormat != nil, !supportsDuckDBRawExplain(sessionId: session) {
+                throw BackendRequestError.invalidCommand
+            }
             if explain.duckDBWorkingCopy == true, !supportsDuckDBWorkingCopyExplain(sessionId: session, statement: explain.workingCopyStatement) {
                 throw BackendRequestError.invalidCommand
             }
@@ -1703,9 +1726,18 @@ actor BackendClient {
                 guard supportsDuckDBSchemaWatch(), let source = connection.duckdbSchemaWatchSource,
                       sessionEngines[source] == .duckdb,
                       sessionCapabilities[source]?.contains(DuckDBReviewedWriteAdmission.capability) == true,
-                      duckDBStructureCreateOwners[source] == nil else { throw BackendRequestError.unsupportedDuckDB }
+                      duckDBStructureCreateOwners[source] == nil, duckDBAtomicCreateMigrationOwners[source] == nil else {
+                    throw BackendRequestError.unsupportedDuckDB
+                }
             } else {
                 guard duckDBValueSearchSupported else { throw BackendRequestError.unsupportedDuckDB }
+            }
+        } else if command.connection?.sessionPurpose == DuckDBAtomicCreateMigrationAdmission.purpose {
+            guard duckDBAtomicCreateMigrationSupported, duckDBReviewedWritesSupported, command.type == "connect",
+                  let connection = command.connection, connection.engine == .duckdb, connection.duckdb?.reviewedWrites == true,
+                  !connection.policy.readOnly,
+                  command == BackendCommand(type: "connect", requestId: command.requestId, connection: connection) else {
+                throw BackendRequestError.invalidCommand
             }
         } else if let purpose = command.connection?.sessionPurpose {
             let localStructure = command.connection?.engine == .duckdb && command.type == "connect" &&
@@ -1904,6 +1936,14 @@ actor BackendClient {
         let indexCreate = capabilities.contains(DuckDBARTIndexAdmission.capability)
         let indexDrop = capabilities.contains(DuckDBARTIndexAdmission.dropCapability)
         let payloadWiden = capabilities.contains(DuckDBPayloadWidenAdmission.capability)
+        let atomicCreate = capabilities.contains(DuckDBAtomicCreateMigrationAdmission.capability)
+        if connection?.sessionPurpose == DuckDBAtomicCreateMigrationAdmission.purpose {
+            let expected = DuckDBAtomicCreateMigrationAdmission.ownerCapabilities
+            return duckDBAtomicCreateMigrationSupported && duckDBReviewedWritesSupported && reviewedWrites &&
+                !expectsAgentIdentity && connection?.policy.readOnly == false &&
+                reply.capabilities?.count == expected.count && capabilities == expected &&
+                reply.transactionStatus == .idle && reply.explainSupport == nil
+        }
         if let purpose = connection?.sessionPurpose, let scope = DuckDBStructureScope(rawValue: purpose) {
             return supportsDuckDBStructure(scope) && duckDBReviewedWritesSupported && reviewedWrites && !expectsAgentIdentity &&
                 reply.capabilities?.count == scope.dedicatedCapabilities.count &&
@@ -1928,6 +1968,7 @@ actor BackendClient {
         let ordinaryReadOnly = !reviewedWrites && !expectsAgentIdentity && connection?.sessionPurpose == nil &&
             connection?.policy.readOnly == true && reply.transactionStatus == .idle
         let workingCopy = capabilities.contains(DuckDBExplainAdmission.workingCopyCapability)
+        let rawExplain = capabilities.contains(DuckDBExplainAdmission.rawFormatsCapability)
         let workingCopyCTE = capabilities.contains(DuckDBExplainAdmission.workingCopyCTECapability)
         let pagedCatalog = capabilities.contains(DuckDBCatalogAdmission.metadataCapability)
         let ordinaryManaged = reviewedWrites && !expectsAgentIdentity &&
@@ -1937,6 +1978,7 @@ actor BackendClient {
             (!boundQueries || queryParametersSupported && ordinaryReadOnly) &&
             (!boundPlans || boundQueries && explains && explainParametersSupported) &&
             (!workingCopy || ordinaryReadOnly && explains && duckDBWorkingCopyExplainSupported) &&
+            (!rawExplain || ordinaryReadOnly && explains && duckDBRawExplainFormatsSupported) &&
             (!workingCopyCTE || workingCopy && duckDBWorkingCopyExplainCTESupported) &&
             (!capabilities.contains(DuckDBCatalogAdmission.sortCapability) ||
                 ordinaryReadOnly && DuckDBCatalogAdmission.supportsSorting(capabilities)) &&
@@ -1954,6 +1996,7 @@ actor BackendClient {
             (!indexCreate || duckDBARTIndexSupported && ordinaryManaged) &&
             (!indexDrop || duckDBARTIndexDropSupported && ordinaryManaged) &&
             (!payloadWiden || duckDBPayloadWidenSupported && ordinaryManaged) &&
+            (!atomicCreate || duckDBAtomicCreateMigrationSupported && ordinaryManaged) &&
             capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
@@ -2122,7 +2165,14 @@ actor BackendClient {
     @inline(never)
     private func validateDuckDBStructureTerminal(_ reply: BackendMessage, request: Pending) throws {
         guard let session = request.command.sessionId else { return }
-        if let owner = duckDBStructureCreateOwners[session] {
+        if var owner = duckDBAtomicCreateMigrationOwners[session] {
+            try owner.receive(reply, command: request.command, started: request.started)
+            if reply.type == "disconnect.ack" || reply.type == "structure.migration.close.result" {
+                duckDBAtomicCreateMigrationOwners.removeValue(forKey: session)
+            } else {
+                duckDBAtomicCreateMigrationOwners[session] = owner
+            }
+        } else if let owner = duckDBStructureCreateOwners[session] {
             var updated = owner
             try updated.receive(reply, command: request.command, started: request.started)
             if reply.type == "disconnect.ack" || reply.type == "structure.close.result" {
@@ -2193,7 +2243,8 @@ actor BackendClient {
                       supportsDuckDBExplain(sessionId: session), DuckDBExplainAdmission.accepts(request, sessionID: session),
                       request.parameters == nil || supportsDuckDBExplainParameters(sessionId: session),
                       sessionDuckDBExplainSupport[session] == result.support, reply.transactionStatus == .idle,
-                      reply.connected == true, result.format == "json", result.options == nil, result.dml == nil,
+                      reply.connected == true, result.format == (request.duckDBFormat?.rawValue ?? "json"), result.options == nil, result.dml == nil,
+                      request.duckDBFormat == nil || supportsDuckDBRawExplain(sessionId: session) && reply.sqlCompleted == true && reply.outcomeUnknown != true,
                       result.duckDBWorkingCopy == request.workingCopyStatement,
                       request.duckDBWorkingCopy == nil || supportsDuckDBWorkingCopyExplain(sessionId: session, statement: request.workingCopyStatement) &&
                         reply.sqlCompleted == true && reply.outcomeUnknown != true else {
@@ -2229,6 +2280,7 @@ actor BackendClient {
                let request = operations.first?.explain {
                 guard operations.count == 1, supportsDuckDBExplain(sessionId: session),
                       request.parameters == nil || supportsDuckDBExplainParameters(sessionId: session),
+                      request.duckDBFormat == nil || supportsDuckDBRawExplain(sessionId: session),
                       request.duckDBWorkingCopy == nil || supportsDuckDBWorkingCopyExplain(sessionId: session, statement: request.workingCopyStatement),
                       let owner = sessionDuckDBExplainSupport[session], DuckDBExplainAdmission.accepts(assessment, request: request, owner: owner) else {
                     throw BackendTransportError(.invalidMessage)
@@ -2282,11 +2334,14 @@ actor BackendClient {
             duckDBARTIndexSupported = reply.capabilities?.contains(DuckDBARTIndexAdmission.capability) == true
             duckDBARTIndexDropSupported = reply.capabilities?.contains(DuckDBARTIndexAdmission.dropCapability) == true
             duckDBPayloadWidenSupported = reply.capabilities?.contains(DuckDBPayloadWidenAdmission.capability) == true
+            duckDBAtomicCreateMigrationSupported = reply.capabilities?.contains(DuckDBAtomicCreateMigrationAdmission.capability) == true
             duckDBReviewedRowsSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.negotiatedCapabilities)
             duckDBCatalogMetadataSupported = reply.capabilities?.contains(DuckDBCatalogAdmission.metadataCapability) == true
             duckDBExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true
+            duckDBRawExplainFormatsSupported = duckDBExplainSupported &&
+                reply.capabilities?.contains(DuckDBExplainAdmission.rawFormatsCapability) == true
             duckDBWorkingCopyExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.workingCopyCapability) == true
             duckDBWorkingCopyExplainCTESupported = duckDBWorkingCopyExplainSupported &&
                 reply.capabilities?.contains(DuckDBExplainAdmission.workingCopyCTECapability) == true
@@ -2371,177 +2426,8 @@ actor BackendClient {
             mariaDBKeyResizeSupported = reply.capabilities?.contains(structureMariaDBKeyResizeCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
-            retireMariaDBStorageConversion(session)
-            retireMariaDBNativeStorageAppend(session)
-            mariaDBDropTablePlans.removeValue(forKey: session)
-            mariaDBDropTableExecutions.removeValue(forKey: session)
-            mariaDBAutoIncrementRemovalPlans.removeValue(forKey: session)
-            mariaDBAutoIncrementRemovalExecutions.removeValue(forKey: session)
-            mariaDBAutoIncrementEnablePlans.removeValue(forKey: session)
-            mariaDBAutoIncrementEnableExecutions.removeValue(forKey: session)
-            mariaDBNumericRebuildPlans.removeValue(forKey: session)
-            mariaDBNumericRebuildExecutions.removeValue(forKey: session)
-            mariaDBMixedRebuildPlans.removeValue(forKey: session)
-            mariaDBMixedRebuildExecutions.removeValue(forKey: session)
-            retireMariaDBColumnConversion(session)
-            mariaDBVarcharWidenPlans.removeValue(forKey: session)
-            mariaDBVarcharWidenExecutions.removeValue(forKey: session)
-            sessionEngines[session] = command.connection?.engine
-            sessionCapabilities[session] = Set(reply.capabilities ?? [])
-            if reply.engine == .duckdb && reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true {
-                sessionDuckDBExplainSupport[session] = reply.explainSupport
-            } else { sessionDuckDBExplainSupport.removeValue(forKey: session) }
-            if command.connection?.sessionPurpose == nil,
-               TuningTransportAdmission.validOwner(support: reply.explainSupport, engine: reply.engine,
-                   capabilities: Set(reply.capabilities ?? []), helperSupports: tuningSupported) {
-                sessionTuningSupport[session] = reply.explainSupport
-            } else { sessionTuningSupport.removeValue(forKey: session) }
-            reconstructionSessions[session] = false
-            if let support = reply.explainSupport,
-               ExplainDMLAdmission.validOwner(support: support, engine: reply.engine,
-                 capabilities: Set(reply.capabilities ?? []), helperSupports: explainDMLSupported) {
-                sessionExplainDMLSupport[session] = support
-            } else { sessionExplainDMLSupport.removeValue(forKey: session) }
-            if let support = reply.explainSupport,
-               ExplainMetricsAdmission.validOwner(support: support, engine: reply.engine,
-                 capabilities: Set(reply.capabilities ?? []), helperSupports: explainMetricsSupported) {
-                sessionExplainMetricsSupport[session] = support
-            } else { sessionExplainMetricsSupport.removeValue(forKey: session) }
-            if let support = reply.explainSupport,
-               ExplainOptionsAdmission.validOwner(support: support, engine: reply.engine,
-                 capabilities: Set(reply.capabilities ?? []), helperSupports: explainOptionsSupported) {
-                sessionExplainOptionSupport[session] = support
-            } else { sessionExplainOptionSupport.removeValue(forKey: session) }
-            let capabilities = Set(reply.capabilities ?? [])
-            if reply.engine == .duckdb, let purpose = command.connection?.sessionPurpose, let scope = DuckDBStructureScope(rawValue: purpose) {
-                duckDBStructureCreateOwners[session] = DuckDBStructureCreateOwner(scope: scope)
-            }
-            var structureCapabilities = capabilities.intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
-            if mariaDBStoredAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBStoredAppendCapability) {
-                structureCapabilities.insert(structureMariaDBStoredAppendCapability)
-            }
-            if mariaDBMigrationCreateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBMigrationCreateCapability) {
-                structureCapabilities.insert(structureMariaDBMigrationCreateCapability)
-            }
-            if mariaDBOrdinaryMigrationSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBOrdinaryMigrationCapability) {
-                structureCapabilities.insert(structureMariaDBOrdinaryMigrationCapability)
-            }
-            if mariaDBSupportingIndexMigrationSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBSupportingIndexMigrationCapability) {
-                structureCapabilities.insert(structureMariaDBSupportingIndexMigrationCapability)
-            }
-            if reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" && capabilities.contains(structurePhysicalCapability) {
-                mariaDBPhysicalOwners.insert(session)
-                if mariaDBStorageConversionSupported && capabilities.contains(structureMariaDBStorageConversionCapability) {
-                    structureCapabilities.insert(structureMariaDBStorageConversionCapability)
-                }
-            }
-            if reply.engine == .mariadb {
-                structureCapabilities.formUnion(capabilities.intersection([structureMariaDBRequiredBackfillCapability, structureMariaDBRangeTailCapability, structureMariaDBRangeTailDropCapability, structureMariaDBRangeTailSplitCapability, structureMariaDBExplicitCreateEngineCapability]))
-            }
-            if mariaDBNumericReorderSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericReorderCapability) {
-                structureCapabilities.insert(structureMariaDBNumericReorderCapability)
-            }
-            if mariaDBIntegerNarrowingSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBIntegerNarrowingCapability) {
-                structureCapabilities.insert(structureMariaDBIntegerNarrowingCapability)
-            }
-            if mariaDBDecimalNarrowingSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBDecimalNarrowingCapability) {
-                structureCapabilities.insert(structureMariaDBDecimalNarrowingCapability)
-            }
-            if mariaDBVarcharNarrowingSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBVarcharNarrowingCapability) {
-                structureCapabilities.insert(structureMariaDBVarcharNarrowingCapability)
-            }
-            if mariaDBVarcharWidenSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBVarcharWidenCapability) {
-                structureCapabilities.insert(structureMariaDBVarcharWidenCapability)
-            }
-            if mariaDBCharsetSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBCharsetCapability) {
-                structureCapabilities.insert(structureMariaDBCharsetCapability)
-            }
-            if mariaDBMixedRebuildSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBMixedRebuildCapability) {
-                structureCapabilities.insert(structureMariaDBMixedRebuildCapability)
-            }
-            if mariaDBNumericRebuildSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericRebuildCapability) {
-                structureCapabilities.insert(structureMariaDBNumericRebuildCapability)
-            }
-            if mariaDBSignednessSupported && reply.engine == .mariadb && reply.capabilities?.contains(structureMariaDBSignednessCapability) == true {
-                structureCapabilities.insert(structureMariaDBSignednessCapability)
-            }
-            if mariaDBDropTableSupported && reply.engine == .mariadb && reply.capabilities?.contains(structureMariaDBDropTableCapability) == true {
-                structureCapabilities.insert(structureMariaDBDropTableCapability)
-            }
-            if mariaDBAutoIncrementRemovalSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBAutoIncrementRemovalCapability) {
-                structureCapabilities.insert(structureMariaDBAutoIncrementRemovalCapability)
-            }
-            if mariaDBAutoIncrementEnableSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBAutoIncrementEnableCapability) {
-                structureCapabilities.insert(structureMariaDBAutoIncrementEnableCapability)
-            }
-            if mariaDBNativeStorageAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBNativeStorageAppendCapability) {
-                structureCapabilities.insert(structureMariaDBNativeStorageAppendCapability)
-            }
-            if mariaDBTimestampHistoryAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBTimestampHistoryAppendCapability) {
-                structureCapabilities.insert(structureMariaDBTimestampHistoryAppendCapability)
-            }
-            if mariaDBTimestampHistorySupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBTimestampHistoryCapability) {
-                structureCapabilities.insert(structureMariaDBTimestampHistoryCapability)
-            }
-            if mariaDBFiniteRangeCreateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBFiniteRangeCreateCapability) {
-                structureCapabilities.insert(structureMariaDBFiniteRangeCreateCapability)
-            }
-            if mariaDBFiniteRangeRemoveSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBFiniteRangeRemoveCapability) {
-                structureCapabilities.insert(structureMariaDBFiniteRangeRemoveCapability)
-            }
-            if mariaDBRangeTruncateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBRangeTruncateCapability) {
-                structureCapabilities.insert(structureMariaDBRangeTruncateCapability)
-            }
-            if mariaDBRangeExchangeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBRangeExchangeCapability) {
-                structureCapabilities.insert(structureMariaDBRangeExchangeCapability)
-            }
-            if mariaDBRangeInteriorDropSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBRangeInteriorDropCapability) {
-                structureCapabilities.insert(structureMariaDBRangeInteriorDropCapability)
-            }
-            if mariaDBListSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBListCapability) {
-                structureCapabilities.insert(structureMariaDBListCapability)
-            }
-            if mariaDBKeyCreateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBKeyCreateCapability) {
-                structureCapabilities.insert(structureMariaDBKeyCreateCapability)
-            }
-            if mariaDBKeyResizeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-                capabilities.contains(structureMariaDBKeyResizeCapability) {
-                structureCapabilities.insert(structureMariaDBKeyResizeCapability)
-            }
-            if mariaDBHashResizeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBHashResizeCapability) {
-                structureCapabilities.insert(structureMariaDBHashResizeCapability)
-            }
-            if mariaDBHashCreateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
-               capabilities.contains(structureMariaDBHashCreateCapability) {
-                structureCapabilities.insert(structureMariaDBHashCreateCapability)
-            }
-            if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
-            else { retainedStructureCapabilities.removeValue(forKey: session) }
-            if reply.transactionStatus == .unsupported, let support = reply.explainSupport, support.engine.hasEngineDiagnostics {
-                sessionDiagnosticSupport[session] = support
-            } else { sessionDiagnosticSupport.removeValue(forKey: session) }
+            let connection = command.connection
+            registerConnectedSession(reply, session: session, requestedEngine: connection?.engine, purpose: connection?.sessionPurpose)
         }
         if reply.type == "disconnect.ack", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -2591,6 +2477,184 @@ actor BackendClient {
         if reply.type == "hello.ack", reply.protocolVersion != BackendProtocol.version {
             throw BackendTransportError(.incompatibleVersion(reply.protocolVersion ?? -1))
         }
+    }
+
+    @inline(never)
+    private func registerConnectedSession(_ reply: BackendMessage, session: String,
+                                          requestedEngine: DatabaseEngine?, purpose: String?) {
+        let capabilities = Set(reply.capabilities ?? [])
+        retireMariaDBStorageConversion(session)
+        retireMariaDBNativeStorageAppend(session)
+        mariaDBDropTablePlans.removeValue(forKey: session)
+        mariaDBDropTableExecutions.removeValue(forKey: session)
+        mariaDBAutoIncrementRemovalPlans.removeValue(forKey: session)
+        mariaDBAutoIncrementRemovalExecutions.removeValue(forKey: session)
+        mariaDBAutoIncrementEnablePlans.removeValue(forKey: session)
+        mariaDBAutoIncrementEnableExecutions.removeValue(forKey: session)
+        mariaDBNumericRebuildPlans.removeValue(forKey: session)
+        mariaDBNumericRebuildExecutions.removeValue(forKey: session)
+        mariaDBMixedRebuildPlans.removeValue(forKey: session)
+        mariaDBMixedRebuildExecutions.removeValue(forKey: session)
+        retireMariaDBColumnConversion(session)
+        mariaDBVarcharWidenPlans.removeValue(forKey: session)
+        mariaDBVarcharWidenExecutions.removeValue(forKey: session)
+        sessionEngines[session] = requestedEngine
+        sessionCapabilities[session] = capabilities
+        if reply.engine == .duckdb && capabilities.contains(DuckDBExplainAdmission.capability) {
+            sessionDuckDBExplainSupport[session] = reply.explainSupport
+        } else { sessionDuckDBExplainSupport.removeValue(forKey: session) }
+        if purpose == nil,
+           TuningTransportAdmission.validOwner(support: reply.explainSupport, engine: reply.engine,
+               capabilities: capabilities, helperSupports: tuningSupported) {
+            sessionTuningSupport[session] = reply.explainSupport
+        } else { sessionTuningSupport.removeValue(forKey: session) }
+        reconstructionSessions[session] = false
+        if let support = reply.explainSupport,
+           ExplainDMLAdmission.validOwner(support: support, engine: reply.engine,
+             capabilities: capabilities, helperSupports: explainDMLSupported) {
+            sessionExplainDMLSupport[session] = support
+        } else { sessionExplainDMLSupport.removeValue(forKey: session) }
+        if let support = reply.explainSupport,
+           ExplainMetricsAdmission.validOwner(support: support, engine: reply.engine,
+             capabilities: capabilities, helperSupports: explainMetricsSupported) {
+            sessionExplainMetricsSupport[session] = support
+        } else { sessionExplainMetricsSupport.removeValue(forKey: session) }
+        if let support = reply.explainSupport,
+           ExplainOptionsAdmission.validOwner(support: support, engine: reply.engine,
+             capabilities: capabilities, helperSupports: explainOptionsSupported) {
+            sessionExplainOptionSupport[session] = support
+        } else { sessionExplainOptionSupport.removeValue(forKey: session) }
+        if reply.engine == .duckdb, purpose == DuckDBAtomicCreateMigrationAdmission.purpose {
+            duckDBAtomicCreateMigrationOwners[session] = DuckDBAtomicCreateMigrationOwner()
+        } else if reply.engine == .duckdb, let purpose, let scope = DuckDBStructureScope(rawValue: purpose) {
+            duckDBStructureCreateOwners[session] = DuckDBStructureCreateOwner(scope: scope)
+        }
+        var structureCapabilities = capabilities.intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
+        if mariaDBStoredAppendSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBStoredAppendCapability) {
+            structureCapabilities.insert(structureMariaDBStoredAppendCapability)
+        }
+        if mariaDBMigrationCreateSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBMigrationCreateCapability) {
+            structureCapabilities.insert(structureMariaDBMigrationCreateCapability)
+        }
+        if mariaDBOrdinaryMigrationSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBOrdinaryMigrationCapability) {
+            structureCapabilities.insert(structureMariaDBOrdinaryMigrationCapability)
+        }
+        if mariaDBSupportingIndexMigrationSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBSupportingIndexMigrationCapability) {
+            structureCapabilities.insert(structureMariaDBSupportingIndexMigrationCapability)
+        }
+        if reply.engine == .mariadb && purpose == "structure" && capabilities.contains(structurePhysicalCapability) {
+            mariaDBPhysicalOwners.insert(session)
+            if mariaDBStorageConversionSupported && capabilities.contains(structureMariaDBStorageConversionCapability) {
+                structureCapabilities.insert(structureMariaDBStorageConversionCapability)
+            }
+        }
+        if reply.engine == .mariadb {
+            structureCapabilities.formUnion(capabilities.intersection([structureMariaDBRequiredBackfillCapability, structureMariaDBRangeTailCapability, structureMariaDBRangeTailDropCapability, structureMariaDBRangeTailSplitCapability, structureMariaDBExplicitCreateEngineCapability]))
+        }
+        if mariaDBNumericReorderSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericReorderCapability) {
+            structureCapabilities.insert(structureMariaDBNumericReorderCapability)
+        }
+        if mariaDBIntegerNarrowingSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBIntegerNarrowingCapability) {
+            structureCapabilities.insert(structureMariaDBIntegerNarrowingCapability)
+        }
+        if mariaDBDecimalNarrowingSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBDecimalNarrowingCapability) {
+            structureCapabilities.insert(structureMariaDBDecimalNarrowingCapability)
+        }
+        if mariaDBVarcharNarrowingSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBVarcharNarrowingCapability) {
+            structureCapabilities.insert(structureMariaDBVarcharNarrowingCapability)
+        }
+        if mariaDBVarcharWidenSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBVarcharWidenCapability) {
+            structureCapabilities.insert(structureMariaDBVarcharWidenCapability)
+        }
+        if mariaDBCharsetSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBCharsetCapability) {
+            structureCapabilities.insert(structureMariaDBCharsetCapability)
+        }
+        if mariaDBMixedRebuildSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBMixedRebuildCapability) {
+            structureCapabilities.insert(structureMariaDBMixedRebuildCapability)
+        }
+        if mariaDBNumericRebuildSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericRebuildCapability) {
+            structureCapabilities.insert(structureMariaDBNumericRebuildCapability)
+        }
+        if mariaDBSignednessSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBSignednessCapability) {
+            structureCapabilities.insert(structureMariaDBSignednessCapability)
+        }
+        if mariaDBDropTableSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBDropTableCapability) {
+            structureCapabilities.insert(structureMariaDBDropTableCapability)
+        }
+        if mariaDBAutoIncrementRemovalSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBAutoIncrementRemovalCapability) {
+            structureCapabilities.insert(structureMariaDBAutoIncrementRemovalCapability)
+        }
+        if mariaDBAutoIncrementEnableSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBAutoIncrementEnableCapability) {
+            structureCapabilities.insert(structureMariaDBAutoIncrementEnableCapability)
+        }
+        if mariaDBNativeStorageAppendSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBNativeStorageAppendCapability) {
+            structureCapabilities.insert(structureMariaDBNativeStorageAppendCapability)
+        }
+        if mariaDBTimestampHistoryAppendSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBTimestampHistoryAppendCapability) {
+            structureCapabilities.insert(structureMariaDBTimestampHistoryAppendCapability)
+        }
+        if mariaDBTimestampHistorySupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBTimestampHistoryCapability) {
+            structureCapabilities.insert(structureMariaDBTimestampHistoryCapability)
+        }
+        if mariaDBFiniteRangeCreateSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBFiniteRangeCreateCapability) {
+            structureCapabilities.insert(structureMariaDBFiniteRangeCreateCapability)
+        }
+        if mariaDBFiniteRangeRemoveSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBFiniteRangeRemoveCapability) {
+            structureCapabilities.insert(structureMariaDBFiniteRangeRemoveCapability)
+        }
+        if mariaDBRangeTruncateSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBRangeTruncateCapability) {
+            structureCapabilities.insert(structureMariaDBRangeTruncateCapability)
+        }
+        if mariaDBRangeExchangeSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBRangeExchangeCapability) {
+            structureCapabilities.insert(structureMariaDBRangeExchangeCapability)
+        }
+        if mariaDBRangeInteriorDropSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBRangeInteriorDropCapability) {
+            structureCapabilities.insert(structureMariaDBRangeInteriorDropCapability)
+        }
+        if mariaDBListSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBListCapability) {
+            structureCapabilities.insert(structureMariaDBListCapability)
+        }
+        if mariaDBKeyCreateSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBKeyCreateCapability) {
+            structureCapabilities.insert(structureMariaDBKeyCreateCapability)
+        }
+        if mariaDBKeyResizeSupported && reply.engine == .mariadb && purpose == "structure" &&
+            capabilities.contains(structureMariaDBKeyResizeCapability) {
+            structureCapabilities.insert(structureMariaDBKeyResizeCapability)
+        }
+        if mariaDBHashResizeSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBHashResizeCapability) {
+            structureCapabilities.insert(structureMariaDBHashResizeCapability)
+        }
+        if mariaDBHashCreateSupported && reply.engine == .mariadb && purpose == "structure" &&
+           capabilities.contains(structureMariaDBHashCreateCapability) {
+            structureCapabilities.insert(structureMariaDBHashCreateCapability)
+        }
+        if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
+        else { retainedStructureCapabilities.removeValue(forKey: session) }
+        if reply.transactionStatus == .unsupported, let support = reply.explainSupport, support.engine.hasEngineDiagnostics {
+            sessionDiagnosticSupport[session] = support
+        } else { sessionDiagnosticSupport.removeValue(forKey: session) }
     }
 
     @inline(never)
@@ -3524,6 +3588,12 @@ actor BackendClient {
         guard started, migrationAdmitted,
               reply.structure?.valid(for: reply.type) == true, reply.type == command.terminalType else { throw BackendTransportError(.invalidMessage) }
         if let migration = reply.structure?.migration,
+           migration.plan?.duckDBAtomicCreate == true || migration.outcome?.duckDBAtomicCreate == true {
+            guard let session = command.sessionId, duckDBAtomicCreateMigrationOwners[session] != nil else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if let migration = reply.structure?.migration,
            ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBAutoIncrementEnableEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil || $0.mariaDBMixedRebuildAvailable != nil || $0.hasMariaDBIntegerNarrowingEvidence || $0.hasMariaDBCharsetEvidence || $0.hasMariaDBVarcharWidenEvidence || $0.hasMariaDBVarcharNarrowingEvidence || $0.hasMariaDBDecimalNarrowingEvidence || $0.mariaDBTimestampHistory != nil }) {
             throw BackendTransportError(.invalidMessage)
         }
@@ -3936,6 +4006,7 @@ actor BackendClient {
 
     private func outputEnded() {
         duckDBStructureCreateOwners.removeAll()
+        duckDBAtomicCreateMigrationOwners.removeAll()
         retainedStructureCapabilities.removeAll()
         mariaDBPhysicalOwners.removeAll()
         mariaDBStorageSources.removeAll()
@@ -3995,6 +4066,7 @@ actor BackendClient {
         failure = error
         ready = false
         duckDBStructureCreateOwners.removeAll()
+        duckDBAtomicCreateMigrationOwners.removeAll()
         retainedStructureCapabilities.removeAll()
         mariaDBPhysicalOwners.removeAll()
         mariaDBStorageSources.removeAll()

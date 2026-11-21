@@ -103,10 +103,13 @@ enum MigrationTransportAdmission {
     static func matches(_ outcome: StructureMigrationOutcome, plan: StructureMigrationPlan) -> Bool {
         outcome.valid && outcome.planId == plan.id && outcome.steps.map(\.id) == plan.steps.map(\.id) &&
             zip(outcome.steps, plan.steps).allSatisfy { $0.statements.count == $1.sql.count } &&
+            outcome.duckDBAtomicCreate == plan.duckDBAtomicCreate &&
+            (plan.duckDBAtomicCreate == nil || DuckDBAtomicCreateMigrationAdmission.matches(outcome, plan: plan)) &&
             (plan.mariaDBMigrationCreateTarget == nil || outcome.steps.first?.observed == nil) &&
             (outcome.state != "applied" || outcome.steps.allSatisfy { $0.state == "applied" && $0.statements.allSatisfy { $0.state == "applied" } })
     }
     static func preserves(_ next: StructureMigrationOutcome, previous: StructureMigrationOutcome, plan: StructureMigrationPlan? = nil) -> Bool {
+        if plan?.duckDBAtomicCreate == true { return next == previous }
         if plan?.mariaDBMigrationCreateTarget != nil {
             return next.state == previous.state && next.steps == previous.steps
         }

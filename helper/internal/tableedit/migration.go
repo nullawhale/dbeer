@@ -118,17 +118,18 @@ type MigrationStep struct {
 	Atomic       bool                   `json:"atomic"`
 }
 type MigrationPlan struct {
-	ID          string          `json:"id"`
-	Digest      string          `json:"digest"`
-	Engine      string          `json:"engine"`
-	Draft       MigrationDraft  `json:"draft"`
-	Baselines   []Baseline      `json:"baselines"`
-	Steps       []MigrationStep `json:"steps"`
-	Risks       []string        `json:"risks"`
-	Destructive bool            `json:"destructive"`
-	created     time.Time
-	prepared    []Plan
-	initial     map[string]Baseline
+	DuckDBAtomicCreate bool            `json:"duckDBAtomicCreate,omitempty"`
+	ID                 string          `json:"id"`
+	Digest             string          `json:"digest"`
+	Engine             string          `json:"engine"`
+	Draft              MigrationDraft  `json:"draft"`
+	Baselines          []Baseline      `json:"baselines"`
+	Steps              []MigrationStep `json:"steps"`
+	Risks              []string        `json:"risks"`
+	Destructive        bool            `json:"destructive"`
+	created            time.Time
+	prepared           []Plan
+	initial            map[string]Baseline
 }
 type MigrationObservation struct {
 	Target         Target `json:"target"`
@@ -143,6 +144,7 @@ type MigrationStepOutcome struct {
 	Observed   []MigrationObservation `json:"observed,omitempty"`
 }
 type MigrationOutcome struct {
+	DuckDBAtomicCreate     bool                   `json:"duckDBAtomicCreate,omitempty"`
 	PlanID                 string                 `json:"planId"`
 	ExecutionID            string                 `json:"executionId"`
 	State                  string                 `json:"state"`

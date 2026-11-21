@@ -40,7 +40,8 @@ extension ConnectionSettings {
             let validFile = engine == .duckdb ? duckdb?.isValid == true && sqlite == nil &&
                 policy.readOnly == (duckdb?.reviewedWrites != true) &&
                 (sessionPurpose == nil || duckdbFileIdentity == nil &&
-                 (sessionPurpose.flatMap(DuckDBStructureScope.init(rawValue:)) != nil && duckdb?.reviewedWrites == true ||
+                 ((sessionPurpose.flatMap(DuckDBStructureScope.init(rawValue:)) != nil ||
+                   sessionPurpose == DuckDBAtomicCreateMigrationAdmission.purpose) && duckdb?.reviewedWrites == true ||
                   (sessionPurpose == DuckDBValueSearchAdmission.purpose || sessionPurpose == DuckDBSchemaWatchAdmission.purpose) &&
                     policy.readOnly))
                 : sqlite?.isValid == true && duckdb == nil

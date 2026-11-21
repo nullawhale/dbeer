@@ -42,16 +42,18 @@ struct ExplainPlanView: View {
                 if let makeTuning {
                     Button("Tuning…") { tuning.wrappedValue = makeTuning() }.controlHover().disabled(stale || tuningUnavailableReason != nil || plan.result == nil || !canSave()).help(tuningUnavailableReason ?? "Open explicit tuning advice, experiments and bounded collection")
                 }
-                Picker("Plan display", selection: display.projectedValue) {
-                    if engine.hasEngineDiagnostics {
-                        Text("Diagnostic").tag(ExplainPlanDisplay.tree)
-                    } else {
-                        Text("Tree").tag(ExplainPlanDisplay.tree)
-                        Text("Graph").tag(ExplainPlanDisplay.graph)
-                        if engine != .sqlite { Text("Flame").tag(ExplainPlanDisplay.flame) }
-                    }
-                    Text("Raw Output").tag(ExplainPlanDisplay.raw)
-                }.pickerStyle(.segmented).frame(width: engine.hasEngineDiagnostics ? 180 : 300)
+                if plan.request.duckDBFormat == nil {
+                    Picker("Plan display", selection: display.projectedValue) {
+                        if engine.hasEngineDiagnostics {
+                            Text("Diagnostic").tag(ExplainPlanDisplay.tree)
+                        } else {
+                            Text("Tree").tag(ExplainPlanDisplay.tree)
+                            Text("Graph").tag(ExplainPlanDisplay.graph)
+                            if engine != .sqlite { Text("Flame").tag(ExplainPlanDisplay.flame) }
+                        }
+                        Text("Raw Output").tag(ExplainPlanDisplay.raw)
+                    }.pickerStyle(.segmented).frame(width: engine.hasEngineDiagnostics ? 180 : 300)
+                }
             }
             if let profile = plan.sourceProfileBinding?.profile {
                 Text("Source: \(profile.name) · \(profile.endpointDescription)").font(.caption).foregroundStyle(.secondary)
@@ -81,7 +83,8 @@ struct ExplainPlanView: View {
             if let dml = plan.dmlOutcome ?? plan.result?.dml { ExplainDMLStatusView(outcome: dml) }
             if let failure = plan.failure { Text(failure.message).foregroundStyle(.red).textSelection(.enabled) }
             if let result = plan.result {
-                Text("\(result.support.engine.displayName) \(result.support.serverVersion) · \((result.format ?? result.support.format).uppercased()) · Command completed")
+                let format = plan.request.duckDBFormat?.label ?? (result.format ?? result.support.format).uppercased()
+                Text("\(result.support.engine.displayName) \(result.support.serverVersion) · \(format) · Command completed")
                     .font(.caption).foregroundStyle(.secondary)
                 if result.support.engine == .postgresql, result.advancedMetrics != nil {
                     Text("PostgreSQL VERBOSE evidence · output and per-worker details when reported; older captures may lack worker details.")
@@ -90,7 +93,9 @@ struct ExplainPlanView: View {
                 ForEach(Array((result.support.notices ?? []).enumerated()), id: \.offset) { _, notice in
                     Text(notice).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
                 }
-                if let diagnostic = result.diagnostic { Text(diagnostic).foregroundStyle(.orange).textSelection(.enabled) }
+                if let diagnostic = result.diagnostic, plan.request.duckDBFormat == nil || result.status != "rawOnly" {
+                    Text(diagnostic).foregroundStyle(.orange).textSelection(.enabled)
+                }
                 if let diagnostic = result.engineDiagnostic, display.wrappedValue != .raw {
                     EngineDiagnosticView(diagnostic: diagnostic)
                     if let duration = plan.clientDurationMs {

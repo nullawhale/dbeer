@@ -10,8 +10,15 @@ enum DuckDBWorkingCopyStatement: String, Codable, Sendable {
     var label: String { self == .insertCTE ? "INSERT CTE" : rawValue.uppercased() }
 }
 
+enum DuckDBRawExplainFormat: String, Codable, CaseIterable, Sendable {
+    case text, graphviz
+
+    var label: String { self == .text ? "Text" : "DOT" }
+}
+
 enum DuckDBExplainAdmission {
     static let capability = "duckdbExplainV1"
+    static let rawFormatsCapability = "duckdbExplainRawFormatsV1"
     static let workingCopyCapability = "duckdbWorkingCopyExplainV1"
     static let workingCopyCTECapability = "duckdbWorkingCopyExplainCTEV1"
 
@@ -104,7 +111,9 @@ enum DuckDBExplainAdmission {
             guard let prepared = DuckDBQueryParameters.preparedSQL(sql, parameters) else { return nil }
             sql = prepared
         }
-        return (request.mode == .plan ? "EXPLAIN (FORMAT JSON)\n" : "EXPLAIN (ANALYZE, FORMAT JSON)\n") + sql
+        let format = (request.duckDBFormat?.rawValue ?? "json").uppercased()
+        let mode = request.mode == .plan ? "" : "ANALYZE, "
+        return "EXPLAIN (\(mode)FORMAT \(format))\n" + sql
     }
 
     static func accepts(_ assessment: OperationAssessment, request: ExplainRequest, owner: ExplainSupport) -> Bool {
@@ -113,7 +122,7 @@ enum DuckDBExplainAdmission {
               assessment.decision == (request.mode == .plan ? "allow" : "confirm"),
               assessment.authorization.map(BackendMessage.validID) == true,
               let sql = preparedSQL(request), let preview = operation.explain, preview.support == owner, preview.mode == request.mode,
-              preview.format == "json", preview.options == nil, preview.dml == nil,
+              preview.format == (request.duckDBFormat?.rawValue ?? "json"), preview.options == nil, preview.dml == nil,
               preview.duckDBWorkingCopy == request.workingCopyStatement else { return false }
         if request.duckDBWorkingCopy == true {
             guard operation.statements.first?.reason == "duckdb_working_copy_explain" else { return false }
@@ -150,7 +159,8 @@ struct ExplainRequest: Codable, Sendable, Equatable {
     var options: ExplainOptions? = nil
     var writeIntent: ExplainWriteIntent? = nil
     var duckDBWorkingCopy: Bool? = nil
-    private enum CodingKeys: String, CodingKey { case sql, mode, parameters, planKind, context, options, writeIntent, duckDBWorkingCopy }
+    var duckDBFormat: DuckDBRawExplainFormat? = nil
+    private enum CodingKeys: String, CodingKey { case sql, mode, parameters, planKind, context, options, writeIntent, duckDBWorkingCopy, duckDBFormat }
     var workingCopyStatement: DuckDBWorkingCopyStatement? {
         duckDBWorkingCopy == true ? DuckDBExplainAdmission.workingCopyStatement(sql) : nil
     }
@@ -159,6 +169,8 @@ struct ExplainRequest: Codable, Sendable, Equatable {
         (writeIntent.map { $0.valid && mode == .analyze && context != nil && context?.transactionStatus == $0.expectedTransactionStatus } ?? true) &&
         (options?.valid ?? true) && (parameters.map { (try? QueryParameterBinding.validate($0)) != nil } ?? true) &&
         (planKind != .generic || mode == .plan) && (context.map { $0.valid && $0.rangeLength == sql.utf16.count } ?? true) &&
+        (duckDBFormat == nil || duckDBWorkingCopy == nil && writeIntent == nil && options == nil && planKind == nil &&
+            (context.map { $0.transactionStatus == "idle" && $0.documentId == $0.targetDocumentId } ?? true)) &&
         (duckDBWorkingCopy == nil || duckDBWorkingCopy == true && workingCopyStatement != nil &&
             parameters == nil && planKind == nil && options == nil && writeIntent == nil &&
             (context.map { $0.transactionStatus == "idle" && $0.documentId == $0.targetDocumentId } ?? true))
@@ -181,7 +193,7 @@ extension ExplainContext {
 }
 extension ExplainRequest {
     init(from decoder: Decoder) throws {
-        try requireExplainKeys(decoder, required: ["sql", "mode"], optional: ["parameters", "planKind", "context", "options", "writeIntent", "duckDBWorkingCopy"])
+        try requireExplainKeys(decoder, required: ["sql", "mode"], optional: ["parameters", "planKind", "context", "options", "writeIntent", "duckDBWorkingCopy", "duckDBFormat"])
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sql = try values.decode(String.self, forKey: .sql)
         mode = try values.decode(ExplainMode.self, forKey: .mode)
@@ -191,6 +203,7 @@ extension ExplainRequest {
         options = values.contains(.options) ? try values.decode(ExplainOptions.self, forKey: .options) : nil
         writeIntent = values.contains(.writeIntent) ? try values.decode(ExplainWriteIntent.self, forKey: .writeIntent) : nil
         duckDBWorkingCopy = values.contains(.duckDBWorkingCopy) ? try values.decode(Bool.self, forKey: .duckDBWorkingCopy) : nil
+        duckDBFormat = values.contains(.duckDBFormat) ? try values.decode(DuckDBRawExplainFormat.self, forKey: .duckDBFormat) : nil
         guard valid else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid Explain request.")) }
     }
 }
@@ -328,6 +341,10 @@ struct ExplainResult: Codable, Sendable, Equatable {
     var duckDBWorkingCopy: DuckDBWorkingCopyStatement? = nil
     private enum CodingKeys: String, CodingKey { case support, mode, status, raw, complete, diagnostic, roots, nodes, metrics, advancedMetrics, engineDiagnostic, options, format, dml, duckDBWorkingCopy }
     var valid: Bool {
+        if support.engine == .duckdb, let format, DuckDBRawExplainFormat(rawValue: format) != nil {
+            guard duckDBWorkingCopy == nil, dml == nil, metrics.isEmpty,
+                  status != "rawOnly" || complete && !raw.isEmpty else { return false }
+        }
         guard duckDBWorkingCopy == nil || support.engine == .duckdb && options == nil && dml == nil && format == "json" && status == "tree",
               dml.map({ $0.valid(engine: support.engine, mode: mode) && support.dml != nil && (mode == .plan ? support.dml!.permitsEstimated($0.target.analyzeForm, engine: support.engine) : $0.execution == "completed" && support.dml!.analyze.contains($0.target.analyzeForm)) }) ?? true,
               support.valid, support.modes.contains(mode),

@@ -146,6 +146,7 @@ struct StructureMigrationPlan: Codable, Equatable, Sendable {
     var `steps`: [StructureMigrationStep]
     var `risks`: [String]
     var `destructive`: Bool
+    var duckDBAtomicCreate: Bool? = nil
 }
 
 enum MariaDBOrdinaryMigrationIntent: Equatable {
@@ -231,9 +232,9 @@ extension StructureMigrationDraft {
 }
 
 extension StructureMigrationPlan {
-    private enum CodingKeys: String, CodingKey { case `id`, `digest`, `engine`, `draft`, `baselines`, `steps`, `risks`, `destructive` }
+    private enum CodingKeys: String, CodingKey { case `id`, `digest`, `engine`, `draft`, `baselines`, `steps`, `risks`, `destructive`, duckDBAtomicCreate }
     init(from decoder: any Decoder) throws {
-        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["id", "digest", "engine", "draft", "baselines", "steps", "risks", "destructive"])
+        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["id", "digest", "engine", "draft", "baselines", "steps", "risks", "destructive", "duckDBAtomicCreate"])
         self.`id` = try c.decode(String.self, forKey: .`id`)
         self.`digest` = try c.decode(String.self, forKey: .`digest`)
         self.`engine` = try c.decode(String.self, forKey: .`engine`)
@@ -242,6 +243,7 @@ extension StructureMigrationPlan {
         self.`steps` = try c.decode([StructureMigrationStep].self, forKey: .`steps`)
         self.`risks` = try c.decode([String].self, forKey: .`risks`)
         self.`destructive` = try c.decode(Bool.self, forKey: .`destructive`)
+        duckDBAtomicCreate = try c.decodeIfPresent(Bool.self, forKey: .duckDBAtomicCreate)
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
@@ -289,16 +291,18 @@ struct StructureMigrationOutcome: Codable, Equatable, Sendable {
     var `state`: String
     var `steps`: [StructureMigrationStepOutcome]
     var `reconciliationRequired`: Bool
+    var duckDBAtomicCreate: Bool? = nil
 }
 extension StructureMigrationOutcome {
-    private enum CodingKeys: String, CodingKey { case `planId`, `executionId`, `state`, `steps`, `reconciliationRequired` }
+    private enum CodingKeys: String, CodingKey { case `planId`, `executionId`, `state`, `steps`, `reconciliationRequired`, duckDBAtomicCreate }
     init(from decoder: any Decoder) throws {
-        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["planId", "executionId", "state", "steps", "reconciliationRequired"])
+        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["planId", "executionId", "state", "steps", "reconciliationRequired", "duckDBAtomicCreate"])
         self.`planId` = try c.decode(String.self, forKey: .`planId`)
         self.`executionId` = try c.decode(String.self, forKey: .`executionId`)
         self.`state` = try c.decode(String.self, forKey: .`state`)
         self.`steps` = try c.decode([StructureMigrationStepOutcome].self, forKey: .`steps`)
         self.`reconciliationRequired` = try c.decode(Bool.self, forKey: .`reconciliationRequired`)
+        duckDBAtomicCreate = try c.decodeIfPresent(Bool.self, forKey: .duckDBAtomicCreate)
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
@@ -429,7 +433,9 @@ extension StructureMigrationPlan {
     }
 
     var valid: Bool {
-        guard migrationID(id), StructureBaseline.digest(digest), ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine), draft.valid, !baselines.isEmpty, baselines.count <= 32, baselines.allSatisfy(\.valid), baselines.allSatisfy({ $0.engine == engine }), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count, risks.count <= 64, risks.allSatisfy({ migrationText($0) }) else { return false }
+        let admittedEngine = engine == "duckdb" ? DuckDBAtomicCreateMigrationAdmission.admitsPlan(self) :
+            duckDBAtomicCreate == nil && ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine)
+        guard migrationID(id), StructureBaseline.digest(digest), admittedEngine, draft.valid, !baselines.isEmpty, baselines.count <= 32, baselines.allSatisfy(\.valid), baselines.allSatisfy({ $0.engine == engine }), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count, risks.count <= 64, risks.allSatisfy({ migrationText($0) }) else { return false }
         guard (StructureTarget.intentBytes(self)?.count ?? Int.max) <= 6 * 1_048_576 else { return false }
         if engine == "mariadb" && draft.wantsMariaDBMigrationCreate {
             guard let object = draft.mariaDBMigrationCreateObject, !destructive, baselines.count == 1, let baseline = baselines.first,
@@ -490,6 +496,7 @@ extension StructureMigrationStepOutcome {
 extension StructureMigrationOutcome {
     var valid: Bool {
         guard migrationID(planId), migrationID(executionId), ["applying", "applied", "failed", "partiallyApplied", "outcomeUnknown", "cancelled"].contains(state), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count else { return false }
+        if duckDBAtomicCreate != nil { return DuckDBAtomicCreateMigrationAdmission.admitsOutcome(self) }
         let lostAggregate = state == "outcomeUnknown" && steps.allSatisfy { $0.state == "outcomeUnknown" && $0.statements.allSatisfy { $0.state == "unknown" } }
         var stopped = false
         for step in steps {

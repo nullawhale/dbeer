@@ -89,7 +89,12 @@ struct ExplainOptionSupport: Codable, Sendable, Equatable {
 }
 
 func validExplainSelection(support: ExplainSupport, options: ExplainOptions?, mode: ExplainMode, format: String?, status: String? = nil) -> Bool {
-    if support.engine == .duckdb { return format == "json" && options == nil }
+    if support.engine == .duckdb {
+        guard options == nil, let format else { return false }
+        if format == "json" { return true }
+        return DuckDBRawExplainFormat(rawValue: format) != nil &&
+            (status == nil || status == "rawOnly" || status == "limited")
+    }
     if let format {
         guard support.engine == .mysql ? (["tree", "json"].contains(format) || status != nil && ["jsonV1", "jsonV2"].contains(format)) : [.postgresql, .mariadb].contains(support.engine) && format == "json" else { return false }
     }

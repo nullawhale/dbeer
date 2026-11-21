@@ -60,7 +60,7 @@ type TuningSettingRequest struct {
 }
 
 func tuningSource(r ExplainRequest) bool {
-	return r.Valid() && r.Context != nil && r.WriteIntent == nil && !r.DuckDBWorkingCopy && (r.Context.TransactionStatus == "idle" || r.Context.TransactionStatus == "transaction")
+	return r.Valid() && r.Context != nil && r.WriteIntent == nil && !r.DuckDBWorkingCopy && r.DuckDBFormat == "" && (r.Context.TransactionStatus == "idle" || r.Context.TransactionStatus == "transaction")
 }
 func (r TuningInspectRequest) Valid() bool {
 	return r.Version == 1 && tuningSource(r.Source) && r.Source.Context.TransactionStatus == "idle" && r.Capture.DuckDBWorkingCopy == "" && r.Capture.Valid() && r.Capture.Mode == r.Source.Mode && reflect.DeepEqual(r.Capture.Options, r.Source.Options) && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile

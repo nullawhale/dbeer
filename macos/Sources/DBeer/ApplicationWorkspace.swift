@@ -2302,14 +2302,29 @@ final class ApplicationWorkspace: ObservableObject {
         return DuckDBExplainAdmission.canUseWorkingCopy(statement, capabilities: Set(runtime.capabilities))
     }
 
+    func canExplainDuckDBRaw(_ document: SQLDocument, fragment: SQLExecutionFragment, mode: ExplainMode) -> Bool {
+        guard !editorState.hasMultipleSelections(for: document.id), document.isSQLDocument,
+              let profile = library.savedConnections.first(where: { $0.id == document.profileID }),
+              profile.engine == .duckdb, profile.policy.readOnly, profile.duckdb?.reviewedWrites != true,
+              let runtime = document.runtime, runtime.connectionState == .connected,
+              runtime.activeConnectionId == profile.id, runtime.sessionId != nil, runtime.transactionStatus == .idle,
+              runtime.capabilities.contains(DuckDBExplainAdmission.rawFormatsCapability) else { return false }
+        return (try? ExplainPlanModel.request(fragment: fragment, mode: mode, engine: .duckdb)) != nil
+    }
+
     func explainResolved(_ document: SQLDocument, fragment: SQLExecutionFragment, mode: ExplainMode,
-                         profileBinding capturedProfileBinding: ExplainProfileBinding? = nil, workingCopy: Bool = false) async {
+                         profileBinding capturedProfileBinding: ExplainProfileBinding? = nil, workingCopy: Bool = false,
+                         duckDBFormat: DuckDBRawExplainFormat? = nil) async {
         guard canStartOperation(document), document.isSQLDocument, !document.isRunning,
               !document.isSnapshot, !document.isInvestigation, !document.queryResultSelectionLocked,
               let profileID = document.profileID,
               let profile = library.savedConnections.first(where: { $0.id == profileID }) else { return }
         do {
-            if workingCopy {
+            if let duckDBFormat {
+                guard !workingCopy, canExplainDuckDBRaw(document, fragment: fragment, mode: mode) else {
+                    throw ExecutionPolicyError(message: "The selected DuckDB \(duckDBFormat.label) format requires one read statement on the original idle owner.")
+                }
+            } else if workingCopy {
                 guard canExplainOnDuckDBWorkingCopy(document, fragment: fragment) else {
                     throw ExecutionPolicyError(message: "Working-copy Explain needs the original idle read-only DuckDB tab and one supported parameterless statement.")
                 }
@@ -2329,12 +2344,14 @@ final class ApplicationWorkspace: ObservableObject {
                 sourceProfileID: profileID, sourceProfileBinding: binding,
                 definitions: sqlLibraryExecutionBinding(document)?.parameters ?? [], mode: mode,
                 statements: [item], targets: [target], defaultTargetID: target.id)
-            try await executeExplainBatch(document, draft: draft, statements: [item], target: target, planKind: nil, workingCopy: workingCopy)
+            try await executeExplainBatch(document, draft: draft, statements: [item], target: target, planKind: nil,
+                workingCopy: workingCopy, duckDBFormat: duckDBFormat)
         } catch { document.localError = error.localizedDescription }
     }
 
     private func executeExplainBatch(_ source: SQLDocument, draft: ExplainBatchDraft, statements: [ExplainBatchStatement],
-                                     target choice: ExplainBatchTarget, planKind: ExplainPlanKind?, workingCopy: Bool = false) async throws {
+                                     target choice: ExplainBatchTarget, planKind: ExplainPlanKind?, workingCopy: Bool = false,
+                                     duckDBFormat: DuckDBRawExplainFormat? = nil) async throws {
         guard canStartOperation(source), !source.isRunning, !source.queryResultSelectionLocked,
               choice.profile.supportsExplain(draft.mode),
               pendingQueryParameterPrompt == nil, pendingExplainOptionsPrompt == nil else { return }
@@ -2345,7 +2362,12 @@ final class ApplicationWorkspace: ObservableObject {
             }
             let fragment = SQLExecutionFragment(kind: .statement, sourceSQL: statement.sql, range: statement.range,
                 statements: [.init(sql: statement.sql, range: statement.range)], diagnostic: nil, firstLine: statement.line, lastLine: statement.line)
-            if workingCopy {
+            if duckDBFormat != nil {
+                guard !workingCopy, choice.documentID == source.id, choice.sessionID == source.runtime?.sessionId,
+                      canExplainDuckDBRaw(source, fragment: fragment, mode: draft.mode) else {
+                    throw ExecutionPolicyError(message: "The original DuckDB raw-plan owner or selected statement changed.")
+                }
+            } else if workingCopy {
                 guard choice.documentID == source.id, choice.sessionID == source.runtime?.sessionId,
                       canExplainOnDuckDBWorkingCopy(source, fragment: fragment) else {
                     throw ExecutionPolicyError(message: "The working-copy Explain owner or selected statement changed.")
@@ -2456,7 +2478,11 @@ final class ApplicationWorkspace: ObservableObject {
                       await client.supportsDuckDBExplain(sessionId: sessionID), targetValid() else {
                     throw ExecutionPolicyError(message: "DuckDB Explain is unavailable for this read-only owner.")
                 }
-                if workingCopy {
+                if duckDBFormat != nil {
+                    guard await client.supportsDuckDBRawExplain(sessionId: sessionID), targetValid() else {
+                        throw ExecutionPolicyError(message: "The selected native raw format is unavailable for this DuckDB owner.")
+                    }
+                } else if workingCopy {
                     guard let sql = statements.first?.sql, let statement = DuckDBExplainAdmission.workingCopyStatement(sql),
                           await client.supportsDuckDBWorkingCopyExplain(sessionId: sessionID, statement: statement), targetValid() else {
                         throw ExecutionPolicyError(message: "Working-copy Explain is unavailable for this DuckDB owner.")
@@ -2518,7 +2544,7 @@ final class ApplicationWorkspace: ObservableObject {
                         sessionId: sessionID, transactionStatus: transaction.rawValue)
                 }
                 var request = ExplainRequest(sql: statement.sql, mode: draft.mode, parameters: parameters, planKind: planKind,
-                    duckDBWorkingCopy: workingCopy ? true : nil)
+                    duckDBWorkingCopy: workingCopy ? true : nil, duckDBFormat: duckDBFormat)
                 if statement.action == .plan {
                     let helperSupportsOptions = await client.supportsExplainOptions()
                     guard targetValid() else { throw CancellationError() }

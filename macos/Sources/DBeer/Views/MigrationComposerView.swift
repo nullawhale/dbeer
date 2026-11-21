@@ -20,7 +20,7 @@ struct MigrationComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Multi-object Migration").font(.title2)
+                Text(model.usesDuckDBAtomicCreate ? "Atomic Table Creation" : "Multi-object Migration").font(.title2)
                 Spacer()
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
@@ -31,7 +31,7 @@ struct MigrationComposerView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if model.report == nil {
                         objects
-                        if !model.hasMariaDBCreateIntent || !model.draft.repairs.isEmpty { repairs }
+                        if !model.usesDuckDBAtomicCreate && (!model.hasMariaDBCreateIntent || !model.draft.repairs.isEmpty) { repairs }
                     }
                     if let plan = model.preview { MigrationPlanReviewView(plan: plan) }
                     if let report = model.report {
@@ -45,7 +45,7 @@ struct MigrationComposerView: View {
                             }
                         }
                     }
-                    if model.retainedIntentNeedsReview, !model.reconciliationRequired {
+                    if !model.usesDuckDBAtomicCreate, model.retainedIntentNeedsReview, !model.reconciliationRequired {
                         Text("Reconciliation observed current structures. Retained intent still includes every originally selected entry; remove completed or obsolete work before requesting a fresh review.")
                             .font(.caption).foregroundStyle(.orange)
                         Button("Review Retained Intent for a New Plan…") { confirmRetained.wrappedValue = true }.controlHover().disabled(model.isBusy || model.closing)
@@ -80,6 +80,9 @@ struct MigrationComposerView: View {
         }
     }
     private var migrationInstructions: String {
+        if model.usesDuckDBAtomicCreate {
+            return "Define two new tables in main. Both CREATE statements run in one DuckDB transaction."
+        }
         guard model.usesMariaDBScope else {
             return "Select each table intent and each external foreign-key repair independently. Preview shows the exact SQL for this profile and server."
         }
@@ -95,10 +98,12 @@ struct MigrationComposerView: View {
         HStack {
             Menu("Migration") {
                 Button("Open Portable Intent…") { if model.hasIntent { confirmReplace.wrappedValue = true } else { openDraft() } }.disabled(!model.canOpenDraft)
-                Button("Save Portable Intent") { saveDraft(saveAs: false) }.disabled(model.isBusy || model.closing || !model.portableDraft.valid)
-                Button("Save Portable Intent As…") { saveDraft(saveAs: true) }.disabled(model.isBusy || model.closing || !model.portableDraft.valid)
+                Button("Save Portable Intent") { saveDraft(saveAs: false) }.disabled(!model.canSaveDraft)
+                Button("Save Portable Intent As…") { saveDraft(saveAs: true) }.disabled(!model.canSaveDraft)
                 Divider()
-                Button("Export Reviewed SQL…", action: exportSQL).disabled(model.isBusy || model.closing || model.exportablePlan == nil)
+                if !model.usesDuckDBAtomicCreate {
+                    Button("Export Reviewed SQL…", action: exportSQL).disabled(model.isBusy || model.closing || model.exportablePlan == nil)
+                }
                 Button("Open Saved Execution Report…", action: openReport).disabled(model.isBusy || model.closing)
             }.fixedSize().controlHover().accessibilityIdentifier("migrationFiles")
             if let label = model.draftFileLabel { Text(label).font(.caption).appSecondaryText().textSelection(.enabled).lineLimit(1) }
@@ -106,19 +111,21 @@ struct MigrationComposerView: View {
         }
     }
     private var objects: some View {
-        GroupBox("Selected object intent (\(model.draft.objects.count)/16)") {
+        GroupBox(model.usesDuckDBAtomicCreate ? "New tables (\(model.draft.objects.count)/\(model.objectLimit))"
+            : "Selected object intent (\(model.draft.objects.count)/\(model.objectLimit))") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    TextField("Exact schema/database", text: objectSchema.projectedValue).textFieldStyle(.roundedBorder).disabled(model.usesMariaDBScope)
+                    TextField("Exact schema/database", text: objectSchema.projectedValue).textFieldStyle(.roundedBorder).disabled(model.usesMariaDBScope || model.usesDuckDBAtomicCreate)
                     TextField("Exact table name", text: objectTable.projectedValue).textFieldStyle(.roundedBorder)
-                    if !model.usesMariaDBScope || model.allowsMariaDBMigrationCreate {
+                    if !model.usesDuckDBAtomicCreate && (!model.usesMariaDBScope || model.allowsMariaDBMigrationCreate) {
                         Toggle("Create", isOn: createObject.projectedValue).controlHover().fixedSize()
                             .disabled(model.usesMariaDBScope && model.hasIntent)
                     }
-                    Button("Load & Edit Object…") {
-                        let create = createObject.wrappedValue && (!model.usesMariaDBScope || !model.hasIntent)
+                    Button(model.usesDuckDBAtomicCreate ? "Define New Table…" : "Load & Edit Object…") {
+                        let create = model.usesDuckDBAtomicCreate || createObject.wrappedValue && (!model.usesMariaDBScope || !model.hasIntent)
                         Task { await model.editObject(nil, target: .init(schema: objectSchema.wrappedValue, table: objectTable.wrappedValue, create: create)) }
-                    }.controlHover().disabled(!model.editable || model.hasMariaDBCreateIntent || model.draft.objects.count >= 16 || objectSchema.wrappedValue.isEmpty || objectTable.wrappedValue.isEmpty)
+                    }.controlHover().disabled(!model.editable || model.hasMariaDBCreateIntent || model.draft.objects.count >= model.objectLimit ||
+                                               objectSchema.wrappedValue.isEmpty || objectTable.wrappedValue.isEmpty)
                 }
                 ForEach(model.draft.objects, id: \.id) { object in
                     VStack(alignment: .leading, spacing: 6) {
@@ -128,14 +135,16 @@ struct MigrationComposerView: View {
                             Button("Edit Intent…") { Task { await model.editObject(object, target: object.target) } }.controlHover()
                             ControlIconButton(systemName: "minus.circle") { model.removeObject(object.id) }.accessibilityLabel("Remove selected object")
                         }
-                        DisclosureGroup("Prerequisites and retained typed intent") {
+                        DisclosureGroup(model.usesDuckDBAtomicCreate ? "Table definition" : "Prerequisites and retained typed intent") {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Object ID: " + object.id).font(.caption).textSelection(.enabled)
-                                Text("Run this object after the selected prerequisites. Preview also verifies foreign-key prerequisites and rejects cycles or missing proof.").font(.caption).appSecondaryText()
-                                ForEach(model.draft.objects.filter { $0.id != object.id }, id: \.id) { prerequisite in
-                                    Toggle(prerequisite.target.schema + "." + prerequisite.target.table, isOn: Binding(get: { object.after.contains(prerequisite.id) }, set: {
-                                        model.setPrerequisite(objectID: object.id, prerequisiteID: prerequisite.id, selected: $0)
-                                    })).controlHover()
+                                if !model.usesDuckDBAtomicCreate {
+                                    Text("Run this object after the selected prerequisites. Preview also verifies foreign-key prerequisites and rejects cycles or missing proof.").font(.caption).appSecondaryText()
+                                    ForEach(model.draft.objects.filter { $0.id != object.id }, id: \.id) { prerequisite in
+                                        Toggle(prerequisite.target.schema + "." + prerequisite.target.table, isOn: Binding(get: { object.after.contains(prerequisite.id) }, set: {
+                                            model.setPrerequisite(objectID: object.id, prerequisiteID: prerequisite.id, selected: $0)
+                                        })).controlHover()
+                                    }
                                 }
                                 TableStructureDraftSummary(draft: object.draft)
                                 if object.draft.destructive, object.draft.allowDestructive != true {
@@ -197,7 +206,9 @@ struct MigrationComposerView: View {
             Spacer()
             if model.report != nil {
                 Button("Check Execution Status") { Task { await model.checkStatus() } }.controlHover().disabled(!model.canCheckStatus)
-                Button("Reconcile Current Structures") { Task { await model.reconcile() } }.controlHover().disabled(!model.canReconcile)
+                if !model.usesDuckDBAtomicCreate {
+                    Button("Reconcile Current Structures") { Task { await model.reconcile() } }.controlHover().disabled(!model.canReconcile)
+                }
             }
             Button("Preview Migration SQL") { Task { await model.preparePreview() } }.controlHover().disabled(!model.canPreview)
             Button("Apply Reviewed Migration…") { Task { await model.apply() } }.controlHover().disabled(!model.canApply)
@@ -262,16 +273,22 @@ private struct MigrationObjectIntentView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Migration Object Intent").font(.title2)
             Text(editor.target.schema + "." + editor.target.table).textSelection(.enabled)
-            Text("These typed edits are staged locally. The complete migration Preview reviews every selected object and repair together.").font(.caption).appSecondaryText()
+            Text(editor.isDuckDBCreate ? "Define one BIGINT primary key and one nullable BIGINT column."
+                : "These typed edits are staged locally. The complete migration Preview reviews every selected object and repair together.")
+                .font(.caption).appSecondaryText()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let baseline = editor.baseline { DisclosureGroup("Loaded current structure") { TableStructureBaselineDetails(baseline: baseline) } }
+                    if let baseline = editor.baseline {
+                        DisclosureGroup(editor.isDuckDBCreate ? "Verified new table name" : "Loaded current structure") {
+                            TableStructureBaselineDetails(baseline: baseline)
+                        }
+                    }
                     if usesMariaDBScope && editor.target.create {
                         mariaDBCreateFields
                     } else if usesMariaDBScope {
                         mariaDBFields
                     } else {
-                        TableStructureDraftFields(model: editor, allowCrossDatabase: true)
+                        TableStructureDraftFields(model: editor, allowCrossDatabase: !editor.isDuckDBCreate)
                     }
                     if let error = editor.error { Text(error).foregroundStyle(.orange) }
                 }
@@ -282,8 +299,8 @@ private struct MigrationObjectIntentView: View {
                 Button("Stage Object Intent") {
                     if usesMariaDBScope && !editor.target.create, let draft = mariaDBDraft { editor.draft = draft }
                     stage()
-                }.controlHover().disabled(usesMariaDBScope &&
-                    (editor.target.create ? editor.draft.mariaDBMigrationCreateKey == nil : mariaDBDraft == nil))
+                }.controlHover().disabled(editor.isDuckDBCreate && !DuckDBStructureCreateAdmission.validDraft(editor.draft) ||
+                    usesMariaDBScope && (editor.target.create ? editor.draft.mariaDBMigrationCreateKey == nil : mariaDBDraft == nil))
             }
         }.padding(20).frame(width: 850).interactiveDismissDisabled()
             .onAppear {

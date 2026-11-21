@@ -256,6 +256,10 @@ struct AppCommandInvocation {
             guard let fragment, !document.queryResultSelectionLocked else { return false }
             return workspace.canExplainOnDuckDBWorkingCopy(document, fragment: fragment)
         }
+        if let raw = command.duckDBRawExplain {
+            guard let fragment, !document.queryResultSelectionLocked else { return false }
+            return workspace.canExplainDuckDBRaw(document, fragment: fragment, mode: raw.mode)
+        }
         return fragment.map { !$0.sourceSQL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
     }
 
@@ -340,9 +344,10 @@ struct AppCommandInvocation {
             }
         }
         let capturedProfile = workspace.library.savedConnections.first { $0.id == document.profileID }
-        let isExplain = [.explain, .explainAnalyze].contains(command) || command.workingCopyExplainMode != nil
+        let usesOriginalExplainOwner = command.workingCopyExplainMode != nil || command.duckDBRawExplain != nil
+        let isExplain = [.explain, .explainAnalyze].contains(command) || usesOriginalExplainOwner
         let capturedExplainBinding = isExplain ? capturedProfile.flatMap(ExplainProfileBinding.init) : nil
-        let capturedWorkingCopyOwner = command.workingCopyExplainMode == nil ? nil : document.runtime?.sessionId
+        let originalExplainOwner = usesOriginalExplainOwner ? document.runtime?.sessionId : nil
         let invocation = AppCommandInvocation(command: command, documentID: document.id, documentText: document.text,
             profile: capturedProfile, explainProfileBinding: capturedExplainBinding,
             fragment: document.table == nil && command != .stop ? workspace.executionFragment(document, script: command == .runScript) : nil,
@@ -371,9 +376,13 @@ struct AppCommandInvocation {
                 workspace.beginExplainSelection(document, mode: command == .explainAnalyze ? .analyze : .plan,
                     selections: capturedExplainSelections, profileBinding: invocation.explainProfileBinding)
             } else if let mode = command.workingCopyExplainMode, let fragment = invocation.fragment,
-                      let capturedWorkingCopyOwner, document.runtime?.sessionId == capturedWorkingCopyOwner {
+                      let originalExplainOwner, document.runtime?.sessionId == originalExplainOwner {
                 await workspace.explainResolved(document, fragment: fragment, mode: mode,
                     profileBinding: invocation.explainProfileBinding, workingCopy: true)
+            } else if let raw = command.duckDBRawExplain, let fragment = invocation.fragment,
+                      let originalExplainOwner, document.runtime?.sessionId == originalExplainOwner {
+                await workspace.explainResolved(document, fragment: fragment, mode: raw.mode,
+                    profileBinding: invocation.explainProfileBinding, duckDBFormat: raw.format)
             } else if command == .runScript, let fragment = invocation.fragment {
                 await workspace.runResolved(document, fragment: fragment, script: true)
             } else if let format = command.runToFileFormat {
