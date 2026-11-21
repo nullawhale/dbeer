@@ -93,6 +93,12 @@ LOCK=NONE` under an exclusive table write lock. The workflow requires
 checks the original table identity and compares up to 100,000 rows and 32 MiB
 of the other retained values before and after the change.
 
+Widen VARCHAR reviews one independent nullable `utf8mb4 VARCHAR` with an
+explicit collation and a SQL NULL default. The new length must stay in the
+same native byte-length class. The plan uses `ALGORITHM=INSTANT, LOCK=NONE`
+under a bounded write lock and verifies the original dictionary identity
+and exact retained values.
+
 Change Collation reviews one independent nullable `utf8mb4 VARCHAR` column
 between `utf8mb4_bin` and `utf8mb4_unicode_ci`. It requires an uncommented
 column with an explicit collation and a SQL NULL default. The reviewed change
@@ -260,6 +266,13 @@ Physical Structure. Truncate permanently deletes the rows in that partition.
 Apply retains its name and boundaries, verifies the other partitions and
 their bounded exact rows under the original write lock, and keeps the original
 execution receipt.
+
+Physical Structure can also exchange one reviewed finite RANGE partition with
+a separately selected ordinary InnoDB table in the same schema. The tables need
+matching columns, indexes and storage options.
+Apply locks both tables and checks the staging keys against the selected
+partition. It verifies the exact row swap and native identities under the
+original locks and retains both objects in one execution receipt.
 
 The structure editor can move one visible non-primary numeric column within
 an eligible ordinary InnoDB table containing numeric columns. The plan uses

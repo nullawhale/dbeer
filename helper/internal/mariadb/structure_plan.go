@@ -87,6 +87,12 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	if b.Engine != "mariadb" || !tableedit.ValidBaseline(b) || d.ValidateForEngine("mariadb") != nil {
 		return out, tableedit.ErrInvalid
 	}
+	if d.MariaDBVarcharWiden {
+		if migration {
+			return out, tableedit.ErrUnsupported
+		}
+		return s.prepareMariaDBVarcharWiden(ctx, b, d.Changes[0], out)
+	}
 	if d.MariaDBStoredAppend {
 		if migration {
 			return out, tableedit.ErrUnsupported
@@ -573,7 +579,20 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			}
 			rangeCheck = &check
 		}
-		identityBound := virtualCheck != "" || collation
+		varcharWiden := len(conditions) == 1 && conditions[0].MariaDBVarcharWiden
+		if varcharWiden {
+			condition := conditions[0]
+			if condition.Operation.Kind != "changeColumn" || condition.Operation.Change == nil ||
+				condition.NativeTargetID != b.NativeTargetID || len(refs) != 0 || backfill != nil ||
+				s.TransactionStatus() != "idle" {
+				return tableedit.ErrUnsupported
+			}
+			expected, err := mariaDBVarcharWidenSQL(b, *condition.Operation.Change)
+			if err != nil || expected != sql[0] {
+				return tableedit.ErrUnsupported
+			}
+		}
+		identityBound := virtualCheck != "" || collation || varcharWiden
 		for _, ref := range append(append([]tableedit.Baseline(nil), refs...), b) {
 			fresh, e := s.readMariaDBStructure(ref.Target, s.readStructureFacts)
 			if e != nil {
@@ -710,6 +729,9 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				if err != nil {
 					return err
 				}
+				if varcharWiden && (retained.lastID == nil || retained.counter != nil) {
+					return tableedit.ErrUnsupported
+				}
 				if virtualCheck != "" {
 					if err := s.checkMariaDBVirtualExpressionValues(virtualCheck); err != nil {
 						proofMessage = "The new VIRTUAL expression could not be evaluated and proven to fit its unchanged integer type. No native DDL was sent."
@@ -818,7 +840,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					count, proofErr := s.mariaDBConversionCount(*rangeCheck)
 					changedAfterNativeError = proofErr != nil || count != "0"
 				}
-				if (identityChange || conversionRebuild) && !changedAfterNativeError {
+				if (identityChange || conversionRebuild || varcharWiden) && !changedAfterNativeError {
 					observed, captureErr := s.captureMariaDBStructureRowsScoped(fresh, "", mariaDBStructureRowLimit, mariaDBStructureRowBytes, encoding)
 					changedAfterNativeError = captureErr != nil || !retained.preserved(observed)
 				}
@@ -861,12 +883,16 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				fresh.NativeTargetID = identity
 				lockedObservation = &fresh
 			}
-		}
-		if identityBound {
-			identity, err := s.readMariaDBTableIdentity(b.Target)
-			if err != nil || identity != b.NativeTargetID {
-				proofMessage = "MariaDB acknowledged the column change, but preservation of the original InnoDB dictionary identity could not be verified. Reconcile before further work."
-				return err
+			if identityBound {
+				identity, err := s.readMariaDBTableIdentity(b.Target)
+				if err != nil || identity != b.NativeTargetID {
+					proofMessage = "MariaDB acknowledged the column change, but preservation of the original InnoDB dictionary identity could not be verified. Reconcile before further work."
+					return err
+				}
+				if varcharWiden {
+					fresh.NativeTargetID = identity
+					lockedObservation = &fresh
+				}
 			}
 		}
 		if numericReconstruction {
@@ -1000,6 +1026,9 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 		return []tableedit.Execution{{State: "notStarted", Message: "The retained native reconstruction plan is invalid."}}
 	}
 	for _, condition := range p.Conditions {
+		if condition.MariaDBVarcharWiden && (len(p.Conditions) != 1 || p.Destructive || p.Reconstruction != nil) {
+			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB VARCHAR widening plan is invalid."}}
+		}
 		if condition.MariaDBTimestampHistory && (len(p.Conditions) != 1 || !p.Destructive || p.Reconstruction != nil) {
 			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB system-versioned CREATE plan is invalid."}}
 		}
@@ -1030,6 +1059,12 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 			break
 		}
 		condition := p.Conditions[i]
+		if condition.MariaDBVarcharWiden {
+			if s.afterStructureStep != nil {
+				s.afterStructureStep(i)
+			}
+			break // Only the original observation from the owner lock is returned.
+		}
 		if condition.MariaDBNativeStorageAppend != "" || condition.MariaDBIntegerNarrowing || condition.MariaDBStoredAppend {
 			break // COPY verified the complete metadata and rows under the owner lock.
 		}

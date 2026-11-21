@@ -1225,6 +1225,51 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "finite-exchange-request",
+      "sessionId": "finite-exchange-owner",
+      "queryId": "finite-exchange-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "fixture",
+            "table": "finite_ranges",
+            "create": false
+          },
+          "mariaDBRangeExchange": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "finite-exchange-request",
+      "sessionId": "finite-exchange-owner",
+      "queryId": "finite-exchange-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeExchange",
+              "child": {
+                "schema": "fixture",
+                "table": "finite_stage",
+                "create": false
+              },
+              "partitions": [
+                "lower"
+              ]
+            }
+          }
+        }
+      }
     }
   ],
   "invalid": [
@@ -1271,7 +1316,20 @@
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[]}}}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower\",\"upper\"]}}}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower-case\"]}}}}}",
-    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower\"],\"definitions\":[]}}}}}"
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-truncate-request\",\"sessionId\":\"finite-truncate-owner\",\"queryId\":\"finite-truncate-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTruncate\",\"partitions\":[\"lower\"],\"definitions\":[]}}}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"mariaDBRangeExchange\":false}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"mariaDBRangeExchange\":null}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"mariaDBRangeExchange\":\"true\"}}}",
+    "{\"type\":\"structure.physical.status\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"mariaDBRangeExchange\":true}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"fixture\",\"table\":\"finite_stage\",\"create\":false},\"partitions\":[\"lower\"],\"algorithm\":\"COPY\"}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"fixture\",\"table\":\"finite_stage\",\"create\":false},\"partitions\":[\"lower\"],\"lock\":\"EXCLUSIVE\"}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"fixture\",\"table\":\"finite_stage\",\"create\":false},\"partitions\":[]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"fixture\",\"table\":\"finite_stage\",\"create\":false},\"partitions\":[\"lower\",\"upper\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"fixture\",\"table\":\"finite_stage\",\"create\":false},\"partitions\":[\"low-alt\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":null,\"partitions\":[\"lower\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"other\",\"table\":\"finite_stage\",\"create\":false},\"partitions\":[\"lower\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"fixture\",\"table\":\"FINITE_RANGES\",\"create\":false},\"partitions\":[\"lower\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"finite-exchange-request\",\"sessionId\":\"finite-exchange-owner\",\"queryId\":\"finite-exchange-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"finite_ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeExchange\",\"child\":{\"schema\":\"fixture\",\"table\":\"new\",\"create\":true},\"partitions\":[\"lower\"]}}}}}"
   ],
   "validReplies": [
     {
@@ -3001,6 +3059,342 @@
                   "id"
                 ],
                 "partitionKeyCount": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "The selected RANGE partition keeps its name and bounds. Its exact rows are exchanged with the reviewed ordinary table."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "operations": [
+              "mariaDBRangeExchange"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeExchange",
+              "child": {
+                "schema": "fixture",
+                "table": "finite_stage",
+                "create": false
+              },
+              "partitions": [
+                "lower"
+              ]
+            }
+          },
+          "plan": {
+            "id": "finite-exchange-plan",
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "fixture",
+                "table": "finite_ranges",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBRangeExchange",
+                "child": {
+                  "schema": "fixture",
+                  "table": "finite_stage",
+                  "create": false
+                },
+                "partitions": [
+                  "lower"
+                ]
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "The selected RANGE partition keeps its name and bounds. Its exact rows are exchanged with the reviewed ordinary table."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              },
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_stage",
+                  "create": false
+                },
+                "identity": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_stage` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": []
+              }
+            ],
+            "prerequisites": [],
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `fixture`.`finite_ranges` EXCHANGE PARTITION `lower` WITH TABLE `fixture`.`finite_stage`;"
+            ],
+            "risks": [],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "lower",
+                "message": "Swap the exact rows of the selected partition and the separate table. Keep the existing partitions and both definitions."
+              }
+            ],
+            "transactionMode": "implicitCommit",
+            "locking": "Original owner WRITE lock",
+            "destructive": true
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.apply.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeExchange",
+              "child": {
+                "schema": "fixture",
+                "table": "finite_stage",
+                "create": false
+              },
+              "partitions": [
+                "lower"
+              ]
+            }
+          },
+          "outcome": {
+            "executionId": "finite-exchange-original",
+            "planId": "finite-exchange-plan",
+            "state": "applied",
+            "phase": "finished",
+            "steps": [
+              {
+                "state": "applied"
+              }
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "lower",
+                "message": "Swap the exact rows of the selected partition and the separate table. Keep the existing partitions and both definitions."
+              }
+            ],
+            "reconciled": true,
+            "observed": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "The selected RANGE partition keeps its name and bounds. Its exact rows are exchanged with the reviewed ordinary table."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              },
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_stage",
+                  "create": false
+                },
+                "identity": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                "definition": "CREATE TABLE `finite_stage` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": []
               }
             ]
           }

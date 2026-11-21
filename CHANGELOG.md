@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Review locked INSTANT MariaDB VARCHAR widening within the same native byte-length class.
+
+- Review an exact MariaDB RANGE partition exchange with a separate InnoDB table.
+
 - Review a standalone MariaDB InnoDB CREATE TABLE migration with an explicit primary key.
 
 - Capture MariaDB database defaults in schema bundles and support explicit truncation of one reviewed finite RANGE partition.

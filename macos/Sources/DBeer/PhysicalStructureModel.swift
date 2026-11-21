@@ -49,6 +49,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     private let supportsFiniteRangeCreateInspection: (String) async -> Bool
     private let supportsFiniteRangeRemoveInspection: (String) async -> Bool
     private let supportsRangeTruncateInspection: (String) async -> Bool
+    private let supportsRangeExchangeInspection: (String) async -> Bool
     private let operationsAllowed: () -> Bool
     private let helperIsClosed: () async -> Bool
     private let changed: (PhysicalStructureReport) -> Void
@@ -64,6 +65,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
          supportsFiniteRangeCreateInspection: @escaping (String) async -> Bool = { _ in false },
          supportsFiniteRangeRemoveInspection: @escaping (String) async -> Bool = { _ in false },
          supportsRangeTruncateInspection: @escaping (String) async -> Bool = { _ in false },
+         supportsRangeExchangeInspection: @escaping (String) async -> Bool = { _ in false },
          changed: @escaping (PhysicalStructureReport) -> Void = { _ in }) {
         self.profile = profile; self.target = target; self.history = history; self.connect = connect; self.send = send; self.authorize = authorize
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.helperIsClosed = helperIsClosed; self.changed = changed
@@ -74,6 +76,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
         self.supportsFiniteRangeCreateInspection = supportsFiniteRangeCreateInspection
         self.supportsFiniteRangeRemoveInspection = supportsFiniteRangeRemoveInspection
         self.supportsRangeTruncateInspection = supportsRangeTruncateInspection
+        self.supportsRangeExchangeInspection = supportsRangeExchangeInspection
         let initial = Self.emptyIntent(profile.engine == .postgresql ? "concurrentIndex" : "onlineIndex", engine: profile.engine, schema: target.schema)
         intent = initial; initialIntent = initial
     }
@@ -90,7 +93,8 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             (profile.engine != .mariadb || intent.kind != "storageEngine" || inspection?.mariaDBStorageConversionSource?.acceptsMariaDBStorageConversion(draft) == true) &&
             (intent.kind != structureMariaDBFiniteRangeCreateOperation || inspection?.objects.first?.admitsMariaDBFiniteRangeDraft(draft) == true) &&
             (intent.kind != structureMariaDBFiniteRangeRemoveOperation || inspection?.objects.first?.admitsMariaDBFiniteRangeRemoveDraft(draft) == true) &&
-            (intent.kind != structureMariaDBRangeTruncateOperation || inspection?.objects.first?.admitsMariaDBRangeTruncateDraft(draft) == true)
+            (intent.kind != structureMariaDBRangeTruncateOperation || inspection?.objects.first?.admitsMariaDBRangeTruncateDraft(draft) == true) &&
+            (intent.kind != structureMariaDBRangeExchangeOperation || inspection?.objects.first?.admitsMariaDBRangeExchangeDraft(draft) == true)
     }
     var canApply: Bool { editable && operationsAllowed() && preview != nil && !profile.policy.readOnly && !sessionUnavailable }
     var canCheckStatus: Bool { !checkingStatus && !closing && executionID != nil && sessionID != nil }
@@ -125,6 +129,9 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
         case "dropPartition", "truncatePartition":
             if engine == .postgresql { value.child = .init(schema: schema, table: "", create: false) } else { value.partitions = [""] }
         case "exchangePartition": value.child = .init(schema: schema, table: "", create: false); value.partitions = [""]
+        case structureMariaDBRangeExchangeOperation:
+            value.child = .init(schema: schema, table: "", create: false)
+            value.algorithm = nil; value.lock = nil
         case structureMariaDBRangeTailOperation:
             value.algorithm = nil; value.lock = nil
             value.definitions = [.init(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "")]))]
@@ -201,10 +208,11 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             let finiteRange = if let sessionID, profile.engine == .mariadb { await supportsFiniteRangeCreateInspection(sessionID) } else { false }
             let removeRange = if let sessionID, profile.engine == .mariadb { await supportsFiniteRangeRemoveInspection(sessionID) } else { false }
             let truncateRange = if let sessionID, profile.engine == .mariadb { await supportsRangeTruncateInspection(sessionID) } else { false }
+            let exchangeRange = if let sessionID, profile.engine == .mariadb { await supportsRangeExchangeInspection(sessionID) } else { false }
             let value = try await request("inspect", payload: .init(mariaDBRangeTail: rangeTail ? true : nil,
                 mariaDBRangeTailDrop: dropTail ? true : nil, mariaDBRangeTailSplit: splitTail ? true : nil, mariaDBStorageConversion: storage ? true : nil,
                 mariaDBFiniteRangeCreate: finiteRange ? true : nil, mariaDBFiniteRangeRemove: removeRange ? true : nil,
-                mariaDBRangeTruncate: truncateRange ? true : nil, target: target))
+                mariaDBRangeTruncate: truncateRange ? true : nil, mariaDBRangeExchange: exchangeRange ? true : nil, target: target))
             try requireBinding()
             guard let inspected = value.inspection, inspected.engine == profile.engine.rawValue, inspected.objects.first?.target == target else { throw BackendTransportError(.invalidMessage) }
             if !inspected.operations.contains(intent.kind), intent == initialIntent,
@@ -230,7 +238,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             if frozen.intent.kind == structureMariaDBFiniteRangeCreateOperation {
                 guard let source = inspection?.objects.first, plan.objects.first == source else { throw BackendTransportError(.invalidMessage) }
             }
-            if frozen.intent.kind == structureMariaDBFiniteRangeRemoveOperation || frozen.intent.kind == structureMariaDBRangeTruncateOperation {
+            if [structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation].contains(frozen.intent.kind) {
                 guard let source = inspection?.objects.first, let planned = plan.objects.first,
                       planned.matchesMariaDBFiniteRangeRemoveSource(source) else { throw BackendTransportError(.invalidMessage) }
             }
@@ -419,6 +427,8 @@ enum PhysicalTransportAdmission {
            command.structure?.physical?.mariaDBFiniteRangeRemove != true { throw BackendTransportError(.invalidMessage) }
         if value.inspection?.operations.contains(structureMariaDBRangeTruncateOperation) == true,
            command.structure?.physical?.mariaDBRangeTruncate != true { throw BackendTransportError(.invalidMessage) }
+        if value.inspection?.operations.contains(structureMariaDBRangeExchangeOperation) == true,
+           command.structure?.physical?.mariaDBRangeExchange != true { throw BackendTransportError(.invalidMessage) }
         if let plan = value.plan {
             if plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation {
                 guard plan.matchesMariaDBFiniteRangeCreate else { throw BackendTransportError(.invalidMessage) }
@@ -426,6 +436,8 @@ enum PhysicalTransportAdmission {
                 guard plan.matchesMariaDBFiniteRangeRemove else { throw BackendTransportError(.invalidMessage) }
             } else if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation {
                 guard plan.matchesMariaDBRangeTruncate else { throw BackendTransportError(.invalidMessage) }
+            } else if plan.draft.intent.kind == structureMariaDBRangeExchangeOperation {
+                guard plan.matchesMariaDBRangeExchange else { throw BackendTransportError(.invalidMessage) }
             } else if plan.objects.contains(where: { $0.mariaDBFiniteRangeColumn != nil }) {
                 throw BackendTransportError(.invalidMessage)
             }
@@ -445,6 +457,7 @@ enum PhysicalTransportAdmission {
         if plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation { return plan.admitsMariaDBFiniteRangeOutcome(outcome) }
         if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation { return plan.admitsMariaDBFiniteRangeRemoveOutcome(outcome) }
         if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation { return plan.admitsMariaDBRangeTruncateOutcome(outcome) }
+        if plan.draft.intent.kind == structureMariaDBRangeExchangeOperation { return plan.admitsMariaDBRangeExchangeOutcome(outcome) }
         guard plan.draft.intent.kind == structureMariaDBRangeTailDropOperation else { return true }
         return plan.matchesMariaDBRangeTailDrop && (outcome.observed?.allSatisfy { $0.target == plan.draft.target } ?? true)
     }
@@ -517,6 +530,7 @@ enum PhysicalOperationLabels {
         case structureMariaDBFiniteRangeCreateOperation: "Create finite RANGE partitions"
         case structureMariaDBFiniteRangeRemoveOperation: "Remove finite RANGE partitioning"
         case structureMariaDBRangeTruncateOperation: "Truncate one finite RANGE partition"
+        case structureMariaDBRangeExchangeOperation: "Exchange one finite RANGE partition with a table"
         case "addPartition": "Add RANGE / LIST partitions"
         case "reorganizePartition": "Reorganize RANGE / LIST partitions"
         case "dropPartition": "Drop selected partitions and their data"

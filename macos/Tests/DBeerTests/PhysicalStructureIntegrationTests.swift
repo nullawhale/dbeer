@@ -215,7 +215,8 @@ struct PhysicalStructureIntegrationTests {
             await model.inspect()
             try #require(model.error == nil && Set(model.operationKinds) == Set([
                 structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation,
-                structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation
+                structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation,
+                structureMariaDBRangeExchangeOperation
             ]))
             #expect(model.objects.first?.partitions.map(\.description) == ["-10", "20"])
             model.intent = .init(kind: structureMariaDBRangeTailOperation, definitions: [
@@ -482,6 +483,64 @@ struct PhysicalStructureIntegrationTests {
             #expect(f.rows == [["0"]])
             try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
             #expect(f.rows == [["-12", "00FF"], ["19", nil]])
+            await model.checkStatus()
+            #expect(model.error == nil && model.report == report && !model.canApply)
+            await model.reconcile()
+            #expect(model.error == nil && model.report == report)
+            #expect(try PhysicalStructureReport.decode(report.encoded()) == report)
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedRangeExchangeBindsAndRetainsBothTables() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let source = f.own("range_exchange"), stage = f.own("exchange_stage")
+            let schema = f.schema
+            let definition = "(id BIGINT PRIMARY KEY, payload VARBINARY(8), KEY keep_payload(payload)) ENGINE=InnoDB"
+            try await f.run("CREATE TABLE \(source)\(definition) PARTITION BY RANGE(id) (PARTITION p_low VALUES LESS THAN(0), PARTITION p_high VALUES LESS THAN(20))")
+            try await f.run("CREATE TABLE \(stage)\(definition)")
+            try await f.run("INSERT INTO \(source) VALUES(-8,X'00FF'),(0,NULL)")
+            try await f.run("INSERT INTO \(stage) VALUES(3,X''),(19,X'CA')")
+            let model = try f.open(source)
+            let operation = structureMariaDBRangeExchangeOperation
+            #expect(!model.operationKinds.contains(operation))
+            await model.inspect()
+            let original = try #require(model.objects.first)
+            try #require(model.error == nil && model.operationKinds.contains(operation))
+            model.intent = PhysicalStructureModel.emptyIntent(operation, engine: .mariadb, schema: schema)
+            #expect(model.intent.partitions == nil && !model.canPreview)
+            model.intent.partitions = ["p_high"]
+            #expect(!model.canPreview)
+            model.intent.child = .init(schema: schema, table: source.uppercased(), create: false)
+            #expect(!model.canPreview)
+            model.intent.child = .init(schema: schema, table: stage, create: false)
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed exchange"))
+            #expect(plan.matchesMariaDBRangeExchange && plan.objects.map(\.target.table) == [source, stage])
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            let disclosure = try #require(f.decisions.reviews.last?.generatedPreview)
+            #expect(disclosure.contains("EXCHANGE PARTITION `p_high` WITH TABLE `\(schema)`.`\(stage)`;"))
+            f.decisions.approve = true
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing original exchange receipt"))
+            try #require(report.serverEvidence && report.outcome.state == "applied" && report.outcome.reconciled)
+            let pair = try #require(report.outcome.observed)
+            try #require(pair.count == 2)
+            #expect(pair.map(\.target.table) == [source, stage] && pair[0].partitions == original.partitions)
+            #expect(pair[0].identity != original.identity && pair[1].identity != plan.objects[1].identity)
+            try await f.run("SELECT id,HEX(payload) FROM \(source) ORDER BY id")
+            #expect(f.rows == [["-8", "00FF"], ["3", ""], ["19", "CA"]])
+            try await f.run("SELECT id,HEX(payload) FROM \(stage)")
+            #expect(f.rows == [["0", nil]])
             await model.checkStatus()
             #expect(model.error == nil && model.report == report && !model.canApply)
             await model.reconcile()

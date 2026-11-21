@@ -318,3 +318,91 @@ func TestMariaDBManagerSignednessUsesScopedCapabilityLive(t *testing.T) {
 		t.Fatal("charset approval could be replayed")
 	}
 }
+
+func TestMariaDBManagerReviewedVarcharWidenLive(t *testing.T) {
+	settings := mariaDBManagerSettings(t)
+	settings.User, settings.Password = os.Getenv("DBEER_TEST_MARIADB_ADMIN_USER"), os.Getenv("DBEER_TEST_MARIADB_ADMIN_PASSWORD")
+	if settings.User == "" {
+		t.Skip("native metadata admin fixture not enabled")
+	}
+	ctx := context.Background()
+	setup, err := mariadb.Open(ctx, settings)
+	if err != nil {
+		t.Fatal("native VARCHAR setup owner unavailable")
+	}
+	defer setup.Close()
+	target := tableedit.Target{Schema: settings.Database, Table: fmt.Sprintf("g1_widen_wire_%d", time.Now().UnixNano())}
+	q := mariadb.QuoteIdentifier(target.Schema) + "." + mariadb.QuoteIdentifier(target.Table)
+	defer setup.Execute(ctx, protocol.Command{SQL: "DROP TABLE IF EXISTS " + q})
+	if result := setup.Execute(ctx, protocol.Command{SQL: "CREATE TABLE " + q + " (n INT, v VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"}); result.Type != "query.result" {
+		t.Fatal("native VARCHAR fixture could not be prepared")
+	}
+	manager := New(mariadb.Open)
+	defer manager.Close()
+	submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
+	query := receive(t, manager)
+	if query.Type != "connect.result" || slices.Contains(query.Capabilities, protocol.StructureMariaDBVarcharWidenCapability) {
+		t.Fatal("ordinary SQL owner acquired the dedicated VARCHAR actuator")
+	}
+	settings.SessionPurpose = "structure"
+	settings.Policy = &protocol.ExecutionPolicy{Environment: "production"}
+	submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
+	owner := receive(t, manager)
+	if owner.Type != "connect.result" || !slices.Contains(owner.Capabilities, protocol.StructureMariaDBVarcharWidenCapability) ||
+		slices.Contains(owner.Capabilities, protocol.StructureDestructiveCapability) {
+		t.Fatal("structure owner lacks the isolated VARCHAR capability")
+	}
+	run := func(command protocol.Command) protocol.Response {
+		t.Helper()
+		command.SessionID, command.RequestID, command.QueryID = owner.SessionID, tableedit.Token(), tableedit.Token()
+		submit(t, manager, command)
+		return mariaDBManagerTerminal(t, manager)
+	}
+	load := func(opted bool) *tableedit.Baseline {
+		t.Helper()
+		reply := run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target, ObserveMariaDBVarcharWiden: opted}})
+		if reply.Structure == nil || reply.Structure.Baseline == nil || len(reply.Structure.Baseline.Columns) != 2 ||
+			(reply.Structure.Baseline.Columns[1].MariaDBVarcharWidenCollation == "utf8mb4_bin") != opted ||
+			reply.Structure.Baseline.Columns[0].MariaDBVarcharWidenCollation != "" {
+			t.Fatal("the wire projection did not isolate the VARCHAR evidence")
+		}
+		return reply.Structure.Baseline
+	}
+	b := load(false)
+	draft := tableedit.Draft{AuthoringVersion: 2, Changes: []tableedit.ColumnChange{{Name: "v", Type: &tableedit.DataType{Kind: "varchar", Length: 60}}}}
+	preview := func() protocol.Response {
+		return run(protocol.Command{Type: "structure.preview", Structure: &tableedit.Request{BaselineID: b.ID, Draft: &draft}})
+	}
+	if legacy := preview(); legacy.Structure == nil || legacy.Structure.Plan == nil {
+		t.Fatal("legacy widening was changed")
+	}
+	draft.MariaDBVarcharWiden = true
+	if refused := preview(); refused.Type != "error" || refused.Category != "unsupported" {
+		t.Fatal("locked widening was permitted without an opted-in owner baseline")
+	}
+	b = load(true)
+	reviewed := preview()
+	if reviewed.Structure == nil || reviewed.Structure.Plan == nil || len(reviewed.Structure.Plan.SQL) != 1 ||
+		len(reviewed.Structure.Plan.ValidationChecks) != 0 || reviewed.Structure.Plan.Destructive {
+		t.Fatal("the opted-in owner could not prepare the dedicated widening")
+	}
+	plan := reviewed.Structure.Plan
+	execution := tableedit.Apply{PlanID: plan.ID, Digest: plan.Digest, ExecutionID: tableedit.Token()}
+	assessment := run(protocol.Command{Type: "operation.assess", Operations: []protocol.OperationRequest{{Type: "structure.apply", Structure: &execution}}})
+	if assessment.Assessment == nil || assessment.Assessment.Decision != "confirm" || assessment.Assessment.Authorization == "" {
+		t.Fatal("the reviewed operation did not receive exact authorization")
+	}
+	authorization := assessment.Assessment.Authorization
+	command := protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}}
+	for _, response := range []protocol.Response{run(command), run(protocol.Command{Type: "structure.status", Structure: &tableedit.Request{}})} {
+		if response.Structure == nil || response.Structure.Outcome == nil || response.Structure.Outcome.State != "applied" ||
+			response.Structure.Outcome.ExecutionID != execution.ExecutionID || response.Structure.Outcome.Observed == nil ||
+			response.Structure.Outcome.Observed.Columns[1].NativeType != "varchar(60)" ||
+			response.Structure.Outcome.Observed.Columns[1].MariaDBVarcharWidenCollation != "" {
+			t.Fatal("original owner did not retain the exact marker-free result")
+		}
+	}
+	if replay := run(command); replay.Category != "policy" {
+		t.Fatal("the widening authorization could be replayed")
+	}
+}

@@ -16,6 +16,7 @@ private final class TableStructureSessionLease {
     var supportsMariaDBNativeStorageAppend = false
     var supportsMariaDBIntegerNarrowing = false
     var supportsMariaDBCharset = false
+    var supportsMariaDBVarcharWiden = false
 }
 
 extension ApplicationWorkspace {
@@ -85,6 +86,7 @@ extension ApplicationWorkspace {
                 let supportsStorageAppend = await client.supportsMariaDBNativeStorageAppend(sessionId: session)
                 let supportsIntegerNarrowing = await client.supportsMariaDBIntegerNarrowing(sessionId: session)
                 let supportsCharset = await client.supportsMariaDBCharset(sessionId: session)
+                let supportsVarcharWiden = await client.supportsMariaDBVarcharWiden(sessionId: session)
                 guard current() else {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed.")
@@ -103,6 +105,7 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNativeStorageAppend = supportsStorageAppend
                 lease.supportsMariaDBIntegerNarrowing = supportsIntegerNarrowing
                 lease.supportsMariaDBCharset = supportsCharset
+                lease.supportsMariaDBVarcharWiden = supportsVarcharWiden
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -146,6 +149,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBIntegerNarrowing
             }, mariaDBCharsetSupported: {
                 lease.supportsMariaDBCharset
+            }, mariaDBVarcharWidenSupported: {
+                lease.supportsMariaDBVarcharWiden
             }, mariaDBStoredAppendSupported: {
                 lease.mariaDBStoredAppendSupported
             }, mariaDBTimestampHistorySupported: { [weak service] in

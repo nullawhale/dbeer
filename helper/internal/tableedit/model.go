@@ -69,7 +69,7 @@ func (t DataType) ValidForEngine(engine string) bool {
 	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
-	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend) && engine != "mariadb" {
+	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend || d.MariaDBVarcharWiden) && engine != "mariadb" {
 		return ErrUnsupported
 	}
 	if err := d.Validate(); err != nil {
@@ -120,6 +120,7 @@ func (c Column) Valid() bool {
 }
 
 type Draft struct {
+	MariaDBVarcharWiden     bool           `json:"mariaDBVarcharWiden,omitempty"`
 	MariaDBStoredAppend     bool           `json:"mariaDBStoredAppend,omitempty"`
 	MariaDBTimestampHistory bool           `json:"mariaDBTimestampHistory,omitempty"`
 	MariaDBCreateEngine     string         `json:"mariaDBCreateEngine,omitempty"`
@@ -139,6 +140,9 @@ type Draft struct {
 func (d Draft) Valid() bool { return d.Validate() == nil }
 
 type ObservedColumn struct {
+	CandidateMariaDBVarcharWidenCollation string `json:"-"`
+	MariaDBVarcharWidenCollation          string `json:"mariaDBVarcharWidenCollation,omitempty"`
+
 	CandidateMariaDBCharset string `json:"-"`
 	MariaDBCharset          string `json:"mariaDBCharset,omitempty"`
 
@@ -241,6 +245,8 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
+	ObserveMariaDBVarcharWiden bool `json:"observeMariaDBVarcharWiden,omitempty"`
+
 	ObserveMariaDBCharset bool `json:"observeMariaDBCharset,omitempty"`
 
 	ObserveMariaDBIntegerNarrowing bool `json:"observeMariaDBIntegerNarrowing,omitempty"`
@@ -276,7 +282,7 @@ func (r Request) Valid(command string) bool {
 	if r.ObserveMariaDBAutoIncrementEnable && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile) {
 		return false
 	}
-	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
+	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset || r.ObserveMariaDBVarcharWiden) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
 		return false
 	}
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {
@@ -344,10 +350,11 @@ type Reply struct {
 
 // Adapters provide positively acknowledged completion separately from observation.
 type Execution struct {
-	State               string
-	Message             string
-	Observation         *Baseline
-	PhysicalObservation *PhysicalObject
+	State                string
+	Message              string
+	Observation          *Baseline
+	PhysicalObservation  *PhysicalObject
+	PhysicalObservations []PhysicalObject
 }
 type Adapter interface {
 	StructureLoad(context.Context, Target) (Baseline, error)
@@ -583,6 +590,20 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	if p.DroppedTarget && len(p.Conditions) == 1 && p.Conditions[0].NativeTargetID != "" {
 		s.outcome.RefreshError = "Reload the table explicitly to reconcile the current name with the reviewed MariaDB table."
+		return Reply{Outcome: s.outcome}, nil
+	}
+	if b.Engine == "mariadb" && len(p.Conditions) == 1 && p.Conditions[0].MariaDBVarcharWiden {
+		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
+			fresh := *executions[0].Observation
+			if fresh.Target == b.Target && b.NativeTargetID != "" && fresh.NativeTargetID == b.NativeTargetID &&
+				fresh.Engine == b.Engine && ValidBaseline(fresh) {
+				fresh.ID = Token()
+				s.outcome.Observed = &fresh
+			}
+		}
+		if s.outcome.Observed == nil {
+			s.outcome.RefreshError = "Reload the table explicitly to reconcile the current name with the retained MariaDB VARCHAR widening receipt."
+		}
 		return Reply{Outcome: s.outcome}, nil
 	}
 	storageEngine := s.outcome.MariaDBNativeStorageAppend

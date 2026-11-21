@@ -39,6 +39,8 @@ struct TableStructureDraftFields: View {
                 mariaDBRangeAppendFields
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBVirtualExpressionChange {
                 mariaDBVirtualExpressionFields(change)
+            } else if model.draft.mariaDBVarcharWiden, let change = model.draft.changes?.first {
+                mariaDBVarcharWidenFields(change)
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBCharsetChange {
                 mariaDBCharsetFields(change)
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBIntegerNarrowingChange {
@@ -46,6 +48,12 @@ struct TableStructureDraftFields: View {
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBCollationChange {
                 mariaDBCollationFields(change)
             } else {
+                if let column = model.mariaDBVarcharWidenColumns.first {
+                    Button("Widen VARCHAR Without Rebuild") {
+                        guard canEdit, !model.hasDraft else { return }
+                        model.selectMariaDBVarcharWidenColumn(column.name)
+                    }.controlHover().disabled(model.hasDraft)
+                }
                 if let column = model.mariaDBCharsetColumns.first {
                     Button("Convert Character Set") {
                         guard canEdit, !model.hasDraft else { return }
@@ -73,6 +81,26 @@ struct TableStructureDraftFields: View {
                 ordinaryFields
             }
         }.disabled(!canEdit)
+    }
+    private func mariaDBVarcharWidenFields(_ change: StructureColumnChange) -> some View {
+        GroupBox("Widen VARCHAR Without Rebuild") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    StructureExactNamePicker(title: "Column", placeholder: "Choose column", names: model.mariaDBVarcharWidenColumns.map(\.name),
+                        selection: Binding(get: { change.name }, set: { model.selectMariaDBVarcharWidenColumn($0) }))
+                    ControlIconButton(systemName: "minus.circle") { model.draft = StructureDraft(columns: []) }
+                        .accessibilityLabel("Remove VARCHAR widening")
+                }
+                if let column = model.mariaDBVarcharWidenColumns.first(where: { StructureTarget.sameIdentifier($0.name, change.name) }),
+                   let lengths = column.mariaDBVarcharWidenLengths {
+                    TextField("New Length", value: Binding(get: { change.type?.length ?? lengths.lowerBound },
+                                                           set: { model.draft.changes?[0].type?.length = $0 }),
+                              format: .number.grouping(.never))
+                    Text("Allowed length: \(lengths.lowerBound)–\(lengths.upperBound) characters")
+                        .font(.caption).appSecondaryText()
+                }
+            }
+        }
     }
     private func selectCharsetColumn(_ column: StructureObservedColumn) {
         guard let source = column.mariaDBCharset.flatMap(MariaDBStructureCharset.init(rawValue:)) else { return }

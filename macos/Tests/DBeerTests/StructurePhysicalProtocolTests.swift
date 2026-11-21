@@ -115,6 +115,36 @@ import Testing
         outcome.observed?[0].partitions[0].description = "-1"
         #expect(!PhysicalTransportAdmission.matches(outcome, plan: plan))
     }
+
+    @Test func mariaDBRangeExchangeBindsBothObjectsAndOneExactPartition() throws {
+        let replies = try fixture().validReplies.compactMap(\.structure.physical)
+        let op = structureMariaDBRangeExchangeOperation
+        let reviewed = try #require(replies.first { $0.plan?.draft.intent.kind == op })
+        let plan = try #require(reviewed.plan)
+        let preview = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(reviewed, command: preview)
+        #expect(plan.draft.valid(for: .mariadb) && !plan.draft.valid(for: .mysql))
+        for sql in [plan.sql[0].replacingOccurrences(of: "`lower`", with: "`upper`"),
+                    plan.sql[0].replacingOccurrences(of: "`finite_stage`", with: "`other`"),
+                    plan.sql[0].replacingOccurrences(of: ";", with: " WITHOUT VALIDATION;")] {
+            var altered = plan
+            altered.sql = [sql]
+            #expect(throws: BackendTransportError.self) {
+                try PhysicalTransportAdmission.validate(.init(draft: altered.draft, plan: altered), command: preview)
+            }
+        }
+        var altered = plan
+        altered.objects.swapAt(0, 1)
+        #expect(!altered.matchesMariaDBRangeExchange)
+        let applied = try #require(replies.first { $0.draft?.intent.kind == op && $0.outcome != nil })
+        var outcome = try #require(applied.outcome)
+        #expect(PhysicalTransportAdmission.matches(outcome, plan: plan))
+        outcome.observed?[1].identity = plan.objects[1].identity
+        #expect(!PhysicalTransportAdmission.matches(outcome, plan: plan))
+        outcome.observed?.removeLast()
+        #expect(!PhysicalTransportAdmission.matches(outcome, plan: plan))
+    }
     @Test func mariaDBRangeTailAdmitsOnlyTheExactReviewedNativeStatement() throws {
         let f = try fixture()
         let physical = try #require(f.validReplies.compactMap(\.structure.physical).first { $0.plan?.draft.intent.kind == structureMariaDBRangeTailOperation })

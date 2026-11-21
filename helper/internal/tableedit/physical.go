@@ -20,6 +20,7 @@ const MariaDBRangeTailSplitOperation = "mariaDBRangeTailSplit"
 const MariaDBRangeTruncateOperation = "mariaDBRangeTruncate"
 const MariaDBFiniteRangeCreateOperation = "mariaDBFiniteRangeCreate"
 const MariaDBFiniteRangeRemoveOperation = "mariaDBFiniteRangeRemove"
+const MariaDBRangeExchangeOperation = "mariaDBRangeExchange"
 
 var mariaDBRangeTailName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
 
@@ -144,6 +145,10 @@ func (x PhysicalIntent) Valid() bool {
 	switch x.Kind {
 	case "exchangePartition":
 		return x.Child != nil && len(x.Partitions) == 1 && x.Bound == nil && x.Index == nil && x.Engine == "" && len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent && physicalAlgorithm(x.Algorithm, x.Lock)
+	case MariaDBRangeExchangeOperation:
+		return x.Child != nil && MariaDBRangeTailName(x.Child.Schema) && MariaDBRangeTailName(x.Child.Table) &&
+			len(x.Partitions) == 1 && MariaDBRangeTailName(x.Partitions[0]) && x.Bound == nil && x.Index == nil && x.Engine == "" &&
+			x.Algorithm == "" && x.Lock == "" && len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent
 	case "removePartitioning":
 		return x.Child == nil && x.Bound == nil && x.Index == nil && x.Engine == "" && len(x.Partitions)+len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent && physicalAlgorithm(x.Algorithm, x.Lock)
 	case MariaDBFiniteRangeRemoveOperation:
@@ -245,11 +250,16 @@ type PhysicalDraft struct {
 }
 
 func (d PhysicalDraft) Valid() bool {
-	return d.Version == 1 && d.Target.Valid() && !d.Target.Create && !d.Target.Reconcile && d.Intent.Valid()
+	if d.Version != 1 || !d.Target.Valid() || d.Target.Create || d.Target.Reconcile || !d.Intent.Valid() {
+		return false
+	}
+	return d.Intent.Kind != MariaDBRangeExchangeOperation ||
+		(d.Target.Schema == d.Intent.Child.Schema && MariaDBRangeTailName(d.Target.Table) && !strings.EqualFold(d.Target.Table, d.Intent.Child.Table))
 }
 
 type PhysicalRequest struct {
 	MariaDBRangeTruncate     *bool `json:"mariaDBRangeTruncate,omitempty"`
+	MariaDBRangeExchange     *bool `json:"mariaDBRangeExchange,omitempty"`
 	MariaDBFiniteRangeCreate *bool `json:"mariaDBFiniteRangeCreate,omitempty"`
 	MariaDBFiniteRangeRemove *bool `json:"mariaDBFiniteRangeRemove,omitempty"`
 	MariaDBStorageConversion *bool `json:"mariaDBStorageConversion,omitempty"`
@@ -268,10 +278,11 @@ func (r PhysicalRequest) Valid(c string) bool {
 			(r.MariaDBRangeTailDrop == nil || *r.MariaDBRangeTailDrop) && (r.MariaDBStorageConversion == nil || *r.MariaDBStorageConversion) &&
 			(r.MariaDBRangeTailSplit == nil || *r.MariaDBRangeTailSplit) && (r.MariaDBFiniteRangeCreate == nil || *r.MariaDBFiniteRangeCreate) &&
 			(r.MariaDBFiniteRangeRemove == nil || *r.MariaDBFiniteRangeRemove) &&
-			(r.MariaDBRangeTruncate == nil || *r.MariaDBRangeTruncate)
+			(r.MariaDBRangeTruncate == nil || *r.MariaDBRangeTruncate) && (r.MariaDBRangeExchange == nil || *r.MariaDBRangeExchange)
 	}
 	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil || r.MariaDBStorageConversion != nil ||
-		r.MariaDBRangeTailSplit != nil || r.MariaDBFiniteRangeCreate != nil || r.MariaDBFiniteRangeRemove != nil || r.MariaDBRangeTruncate != nil {
+		r.MariaDBRangeTailSplit != nil || r.MariaDBFiniteRangeCreate != nil || r.MariaDBFiniteRangeRemove != nil ||
+		r.MariaDBRangeTruncate != nil || r.MariaDBRangeExchange != nil {
 		return false
 	}
 	switch c {
@@ -487,7 +498,17 @@ func (s *PhysicalStore) Apply(ctx context.Context, a PhysicalAdapter, r Apply) (
 	s.active = false
 	storageCopy := p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine"
 	if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Message == "" {
-		if object := executions[0].PhysicalObservation; object != nil && object.Target == p.Draft.Target && (!storageCopy || object.StorageEngine == p.Draft.Intent.Engine) {
+		if p.Draft.Intent.Kind == MariaDBRangeExchangeOperation {
+			if objects := executions[0].PhysicalObservations; p.matchesMariaDBRangeExchangeTargets(objects) {
+				s.outcome.Observed = append([]PhysicalObject(nil), objects...)
+				s.outcome.Reconciled = true
+				s.reconcile = false
+				result := s.statusLocked()
+				s.mu.Unlock()
+				return result, nil
+			}
+			s.outcome.Steps[0].Message = "The acknowledged exchange did not retain both original objects. Reconcile explicitly."
+		} else if object := executions[0].PhysicalObservation; object != nil && object.Target == p.Draft.Target && (!storageCopy || object.StorageEngine == p.Draft.Intent.Engine) {
 			s.outcome.Observed = []PhysicalObject{*object}
 			s.outcome.Reconciled = true
 			s.reconcile = false
@@ -559,6 +580,9 @@ func (s *PhysicalStore) Reconcile(ctx context.Context, a PhysicalAdapter) (Physi
 		(len(objects) != 1 || objects[0].StorageEngine != p.Draft.Intent.Engine) {
 		e = ErrStale
 	}
+	if e == nil && p.Draft.Intent.Kind == MariaDBRangeExchangeOperation && !p.matchesMariaDBRangeExchangeTargets(objects) {
+		e = ErrStale
+	}
 	if e != nil {
 		s.outcome.RefreshError = "Catalog observation is unavailable. Retained acknowledgement is unchanged; reconnecting must not replay this operation."
 		return s.statusLocked(), nil
@@ -572,9 +596,14 @@ func (s *PhysicalStore) Reconcile(ctx context.Context, a PhysicalAdapter) (Physi
 
 func (p PhysicalPlan) retainsMariaDBFiniteRangeObservation() bool {
 	return p.Engine == "mariadb" && (p.Draft.Intent.Kind == MariaDBFiniteRangeCreateOperation ||
-		p.Draft.Intent.Kind == MariaDBFiniteRangeRemoveOperation || p.Draft.Intent.Kind == MariaDBRangeTruncateOperation)
+		p.Draft.Intent.Kind == MariaDBFiniteRangeRemoveOperation || p.Draft.Intent.Kind == MariaDBRangeTruncateOperation ||
+		p.Draft.Intent.Kind == MariaDBRangeExchangeOperation)
 }
 
+func (p PhysicalPlan) matchesMariaDBRangeExchangeTargets(objects []PhysicalObject) bool {
+	return p.Engine == "mariadb" && p.Draft.Intent.Child != nil && len(objects) == 2 &&
+		objects[0].Target == p.Draft.Target && objects[1].Target == *p.Draft.Intent.Child
+}
 func (s *PhysicalStore) Status() PhysicalReply {
 	s.mu.Lock()
 	defer s.mu.Unlock()

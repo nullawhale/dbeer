@@ -178,6 +178,9 @@ private struct PhysicalIntentEditor: View {
                 } else if intent.kind == structureMariaDBRangeTruncateOperation {
                     Text("Truncating permanently removes all rows in the selected partition. Its range and the other partitions stay in place.")
                         .font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBRangeExchangeOperation {
+                    Text("Exchange swaps all rows in the selected partition with the separate table. Both tables must match, and every row in the separate table must fit the selected range.")
+                        .font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {
@@ -190,7 +193,12 @@ private struct PhysicalIntentEditor: View {
         if intent.index != nil {
             PhysicalIndexIntentEditor(index: Binding(get: { intent.index ?? .init(action: "add", name: "", columns: [""]) }, set: { if intent.index != nil { intent.index = $0 } }), engine: engine, columns: columns)
         }
-        if intent.child != nil {
+        if intent.kind == structureMariaDBRangeExchangeOperation {
+            LabeledContent("Exchange table schema", value: schema)
+            TextField("Exact exchange table", text: Binding(get: { intent.child?.table ?? "" }, set: {
+                intent.child = .init(schema: schema, table: $0, create: false)
+            })).textFieldStyle(.roundedBorder)
+        } else if intent.child != nil {
             HStack {
                 TextField("Exact child schema/database", text: Binding(get: { intent.child?.schema ?? "" }, set: { intent.child?.schema = $0 })).textFieldStyle(.roundedBorder)
                 TextField(intent.kind == "exchangePartition" ? "Exact exchange table" : "Exact child table", text: Binding(get: { intent.child?.table ?? "" }, set: { intent.child?.table = $0 })).textFieldStyle(.roundedBorder)
@@ -202,8 +210,8 @@ private struct PhysicalIntentEditor: View {
         if intent.bound != nil { PhysicalBoundEditor(bound: Binding(get: { intent.bound ?? .init(kind: "default") }, set: { if intent.bound != nil { intent.bound = $0 } }), allowsFrom: true) }
         if intent.kind == structureMariaDBRangeTailDropOperation || intent.kind == structureMariaDBRangeTailSplitOperation {
             if let name = intent.partitions?.first { LabeledContent("Final partition", value: name).textSelection(.enabled) }
-        } else if intent.kind == structureMariaDBRangeTruncateOperation {
-            Picker("Partition to truncate", selection: Binding(
+        } else if intent.kind == structureMariaDBRangeTruncateOperation || intent.kind == structureMariaDBRangeExchangeOperation {
+            Picker(intent.kind == structureMariaDBRangeExchangeOperation ? "Partition to exchange" : "Partition to truncate", selection: Binding(
                 get: { intent.partitions?.first ?? "" },
                 set: { intent.partitions = $0.isEmpty ? nil : [$0] }
             )) {

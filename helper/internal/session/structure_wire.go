@@ -44,7 +44,13 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 			slices.Contains(capabilities, protocol.StructureMariaDBIntegerNarrowingCapability)
 		charset := includeCandidates && request.ObserveMariaDBCharset && b.Engine == "mariadb" && !b.Target.Create && b.Advanced == nil &&
 			slices.Contains(capabilities, protocol.StructureMariaDBCharsetCapability)
+		varcharWiden := includeCandidates && request.ObserveMariaDBVarcharWiden && b.Engine == "mariadb" &&
+			!b.Target.Create && b.Advanced == nil && slices.Contains(capabilities, protocol.StructureMariaDBVarcharWidenCapability)
 		for i := range projected.Columns {
+			projected.Columns[i].MariaDBVarcharWidenCollation = ""
+			if varcharWiden {
+				projected.Columns[i].MariaDBVarcharWidenCollation = projected.Columns[i].CandidateMariaDBVarcharWidenCollation
+			}
 			projected.Columns[i].MariaDBCharset = ""
 			if charset {
 				projected.Columns[i].MariaDBCharset = projected.Columns[i].CandidateMariaDBCharset

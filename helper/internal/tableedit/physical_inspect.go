@@ -14,7 +14,7 @@ type PhysicalInspector interface {
 }
 
 type MariaDBPhysicalInspectionOptions struct {
-	AppendTail, DropTail, SplitTail, StorageConversion, FiniteRangeCreate, FiniteRangeRemove, TruncateRange bool
+	AppendTail, DropTail, SplitTail, StorageConversion, FiniteRangeCreate, FiniteRangeRemove, TruncateRange, ExchangeRange bool
 }
 
 type MariaDBScopedPhysicalInspector interface {

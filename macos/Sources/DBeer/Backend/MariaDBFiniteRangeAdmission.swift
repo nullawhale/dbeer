@@ -6,11 +6,13 @@ let structureMariaDBFiniteRangeRemoveCapability = "tableStructureMariaDBFiniteRa
 let structureMariaDBFiniteRangeRemoveOperation = "mariaDBFiniteRangeRemove"
 let structureMariaDBRangeTruncateCapability = "tableStructureMariaDBRangeTruncateV1"
 let structureMariaDBRangeTruncateOperation = "mariaDBRangeTruncate"
+let structureMariaDBRangeExchangeCapability = "tableStructureMariaDBRangeExchangeV1"
+let structureMariaDBRangeExchangeOperation = "mariaDBRangeExchange"
 
 extension StructurePhysicalIntent {
     var usesMariaDBFiniteRangeReceipt: Bool {
         kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBFiniteRangeRemoveOperation ||
-            kind == structureMariaDBRangeTruncateOperation
+            kind == structureMariaDBRangeTruncateOperation || kind == structureMariaDBRangeExchangeOperation
     }
 
     var hasMariaDBFiniteRangeDefinition: Bool {
@@ -105,6 +107,18 @@ extension StructurePhysicalObject {
         guard admitsMariaDBRangeTruncateSource, draft.valid(for: .mariadb), draft.target == target,
               draft.intent.kind == structureMariaDBRangeTruncateOperation, let partition = draft.intent.partitions?.first else { return false }
         return partitions.contains { StructureTarget.sameIdentifier($0.name, partition) }
+    }
+
+    func admitsMariaDBRangeExchangeDraft(_ draft: StructurePhysicalDraft) -> Bool {
+        guard admitsMariaDBFiniteRangeRemoveSource, draft.valid(for: .mariadb), draft.target == target,
+              draft.intent.kind == structureMariaDBRangeExchangeOperation, let partition = draft.intent.partitions?.first else { return false }
+        return partitions.contains { StructureTarget.sameIdentifier($0.name, partition) }
+    }
+
+    func admitsMariaDBRangeExchangeStage(_ stage: StructurePhysicalObject) -> Bool {
+        guard stage.isOrdinaryMariaDBFiniteRangeObject, stage.mariaDBFiniteRangeColumn == nil,
+              let key = partitionColumns?.first else { return false }
+        return stage.hasMariaDBFiniteRangeKey(key) && stage.preservesMariaDBFiniteRangeColumnsAndIndexes(self)
     }
 
     func preservesMariaDBFiniteRangeColumnsAndIndexes(_ other: StructurePhysicalObject) -> Bool {
@@ -224,6 +238,35 @@ extension StructurePhysicalPlan {
               current.matchesMariaDBFiniteRangeLayout(source) else { return false }
         return !verifiedApply || current.identity != source.identity
     }
+
+    var matchesMariaDBRangeExchange: Bool {
+        guard engine == "mariadb", transactionMode == "implicitCommit", destructive,
+              objects.count == 2, let child = draft.intent.child, objects[1].target == child,
+              objects[0].admitsMariaDBRangeExchangeDraft(draft), objects[0].admitsMariaDBRangeExchangeStage(objects[1]),
+              sql.count == 1, consequences.count == 1, let effect = consequences.first,
+              let partition = draft.intent.partitions?.first, effect.kind == "partitionLayout",
+              StructureTarget.sameIdentifier(effect.object, partition) else { return false }
+        let source = "`\(draft.target.schema)`.`\(draft.target.table)`"
+        let stage = "`\(child.schema)`.`\(child.table)`"
+        let expectedSQL = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(source) EXCHANGE PARTITION `\(partition)` WITH TABLE \(stage);"
+        let expectedEffect = "Swap the exact rows of the selected partition and the separate table. Keep the existing partitions and both definitions."
+        return effect.message.utf8.elementsEqual(expectedEffect.utf8) && sql[0].utf8.elementsEqual(expectedSQL.utf8)
+    }
+
+    func admitsMariaDBRangeExchangeOutcome(_ outcome: StructurePhysicalOutcome) -> Bool {
+        guard objects.count == 2, outcome.planId.utf8.elementsEqual(id.utf8), outcome.steps.count == 1,
+              outcome.consequences == consequences, outcome.reconciled == (outcome.observed?.count == 2) else { return false }
+        let verified = outcome.state == "applied" && outcome.steps[0].message == nil
+        guard let observed = outcome.observed else {
+            return outcome.state != "applied" || (!verified && outcome.steps[0].message?.isEmpty == false && outcome.refreshError?.isEmpty == false)
+        }
+        guard observed.count == 2, observed[0].admitsMariaDBFiniteRangeRemoveSource,
+              observed[0].admitsMariaDBRangeExchangeStage(observed[1]),
+              observed[0].matchesMariaDBFiniteRangeLayout(objects[0]), observed[1].matchesMariaDBFiniteRangeLayout(objects[1]) else { return false }
+        let sourceChanged = observed[0].identity != objects[0].identity
+        let stageChanged = observed[1].identity != objects[1].identity
+        return sourceChanged == stageChanged && (!verified || sourceChanged)
+    }
 }
 
 struct MariaDBFiniteRangeReceipt {
@@ -234,7 +277,9 @@ struct MariaDBFiniteRangeReceipt {
     func accepts(_ reply: StructurePhysicalReply, explicitObservation: Bool) -> Bool {
         guard reply.draft == plan.draft, let outcome = reply.outcome,
               outcome.executionId.utf8.elementsEqual(binding.executionId.utf8) else { return false }
-        if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation {
+        if plan.draft.intent.kind == structureMariaDBRangeExchangeOperation {
+            guard plan.admitsMariaDBRangeExchangeOutcome(outcome) else { return false }
+        } else if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation {
             guard plan.admitsMariaDBRangeTruncateOutcome(outcome) else { return false }
         } else if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation {
             guard plan.admitsMariaDBFiniteRangeRemoveOutcome(outcome) else { return false }

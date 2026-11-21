@@ -89,6 +89,9 @@ extension ApplicationWorkspace {
             }, supportsRangeTruncateInspection: { session in
                 guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeTruncateCapability) else { return false }
                 return await client.supportsMariaDBRangeTruncate(sessionId: session)
+            }, supportsRangeExchangeInspection: { session in
+                guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeExchangeCapability) else { return false }
+                return await client.supportsMariaDBRangeExchange(sessionId: session)
             },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }

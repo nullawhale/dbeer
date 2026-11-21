@@ -139,14 +139,15 @@ struct StructurePhysicalRequest: Codable, Equatable, Sendable {
     var mariaDBFiniteRangeCreate: Bool? = nil
     var mariaDBFiniteRangeRemove: Bool? = nil
     var mariaDBRangeTruncate: Bool? = nil
+    var mariaDBRangeExchange: Bool? = nil
     var target: StructureTarget? = nil
     var `draft`: StructurePhysicalDraft? = nil
     var `apply`: StructureApply? = nil
 }
 extension StructurePhysicalRequest {
-    private enum CodingKeys: String, CodingKey { case `target`, `draft`, `apply`, mariaDBRangeTail, mariaDBRangeTailDrop, mariaDBRangeTailSplit, mariaDBStorageConversion, mariaDBFiniteRangeCreate, mariaDBFiniteRangeRemove, mariaDBRangeTruncate }
+    private enum CodingKeys: String, CodingKey { case `target`, `draft`, `apply`, mariaDBRangeTail, mariaDBRangeTailDrop, mariaDBRangeTailSplit, mariaDBStorageConversion, mariaDBFiniteRangeCreate, mariaDBFiniteRangeRemove, mariaDBRangeTruncate, mariaDBRangeExchange }
     init(from decoder: any Decoder) throws {
-        let c = try physicalKeys(decoder, CodingKeys.self, allowed: ["target", "draft", "apply", "mariaDBRangeTail", "mariaDBRangeTailDrop", "mariaDBRangeTailSplit", "mariaDBStorageConversion", "mariaDBFiniteRangeCreate", "mariaDBFiniteRangeRemove", "mariaDBRangeTruncate"])
+        let c = try physicalKeys(decoder, CodingKeys.self, allowed: ["target", "draft", "apply", "mariaDBRangeTail", "mariaDBRangeTailDrop", "mariaDBRangeTailSplit", "mariaDBStorageConversion", "mariaDBFiniteRangeCreate", "mariaDBFiniteRangeRemove", "mariaDBRangeTruncate", "mariaDBRangeExchange"])
         self.mariaDBRangeTail = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTail)
         self.mariaDBRangeTailDrop = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTailDrop)
         self.mariaDBRangeTailSplit = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTailSplit)
@@ -154,6 +155,7 @@ extension StructurePhysicalRequest {
         self.mariaDBFiniteRangeCreate = try c.decodeIfPresent(Bool.self, forKey: .mariaDBFiniteRangeCreate)
         self.mariaDBFiniteRangeRemove = try c.decodeIfPresent(Bool.self, forKey: .mariaDBFiniteRangeRemove)
         self.mariaDBRangeTruncate = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTruncate)
+        self.mariaDBRangeExchange = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeExchange)
         self.target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
         self.`draft` = try c.decodeIfPresent(StructurePhysicalDraft.self, forKey: .`draft`)
         self.`apply` = try c.decodeIfPresent(StructureApply.self, forKey: .`apply`)
@@ -370,6 +372,7 @@ extension StructurePhysicalIntent {
         case "reorganizePartition": allowed = ["partitions", "definitions", "algorithm", "lock"]; required = allowed
         case "addHashPartitions", "coalescePartitions": allowed = ["count", "algorithm", "lock"]; required = allowed
         case "exchangePartition": allowed = ["child", "partitions", "algorithm", "lock"]; required = allowed
+        case structureMariaDBRangeExchangeOperation: allowed = ["child", "partitions"]; required = allowed
         case "removePartitioning": allowed = ["algorithm", "lock"]; required = allowed
         case "partitionTable":
             allowed = ["method", "columns", "definitions", "count", "algorithm", "lock"]
@@ -403,6 +406,10 @@ extension StructurePhysicalIntent {
             }) else { return false }
         }
         if kind == structureMariaDBFiniteRangeCreateOperation { return hasMariaDBFiniteRangeDefinition }
+        if kind == structureMariaDBRangeExchangeOperation {
+            guard let child, mariaDBRangeTailName(child.schema), mariaDBRangeTailName(child.table),
+                  partitions?.count == 1, let partition = partitions?.first, mariaDBRangeTailName(partition) else { return false }
+        }
         if kind == "exchangePartition", partitions?.count != 1 { return false }
         if kind == "partitionTable" {
             guard let columns, physicalNames(columns, limit: 32) else { return false }
@@ -412,16 +419,25 @@ extension StructurePhysicalIntent {
         return true
     }
 }
-extension StructurePhysicalDraft { var valid: Bool { version == 1 && target.valid && !target.create && target.reconcile != true && intent.valid } }
+extension StructurePhysicalDraft {
+    var valid: Bool {
+        guard version == 1, target.valid, !target.create, target.reconcile != true, intent.valid else { return false }
+        if intent.kind == structureMariaDBRangeExchangeOperation {
+            guard let child = intent.child, StructureTarget.sameIdentifier(child.schema, target.schema),
+                  mariaDBRangeTailName(target.table), child.table.lowercased() != target.table.lowercased() else { return false }
+        }
+        return true
+    }
+}
 extension StructurePhysicalRequest {
     func valid(for type: String) -> Bool {
         if type == "structure.physical.inspect" {
             return target.map { $0.valid && !$0.create && $0.reconcile != true } == true && draft == nil && apply == nil &&
                 mariaDBRangeTail != false && mariaDBRangeTailDrop != false && mariaDBRangeTailSplit != false && mariaDBStorageConversion != false &&
-                mariaDBFiniteRangeCreate != false && mariaDBFiniteRangeRemove != false && mariaDBRangeTruncate != false
+                mariaDBFiniteRangeCreate != false && mariaDBFiniteRangeRemove != false && mariaDBRangeTruncate != false && mariaDBRangeExchange != false
         }
         guard target == nil, mariaDBRangeTail == nil, mariaDBRangeTailDrop == nil, mariaDBRangeTailSplit == nil, mariaDBStorageConversion == nil,
-              mariaDBFiniteRangeCreate == nil, mariaDBFiniteRangeRemove == nil, mariaDBRangeTruncate == nil else { return false }
+              mariaDBFiniteRangeCreate == nil, mariaDBFiniteRangeRemove == nil, mariaDBRangeTruncate == nil, mariaDBRangeExchange == nil else { return false }
         switch type {
         case "structure.physical.preview": return draft?.valid == true && apply == nil
         case "structure.physical.apply": return draft == nil && apply?.valid == true
@@ -496,14 +512,15 @@ struct StructurePhysicalInspection: Codable, Equatable, Sendable {
         let splitTail = operations.contains(structureMariaDBRangeTailSplitOperation)
         let removeRange = operations.contains(structureMariaDBFiniteRangeRemoveOperation)
         let truncateRange = operations.contains(structureMariaDBRangeTruncateOperation)
-        guard appendTail || dropTail || splitTail || removeRange || truncateRange else { return true }
+        let exchangeRange = operations.contains(structureMariaDBRangeExchangeOperation)
+        guard appendTail || dropTail || splitTail || removeRange || truncateRange || exchangeRange else { return true }
         guard engine == "mariadb", objects.count == 1, let object = objects.first,
               operations.allSatisfy({ $0 == structureMariaDBRangeTailOperation || $0 == structureMariaDBRangeTailDropOperation ||
                   $0 == structureMariaDBRangeTailSplitOperation || $0 == structureMariaDBFiniteRangeRemoveOperation ||
-                  $0 == structureMariaDBRangeTruncateOperation }) else { return false }
+                  $0 == structureMariaDBRangeTruncateOperation || $0 == structureMariaDBRangeExchangeOperation }) else { return false }
         return (!appendTail || object.mariaDBRangeTailUpperBound != nil) && (!dropTail || object.mariaDBDroppableRangeTail != nil) &&
             (!splitTail || object.mariaDBSplittableRangeTail != nil) && (!removeRange || object.admitsMariaDBFiniteRangeRemoveSource) &&
-            (!truncateRange || object.admitsMariaDBRangeTruncateSource)
+            (!truncateRange || object.admitsMariaDBRangeTruncateSource) && (!exchangeRange || object.admitsMariaDBFiniteRangeRemoveSource)
     }
     private enum CodingKeys: String, CodingKey { case version, engine, serverVersion, objects, operations }
     init(from decoder: any Decoder) throws {
@@ -513,7 +530,7 @@ struct StructurePhysicalInspection: Codable, Equatable, Sendable {
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
-extension StructurePhysicalIntent { static let kinds = [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation, structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, "concurrentIndex", "onlineIndex", "storageEngine", "reorderColumns", "createPartition", "attachPartition", "detachPartition", "finalizePartition", "dropPartition", "truncatePartition", "addPartition", "reorganizePartition", "addHashPartitions", "coalescePartitions", "exchangePartition", "partitionTable", "removePartitioning"] }
+extension StructurePhysicalIntent { static let kinds = [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation, structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, "concurrentIndex", "onlineIndex", "storageEngine", "reorderColumns", "createPartition", "attachPartition", "detachPartition", "finalizePartition", "dropPartition", "truncatePartition", "addPartition", "reorganizePartition", "addHashPartitions", "coalescePartitions", "exchangePartition", "partitionTable", "removePartitioning"] }
 
 extension StructurePhysicalDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {

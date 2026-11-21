@@ -32,24 +32,11 @@ func mariaDBVarcharEncodingReview(b tableedit.Baseline, change tableedit.ColumnC
 	if convertCharset {
 		scope = errMariaDBCharsetScope
 	}
-	if b.NativeTargetID == "" || mariaDBCheckDropTable(b) != nil ||
-		!b.Facts.Table.Options.Complete || b.Facts.Table.Collation.Value == nil ||
-		b.Facts.Table.Collation.Value.Name == change.Collation.Name ||
-		len(b.Facts.Incoming) != 0 ||
-		mariaDBStructureModeHas(b, "EMPTY_STRING_IS_NULL") || mariaDBStructureModeHas(b, "ORACLE") ||
-		!mariaDBStructureModeHas(b, "STRICT_ALL_TABLES") && !mariaDBStructureModeHas(b, "STRICT_TRANS_TABLES") {
-		return "", scope
-	}
-	if err := tableedit.CheckRename(b, change.Name); err != nil {
+	selected, tokens, err := mariaDBIndependentVarcharSource(b, change.Name, scope)
+	if err != nil {
 		return "", err
 	}
-	selected, ok := tableedit.FindColumn(b, change.Name)
-	if !ok || selected.Type.Value == nil || selected.Type.Value.Ref.Name != "varchar" ||
-		selected.Type.Value.Modifiers.Value == nil || selected.Type.Value.Modifiers.Value.Length == nil ||
-		selected.Nullable.Value == nil || !*selected.Nullable.Value || selected.Visible.Value == nil || !*selected.Visible.Value ||
-		selected.Comment.Value != nil && *selected.Comment.Value != "" ||
-		selected.Default.Value == nil || (selected.Default.Value.Kind != "none" && selected.Default.Value.Kind != "sqlNull") ||
-		selected.Charset.Value == nil || selected.Collation.Value == nil || selected.Collation.Value.Schema != "" ||
+	if b.Facts.Table.Collation.Value == nil || b.Facts.Table.Collation.Value.Name == change.Collation.Name ||
 		selected.Collation.Value.Name == change.Collation.Name {
 		return "", scope
 	}
@@ -69,55 +56,6 @@ func mariaDBVarcharEncodingReview(b tableedit.Baseline, change tableedit.ColumnC
 	} else if sourceCharset != "utf8mb4" || !mariaDBIndependentCollation(selected.Collation.Value.Name) {
 		return "", scope
 	}
-	for _, setting := range []sc.Option{{Name: "checkConstraintChecks", Value: "1"}, {Name: "innodbStrictMode", Value: "1"}} {
-		if !slices.Contains(b.Facts.EngineContext, setting) {
-			return "", scope
-		}
-	}
-	for _, key := range b.Keys {
-		if !key.Supported || (key.Kind != "primary" && key.Kind != "unique") || slices.Contains(key.Columns, change.Name) {
-			return "", scope
-		}
-	}
-	for _, index := range b.Indexes {
-		if !index.Supported || slices.Contains(index.Columns, change.Name) {
-			return "", scope
-		}
-	}
-	for _, constraint := range b.Facts.Table.Constraints.Items {
-		if constraint.Kind.Value == nil || (*constraint.Kind.Value != "p" && *constraint.Kind.Value != "u") {
-			return "", scope
-		}
-	}
-	for _, dep := range b.Facts.Table.Dependencies.Items {
-		if dep.To == selected.Ref && !(dep.Kind == "catalogReference" && dep.From == b.Facts.Table.Ref) {
-			return "", scope
-		}
-	}
-	for _, column := range b.Facts.Table.Columns.Items {
-		if column.Type.Value == nil || !mariaDBBackfillRetainedType(column.Type.Value.Ref.Name) ||
-			column.Generated.Value == nil || column.Generated.Value.Kind != "none" ||
-			column.Identity.Value == nil || column.Identity.Value.Kind != "none" ||
-			column.Default.Value == nil || (column.Default.Value.Kind != "none" && column.Default.Value.Kind != "sqlNull" && column.Default.Value.Kind != "literal") ||
-			column.OnUpdate.State != "known" || column.OnUpdate.Value != nil {
-			return "", scope
-		}
-	}
-	native, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
-	if !ok {
-		return "", scope
-	}
-	tokens := native.columnSource[change.Name]
-	if !mariaDBNativeTextEncodingSlots(tokens) || !mariaDBNativeWord(tokens[7], sourceCharset) ||
-		!mariaDBNativeWord(tokens[9], selected.Collation.Value.Name) ||
-		tokens[3].value != strconv.FormatInt(*selected.Type.Value.Modifiers.Value.Length, 10) {
-		return "", scope
-	}
-	for i := 1; i < len(tokens); i++ {
-		if strings.TrimSpace(b.NativeDefinition[tokens[i-1].end:tokens[i].start]) != "" {
-			return "", scope
-		}
-	}
 	// Preserve the native column definition around the exact encoding slots.
 	begin, collation, end := tokens[0].start, tokens[9], tokens[len(tokens)-1].end
 	decl := b.NativeDefinition
@@ -130,6 +68,77 @@ func mariaDBVarcharEncodingReview(b tableedit.Baseline, change tableedit.ColumnC
 		suffix = mariaDBModifyColumnCopySuffix
 	}
 	return mariaDBModifyColumnPrefix(b) + definition + suffix, nil
+}
+
+func mariaDBIndependentVarcharSource(b tableedit.Baseline, name string, scope error) (sc.Column, []mariaIndexMetadataToken, error) {
+	if b.NativeTargetID == "" || mariaDBCheckDropTable(b) != nil ||
+		!b.Facts.Table.Options.Complete || len(b.Facts.Incoming) != 0 ||
+		mariaDBStructureModeHas(b, "EMPTY_STRING_IS_NULL") || mariaDBStructureModeHas(b, "ORACLE") ||
+		!mariaDBStructureModeHas(b, "STRICT_ALL_TABLES") && !mariaDBStructureModeHas(b, "STRICT_TRANS_TABLES") {
+		return sc.Column{}, nil, scope
+	}
+	if err := tableedit.CheckRename(b, name); err != nil {
+		return sc.Column{}, nil, err
+	}
+	selected, ok := tableedit.FindColumn(b, name)
+	if !ok || selected.Type.Value == nil || selected.Type.Value.Ref.Name != "varchar" ||
+		selected.Type.Value.Modifiers.Value == nil || selected.Type.Value.Modifiers.Value.Length == nil ||
+		selected.Nullable.Value == nil || !*selected.Nullable.Value || selected.Visible.Value == nil || !*selected.Visible.Value ||
+		selected.Comment.Value != nil && *selected.Comment.Value != "" ||
+		selected.Default.Value == nil || (selected.Default.Value.Kind != "none" && selected.Default.Value.Kind != "sqlNull") ||
+		selected.Charset.Value == nil || selected.Collation.Value == nil || selected.Collation.Value.Schema != "" {
+		return sc.Column{}, nil, scope
+	}
+	for _, setting := range []sc.Option{{Name: "checkConstraintChecks", Value: "1"}, {Name: "innodbStrictMode", Value: "1"}} {
+		if !slices.Contains(b.Facts.EngineContext, setting) {
+			return sc.Column{}, nil, scope
+		}
+	}
+	for _, key := range b.Keys {
+		if !key.Supported || (key.Kind != "primary" && key.Kind != "unique") || slices.Contains(key.Columns, name) {
+			return sc.Column{}, nil, scope
+		}
+	}
+	for _, index := range b.Indexes {
+		if !index.Supported || slices.Contains(index.Columns, name) {
+			return sc.Column{}, nil, scope
+		}
+	}
+	for _, constraint := range b.Facts.Table.Constraints.Items {
+		if constraint.Kind.Value == nil || (*constraint.Kind.Value != "p" && *constraint.Kind.Value != "u") {
+			return sc.Column{}, nil, scope
+		}
+	}
+	for _, dep := range b.Facts.Table.Dependencies.Items {
+		if dep.To == selected.Ref && !(dep.Kind == "catalogReference" && dep.From == b.Facts.Table.Ref) {
+			return sc.Column{}, nil, scope
+		}
+	}
+	for _, column := range b.Facts.Table.Columns.Items {
+		if column.Type.Value == nil || !mariaDBBackfillRetainedType(column.Type.Value.Ref.Name) ||
+			column.Generated.Value == nil || column.Generated.Value.Kind != "none" ||
+			column.Identity.Value == nil || column.Identity.Value.Kind != "none" ||
+			column.Default.Value == nil || (column.Default.Value.Kind != "none" && column.Default.Value.Kind != "sqlNull" && column.Default.Value.Kind != "literal") ||
+			column.OnUpdate.State != "known" || column.OnUpdate.Value != nil {
+			return sc.Column{}, nil, scope
+		}
+	}
+	native, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
+	if !ok {
+		return sc.Column{}, nil, scope
+	}
+	tokens := native.columnSource[name]
+	if !mariaDBNativeTextEncodingSlots(tokens) || !mariaDBNativeWord(tokens[7], *selected.Charset.Value) ||
+		!mariaDBNativeWord(tokens[9], selected.Collation.Value.Name) ||
+		tokens[3].value != strconv.FormatInt(*selected.Type.Value.Modifiers.Value.Length, 10) {
+		return sc.Column{}, nil, scope
+	}
+	for i := 1; i < len(tokens); i++ {
+		if strings.TrimSpace(b.NativeDefinition[tokens[i-1].end:tokens[i].start]) != "" {
+			return sc.Column{}, nil, scope
+		}
+	}
+	return selected, tokens, nil
 }
 
 func mariaDBNativeTextEncodingSlots(ts []mariaIndexMetadataToken) bool {

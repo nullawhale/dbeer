@@ -11,6 +11,7 @@ const StructureMariaDBRangeTailCapability = "tableStructureMariaDBRangeTailV1"
 const StructureMariaDBRangeTailDropCapability = "tableStructureMariaDBRangeTailDropV1"
 const StructureMariaDBStorageConversionCapability = "tableStructureMariaDBStorageConversionV1"
 const StructureMariaDBRangeTruncateCapability = "tableStructureMariaDBRangeTruncateV1"
+const StructureMariaDBRangeExchangeCapability = "tableStructureMariaDBRangeExchangeV1"
 const StructureMariaDBRangeTailSplitCapability = "tableStructureMariaDBRangeTailSplitV1"
 const StructureMariaDBFiniteRangeCreateCapability = "tableStructureMariaDBFiniteRangeCreateV1"
 const StructureMariaDBFiniteRangeRemoveCapability = "tableStructureMariaDBFiniteRangeRemoveV1"
@@ -24,7 +25,7 @@ func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, b
 	if !ok {
 		return r, false
 	}
-	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit|mariaDBFiniteRangeCreate|mariaDBFiniteRangeRemove|mariaDBRangeTruncate")
+	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit|mariaDBFiniteRangeCreate|mariaDBFiniteRangeRemove|mariaDBRangeTruncate|mariaDBRangeExchange")
 	if !ok {
 		return r, false
 	}
@@ -83,6 +84,9 @@ func physicalIntentShape(raw json.RawMessage) bool {
 	case "exchangePartition":
 		allowed += "|child|partitions|algorithm|lock"
 		required = append(required, "child", "partitions", "algorithm", "lock")
+	case tableedit.MariaDBRangeExchangeOperation:
+		allowed += "|child|partitions"
+		required = append(required, "child", "partitions")
 	case "concurrentIndex":
 		allowed += "|index"
 		required = append(required, "index")

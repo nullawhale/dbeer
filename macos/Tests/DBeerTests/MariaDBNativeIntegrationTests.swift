@@ -109,8 +109,12 @@ import Testing
     func normalHelperStoredAppendReviewsCOPYAndRetainsRows() async throws {
         try await exercise(storedAppendWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperWidenVarcharUsesLockedInstantReviewAndOriginalStatus() async throws {
+        try await exercise(varcharWidenWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -210,6 +214,9 @@ import Testing
             } else if virtualExpressionWorkflow {
                 try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if varcharWidenWorkflow {
+                try await widenVarchar(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_widen",
+                    setAcceptance: { accept = $0 })
             } else if charsetWorkflow {
                 try await convertCharset(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_charset",
                     setAcceptance: { accept = $0 })
@@ -855,6 +862,54 @@ import Testing
             setAcceptance(true)
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
+    }
+
+    private func widenVarchar(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                              setAcceptance: (Bool) -> Void) async throws {
+        let service = try #require(workspace.services[profile])
+        #expect(!service.capabilities.contains(structureMariaDBVarcharWidenCapability))
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT, label VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL, b VARBINARY(8), KEY retained(id)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,_utf8mb4 0xF09F8C8D2020,X'00FF'),(2,NULL,X''),(2,NULL,X''),(3,'',NULL)")
+            try #require(sql.runtime?.queryFailure == nil)
+            let projection = "SELECT CAST(id AS CHAR),HEX(label),HEX(b),CHARSET(label),COLLATION(label) FROM \(table) ORDER BY id"
+            await workspace.run(sql, sql: projection)
+            let original = try #require(sql.runtime?.result?.rows)
+            #expect(original.first == ["1", "F09F8C8D2020", "00FF", "utf8mb4", "utf8mb4_bin"])
+            await workspace.openTableStructure(.init(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+            let model = try #require(workspace.structureEditor)
+            let baseline = try #require(model.baseline)
+            try #require(model.mariaDBVarcharWidenColumns.map(\.name) == ["label"] && !model.destructiveAvailable)
+            #expect(!model.draft.mariaDBVarcharWiden)
+            model.selectMariaDBVarcharWidenColumn("label")
+            model.draft.changes?[0].type?.length = 64
+            #expect(!model.canPreview)
+            model.draft.changes?[0].type?.length = 63
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.matchesMariaDBVarcharWiden(model.draft, baseline: baseline) && !model.canValidateData)
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.outcome == nil && model.preview == plan)
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcome)
+            try #require(outcome.state == "applied" && outcome.observed?.columns[1].nativeType == "varchar(63)" && outcome.refreshError == nil)
+            #expect(outcome.observed?.hasMariaDBVarcharWidenEvidence == false)
+            await model.checkExecutionStatus()
+            #expect(model.outcome == outcome && model.error == nil)
+            await workspace.run(sql, sql: projection)
+            #expect(sql.runtime?.result?.rows == original)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
             throw error
         }
     }

@@ -64,7 +64,7 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
 			Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: operations}, nil
 	}
-	if options.AppendTail || options.DropTail || options.SplitTail || options.FiniteRangeRemove || options.TruncateRange {
+	if options.AppendTail || options.DropTail || options.SplitTail || options.FiniteRangeRemove || options.TruncateRange || options.ExchangeRange {
 		if d, ok := mariaDBPhysicalRangeLayout(b); ok {
 			operations := []string{}
 			object := mariaDBRangeTailObject(b, d)
@@ -85,16 +85,18 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 				object.Limitations = append(object.Limitations, mariaDBRangeTailSplitLimitation)
 				operations = append(operations, tableedit.MariaDBRangeTailSplitOperation)
 			}
-			var remove bool
-			if options.FiniteRangeRemove {
-				_, remove = mariaDBFiniteRangeRemoveSource(b)
-				if remove {
-					if len(operations) == 0 {
-						object.Limitations = nil
-					}
-					object.Limitations = append(object.Limitations, mariaDBFiniteRangeRemoveLimitation)
-					operations = append(operations, tableedit.MariaDBFiniteRangeRemoveOperation)
+			var remove, exchange bool
+			if options.FiniteRangeRemove || options.ExchangeRange {
+				_, eligible := mariaDBFiniteRangeRemoveSource(b)
+				remove = options.FiniteRangeRemove && eligible
+				exchange = options.ExchangeRange && eligible && s.reviewMariaDBRenameGrants(ctx, b.Target, b.Target) == nil
+			}
+			if remove {
+				if len(operations) == 0 {
+					object.Limitations = nil
 				}
+				object.Limitations = append(object.Limitations, mariaDBFiniteRangeRemoveLimitation)
+				operations = append(operations, tableedit.MariaDBFiniteRangeRemoveOperation)
 			}
 			truncate := options.TruncateRange && mariaDBRangeTailCanDrop(b, d)
 			if truncate {
@@ -104,12 +106,19 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 				object.Limitations = append(object.Limitations, mariaDBRangeTruncateLimitation)
 				operations = append(operations, tableedit.MariaDBRangeTruncateOperation)
 			}
+			if exchange {
+				if len(operations) == 0 {
+					object.Limitations = nil
+				}
+				object.Limitations = append(object.Limitations, mariaDBRangeExchangeLimitation)
+				operations = append(operations, tableedit.MariaDBRangeExchangeOperation)
+			}
 			if len(operations) != 0 {
 				ids, err := s.rangeTailInspection(ctx, b, d)
 				if err != nil {
 					return tableedit.PhysicalInspection{}, err
 				}
-				if remove || truncate {
+				if remove || truncate || exchange {
 					object.Identity = tableedit.Fingerprint(ids)
 				}
 				return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
@@ -117,6 +126,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 			}
 		}
 		if b.Advanced != nil {
+			if options.ExchangeRange && !options.AppendTail && !options.DropTail && !options.SplitTail && !options.TruncateRange && !options.FiniteRangeRemove {
+				return tableedit.PhysicalInspection{}, errMariaDBRangeExchange
+			}
 			if options.TruncateRange && !options.AppendTail && !options.DropTail && !options.SplitTail {
 				return tableedit.PhysicalInspection{}, errors.New(mariaDBRangeTruncateLimitation)
 			}
@@ -148,6 +160,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
+	if d.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
+		return s.prepareMariaDBRangeExchange(ctx, d)
+	}
 	if d.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
 		return s.prepareMariaDBFiniteRangeCreate(ctx, d)
 	}
@@ -224,6 +239,9 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
+		return []tableedit.Execution{s.applyMariaDBRangeExchange(ctx, p, progress)}
+	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeRemoveOperation {
 		return []tableedit.Execution{s.applyMariaDBFiniteRangeCopy(ctx, p, progress)}
 	}
@@ -242,6 +260,9 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 }
 
 func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
+	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
+		return s.observeMariaDBRangeExchange(ctx, p)
+	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
 		return s.observeMariaDBFiniteRangeCreate(ctx, p)
 	}

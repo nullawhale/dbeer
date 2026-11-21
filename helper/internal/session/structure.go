@@ -55,6 +55,11 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		result, err = owner.structure.Load(ctx, a, *c.Structure.Target)
 		owner.mariaDBNativeStorageAppendLoaded = err == nil && c.Structure.ObserveMariaDBNativeStorageAppend &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.MariaDBNativeStorageAppendReady
+		owner.mariaDBVarcharWidenLoaded = err == nil && c.Structure.ObserveMariaDBVarcharWiden &&
+			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
+			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool {
+				return column.CandidateMariaDBVarcharWidenCollation != ""
+			})
 		owner.mariaDBCharsetLoaded = err == nil && c.Structure.ObserveMariaDBCharset &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
 			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool { return column.CandidateMariaDBCharset != "" })
@@ -72,6 +77,9 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		}
 		owner.migration.Close()
 		owner.invalidateGrant()
+		if c.Structure.Draft.MariaDBVarcharWiden && !owner.mariaDBVarcharWidenLoaded {
+			return reject("unsupported", "Load an eligible column with the scoped MariaDB VARCHAR observation before reviewing the locked widening.")
+		}
 		result, err = owner.structure.PreviewContext(ctx, a, c.Structure.BaselineID, *c.Structure.Draft)
 		if err == nil && result.Plan.IsMariaDBAutoIncrementEnable() && !owner.mariaDBAutoIncrementEnableLoaded {
 			owner.structure.Close()
@@ -99,6 +107,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.invalidateGrant()
 		owner.structure.Close()
 		owner.mariaDBNativeStorageAppendLoaded = false
+		owner.mariaDBVarcharWidenLoaded = false
 		owner.mariaDBCharsetLoaded = false
 		owner.mariaDBIntegerNarrowingLoaded = false
 		owner.mariaDBAutoIncrementEnableLoaded = false
@@ -132,6 +141,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		request := *c.Structure
 		request.ObserveMariaDBNativeStorageAppend = c.Type == "structure.load" && owner.mariaDBNativeStorageAppendLoaded
 		request.ObserveMariaDBAutoIncrementEnable = c.Type == "structure.load" && owner.mariaDBAutoIncrementEnableLoaded
+		request.ObserveMariaDBVarcharWiden = c.Type == "structure.load" && owner.mariaDBVarcharWidenLoaded
 		request.ObserveMariaDBCharset = c.Type == "structure.load" && owner.mariaDBCharsetLoaded
 		wireReply := structureWireReply(result, request)
 		r.Structure = &wireReply

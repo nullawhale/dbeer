@@ -29,6 +29,7 @@ struct MariaDBFiniteRangeTransportTests {
         let capability = switch operation {
         case structureMariaDBFiniteRangeRemoveOperation: structureMariaDBFiniteRangeRemoveCapability
         case structureMariaDBRangeTruncateOperation: structureMariaDBRangeTruncateCapability
+        case structureMariaDBRangeExchangeOperation: structureMariaDBRangeExchangeCapability
         default: structureMariaDBFiniteRangeCreateCapability
         }
         let fixture = try replies(operation: operation)
@@ -120,10 +121,11 @@ struct MariaDBFiniteRangeTransportTests {
         let operation = draft.intent.kind
         return .init(mariaDBFiniteRangeCreate: operation == structureMariaDBFiniteRangeCreateOperation ? true : nil,
                      mariaDBFiniteRangeRemove: operation == structureMariaDBFiniteRangeRemoveOperation ? true : nil,
-                     mariaDBRangeTruncate: operation == structureMariaDBRangeTruncateOperation ? true : nil, target: draft.target)
+                     mariaDBRangeTruncate: operation == structureMariaDBRangeTruncateOperation ? true : nil,
+                     mariaDBRangeExchange: operation == structureMariaDBRangeExchangeOperation ? true : nil, target: draft.target)
     }
 
-    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation])
+    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation])
     func legacyCapabilityAndOtherEngineCannotOptIn(missing: Int, operation: String) async throws {
         let (client, draft) = try peer(hello: missing != 0, owner: missing != 1, operation: operation)
         try await open(client, engine: missing == 2 ? .mysql : .mariadb)
@@ -136,7 +138,7 @@ struct MariaDBFiniteRangeTransportTests {
         _ = await client.shutdown()
     }
 
-    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation])
+    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation])
     func markerMustBeRequestedAndPreviewMustPreserveTheInspectedIdentity(operation: String) async throws {
         let (unsolicited, draft) = try peer(unsolicited: true, operation: operation)
         try await open(unsolicited)
@@ -165,15 +167,21 @@ struct MariaDBFiniteRangeTransportTests {
         try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBRangeTruncateOperation)
     }
 
-    @Test func removalInspectionCannotAuthorizeTruncation() async throws {
-        let (client, draft) = try peer(operation: structureMariaDBRangeTruncateOperation, alternateScope: true)
+    @Test(arguments: [false, true], [false, true])
+    func exchangeRetainsItsOriginalPairAcrossStatusAndExplicitReconciliation(lost: Bool, changed: Bool) async throws {
+        try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBRangeExchangeOperation)
+    }
+
+    @Test(arguments: [structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation])
+    func removalInspectionCannotAuthorizeAnotherRangeOperation(operation: String) async throws {
+        let (client, draft) = try peer(operation: operation, alternateScope: true)
         try await open(client)
         let inspected = try await client.request(request("inspect", .init(mariaDBFiniteRangeRemove: true, target: draft.target)))
         #expect(inspected.structure?.physical?.inspection?.operations == [structureMariaDBFiniteRangeRemoveOperation])
         await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(request("preview", .init(draft: draft))) }
         _ = try await client.request(request("inspect", optIn(draft)))
         let reviewed = try await client.request(request("preview", .init(draft: draft)))
-        #expect(reviewed.structure?.physical?.plan?.matchesMariaDBRangeTruncate == true)
+        #expect(reviewed.structure?.physical?.plan?.draft == draft)
         _ = await client.shutdown()
     }
 
@@ -197,7 +205,8 @@ struct MariaDBFiniteRangeTransportTests {
         if lost {
             let reconciled = try await client.request(request("reconcile"))
             expected = try #require(reconciled.structure?.physical?.outcome)
-            #expect(expected.state == "outcomeUnknown" && expected.reconciled && expected.observed?.count == 1)
+            let count = operation == structureMariaDBRangeExchangeOperation ? 2 : 1
+            #expect(expected.state == "outcomeUnknown" && expected.reconciled && expected.observed?.count == count)
         }
         if changed {
             await #expect(throws: BackendTransportError.self) { try await client.request(request("status")) }
