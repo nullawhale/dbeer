@@ -97,8 +97,12 @@ import Testing
     func normalHelperCollationConfirmsComparisonEffectAndRetainsBytes() async throws {
         try await exercise(collationWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperStoredAppendReviewsCOPYAndRetainsRows() async throws {
+        try await exercise(storedAppendWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -192,6 +196,9 @@ import Testing
                 let suffix = numericRebuildWorkflow ? "_rebuild" : "_reorder"
                 try await reconstructNumeric(workspace, target: sql, profile: profile, schema: settings.database, table: table + suffix,
                     setAcceptance: { accept = $0 }, confirmations: { confirmations }, rebuildOnly: numericRebuildWorkflow)
+            } else if storedAppendWorkflow {
+                try await appendStoredColumn(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_stored",
+                    setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
             } else if virtualExpressionWorkflow {
                 try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
@@ -783,6 +790,50 @@ import Testing
             ])
             await workspace.run(sql, sql: "SELECT original.label = decomposed.label FROM \(table) AS original JOIN \(table) AS decomposed ON original.id=1 AND decomposed.id=2")
             #expect(sql.runtime?.result?.rows == [["1"]])
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
+    }
+
+    private func appendStoredColumn(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                                    setAcceptance: (Bool) -> Void, confirmationCount: () -> Int) async throws {
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, n BIGINT, b VARBINARY(8), KEY retained(b)) ENGINE=InnoDB")
+            try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES (1,9007199254740993,X'00FF'),(2,NULL,X''),(3,-7,NULL)")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table"), create: false)
+            let model = try #require(workspace.structureEditor)
+            try #require(model.mariaDBStoredAppendAvailable)
+            let column = StructureColumn(name: "computed", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"),
+                generated: .init(storage: "stored", expression: "(`id` * 2) + `n`"))
+            model.draft = .init(columns: [column])
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing stored-column COPY preview"))
+            #expect(plan.destructive == true && plan.consequences.map(\.kind) == ["valueGeneration"])
+            #expect(plan.sql.first?.hasSuffix(" STORED, ALGORITHM=COPY, LOCK=EXCLUSIVE;") == true)
+            let beforeConfirmation = confirmationCount()
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.preview == plan && model.outcome == nil && confirmationCount() == beforeConfirmation + 1)
+            await workspace.run(sql, sql: "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(table)' AND COLUMN_NAME='computed'")
+            #expect(sql.runtime?.result?.rows == [["0"]])
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcome, Comment(rawValue: model.error ?? "Missing stored-column COPY receipt"))
+            try #require(outcome.state == "applied" && outcome.steps.map(\.state) == ["applied"])
+            #expect(outcome.observed?.columns.last?.name == "computed" && outcome.refreshError == nil)
+            await model.checkExecutionStatus()
+            #expect(model.outcome?.executionId == outcome.executionId && model.outcome?.planId == plan.id)
+            await workspace.run(sql, sql: "SELECT id,CAST(n AS CHAR),HEX(b),CAST(computed AS CHAR) FROM \(table) ORDER BY id")
+            #expect(sql.runtime?.result?.rows == [["1", "9007199254740993", "00FF", "9007199254740995"], ["2", nil, "", nil], ["3", "-7", nil, "-1"]])
             await workspace.closeTableStructure()
             await workspace.run(sql, sql: "DROP TABLE \(table)")
             try #require(sql.runtime?.queryFailure == nil)

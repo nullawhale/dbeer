@@ -93,6 +93,9 @@ func TestMariaDBOfflineNativeCapturedBundle(t *testing.T) {
 	if imported.Summary.ModifiedSQL != 0 || len(imported.Capture.Tables) != 3 || imported.Capture.Context.Engine != "mariadb" {
 		t.Fatal("actual native import lost immutable objects/engine identity")
 	}
+	if !reflect.DeepEqual(imported.Capture.Context.EngineContext, capture.Context.EngineContext) {
+		t.Fatal("offline import changed the order of otherwise identical native settings")
+	}
 	if imported.Summary.ManualObjects != 0 {
 		t.Fatalf("independently represented native facts became manual: count=%d", imported.Summary.ManualObjects)
 	}

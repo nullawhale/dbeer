@@ -10,6 +10,7 @@ type Condition struct {
 	MariaDBIntegerNarrowing bool `json:",omitempty"`
 
 	MariaDBNativeStorageAppend string `json:",omitempty"`
+	MariaDBStoredAppend        bool   `json:",omitempty"`
 	MariaDBTimestampHistory    bool   `json:",omitempty"`
 
 	MariaDBCreateEngine string `json:"mariaDBCreateEngine,omitempty"`

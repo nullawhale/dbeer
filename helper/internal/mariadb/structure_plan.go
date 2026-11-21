@@ -87,6 +87,12 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	if b.Engine != "mariadb" || !tableedit.ValidBaseline(b) || d.ValidateForEngine("mariadb") != nil {
 		return out, tableedit.ErrInvalid
 	}
+	if d.MariaDBStoredAppend {
+		if migration {
+			return out, tableedit.ErrUnsupported
+		}
+		return prepareMariaDBStoredAppend(b, d, out)
+	}
 	if mariaDBNativeStorageAppendEngine(b) != "" && !migration && d.AuthoringVersion == 4 {
 		return prepareMariaDBNativeStorageAppend(b, d, out)
 	}
@@ -473,6 +479,12 @@ func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Bas
 	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, nil, nil, conditions...)
 }
 func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, backfill *mariaDBBackfillProof, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
+	if len(conditions) == 1 && conditions[0].MariaDBStoredAppend {
+		if len(refs) != 0 || backfill != nil {
+			return tableedit.Execution{State: "notStarted", Message: tableedit.ErrUnsupported.Error()}
+		}
+		return s.applyMariaDBStoredAppend(ctx, b, sql, conditions[0], progress)
+	}
 	if len(conditions) == 1 && conditions[0].MariaDBNativeStorageAppend != "" {
 		if conditions[0].Operation.Kind != "addColumn" || conditions[0].MariaDBNativeStorageAppend != mariaDBNativeStorageAppendEngine(b) || len(refs) != 0 || backfill != nil {
 			return tableedit.Execution{State: "notStarted", Message: tableedit.ErrUnsupported.Error()}
@@ -1000,7 +1012,7 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 			break
 		}
 		condition := p.Conditions[i]
-		if condition.MariaDBNativeStorageAppend != "" || condition.MariaDBIntegerNarrowing {
+		if condition.MariaDBNativeStorageAppend != "" || condition.MariaDBIntegerNarrowing || condition.MariaDBStoredAppend {
 			break // COPY verified the complete metadata and rows under the owner lock.
 		}
 		if condition.Operation.Change != nil && (mariaDBSignednessChange(*condition.Operation.Change) || mariaDBIdentityChange(*condition.Operation.Change) || mariaDBCollationChange(*condition.Operation.Change) || condition.Operation.Change.Generated != nil) {

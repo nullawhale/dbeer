@@ -73,6 +73,15 @@ single-column primary key in the same reviewed statement. MariaDB rejects a
 generated column as a primary key and an `AUTO_INCREMENT` reference in a stored
 generation expression.
 
+To append one nullable signed INT or BIGINT STORED column to an ordinary
+InnoDB table, enter an arithmetic expression in the new column editor. Use
+decimal integers, backtick-quoted signed INT or BIGINT source columns,
+parentheses, and `+`, `-` or `*`. Preview shows the exact COPY with an
+exclusive write lock. Apply checks existing values for overflow and verifies
+the rebuilt dictionary identity, bounded original rows, and computed values
+while holding the lock. The original table must have complete dependency
+metadata, `PROCESS` access, and `LOCK TABLES` permission.
+
 Change VIRTUAL Expression reviews replacing the arithmetic expression of one
 visible, uncommented signed INT or BIGINT VIRTUAL column on an ordinary,
 dependency-free InnoDB table. The column keeps its type and VIRTUAL storage.

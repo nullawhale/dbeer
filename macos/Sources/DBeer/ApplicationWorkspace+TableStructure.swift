@@ -8,6 +8,7 @@ private final class TableStructureSessionLease {
     var supportsMariaDBAutoIncrementEnable = false
     var mariaDBExplicitCreateSupported = false
     var mariaDBTimestampHistorySupported = false
+    var mariaDBStoredAppendSupported = false
     var supportsMariaDBNumericReorder = false
     var supportsMariaDBNumericRebuild = false
     var supportsMariaDBVirtualExpression = false
@@ -73,6 +74,7 @@ extension ApplicationWorkspace {
                 }
                 let supportsExplicitCreate = await client.supportsMariaDBExplicitCreate(sessionId: session)
                 let supportsTimestampHistory = await client.supportsMariaDBTimestampHistory(sessionId: session)
+                let supportsStoredAppend = await client.supportsMariaDBStoredAppend(sessionId: session)
                 let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
                 let supportsRebuild = await client.supportsMariaDBNumericRebuild(sessionId: session)
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
@@ -89,6 +91,7 @@ extension ApplicationWorkspace {
                 }
                 lease.mariaDBExplicitCreateSupported = supportsExplicitCreate
                 lease.mariaDBTimestampHistorySupported = supportsTimestampHistory
+                lease.mariaDBStoredAppendSupported = supportsStoredAppend
                 lease.client = client
                 lease.supportsMariaDBNumericReorder = supportsReorder
                 lease.supportsMariaDBNumericRebuild = supportsRebuild
@@ -143,6 +146,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBIntegerNarrowing
             }, mariaDBCharsetSupported: {
                 lease.supportsMariaDBCharset
+            }, mariaDBStoredAppendSupported: {
+                lease.mariaDBStoredAppendSupported
             }, mariaDBTimestampHistorySupported: { [weak service] in
                 lease.mariaDBTimestampHistorySupported && service?.capabilities.contains(structureMariaDBTimestampHistoryCapability) == true
             }, confirmPlan: { [weak self] plan, draft in

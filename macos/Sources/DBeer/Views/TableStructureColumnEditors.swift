@@ -8,6 +8,7 @@ struct TableStructureNewColumnEditor: View {
     var authoringAvailable = false
     var mariaDBGeneratedColumnsAvailable = false
     var mariaDBAutoIncrementCreateAvailable = false
+    var mariaDBStoredAppendAvailable = false
     var plainIntegerCreate = false
     let canRemove: Bool
     let remove: () -> Void
@@ -63,7 +64,8 @@ struct TableStructureNewColumnEditor: View {
                             column.identity = nil
                             if engine == .mariadb { column.nullable = true }
                         }
-                    }), allowsKeep: false, allowsStored: engine != .mariadb || (create && mariaDBGeneratedColumnsAvailable),
+                    }), allowsKeep: false, allowsStored: engine != .mariadb || (create && mariaDBGeneratedColumnsAvailable) ||
+                        (mariaDBStoredAppendAvailable && ["integer", "bigint"].contains(column.type.kind)),
                         allowsVirtual: engine != .mariadb || mariaDBGeneratedColumnsAvailable)
                 }
                 if authoringAvailable && create && (engine != .mariadb || mariaDBAutoIncrementCreateAvailable || column.identity != nil) {

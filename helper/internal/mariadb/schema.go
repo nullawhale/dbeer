@@ -297,7 +297,6 @@ func (r *mariaSchemaCapture) capture() error {
 	for i, key := range map[int]string{2: "sqlMode", 3: "explicitDefaultsForTimestamp", 4: "principal", 5: "activeRole", 6: "lowerCaseTableNames", 7: "connectionCharset", 8: "connectionCollation", 9: "resultCharset", 10: "checkConstraintChecks", 11: "clientCharset"} {
 		options = append(options, sc.Option{Name: key, Value: mariaText(v, i)})
 	}
-	sortMariaOptions(options)
 	roles, e := r.tracked("SELECT ROLE_NAME FROM information_schema.ENABLED_ROLES ORDER BY BINARY ROLE_NAME")
 	if e != nil {
 		return e
@@ -307,6 +306,7 @@ func (r *mariaSchemaCapture) capture() error {
 		return sc.ErrInvalid
 	}
 	options = append(options, sc.Option{Name: "enabledRoles", Value: string(roleJSON)})
+	sortMariaOptions(options)
 	context := sc.CaptureContext{Engine: "mariadb", Version: version, Database: mariaText(v, 1), StartedAt: started, Consistency: "bestEffort", Visibility: "complete", EngineContext: sc.Known(options)}
 	grants, e := r.visibility(mariaText(v, 4))
 	if e != nil {

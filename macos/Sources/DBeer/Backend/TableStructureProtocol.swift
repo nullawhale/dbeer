@@ -123,12 +123,13 @@ struct StructureDraft: Codable, Equatable, Sendable {
     var reconstruct: Bool? = nil
     var mariaDBCreateEngine: String? = nil
     var mariaDBTimestampHistory = false
+    var mariaDBStoredAppend = false
 }
 extension StructureDraft {
-    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory }
+    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory, mariaDBStoredAppend }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory", "mariaDBStoredAppend"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([StructureColumn].self, forKey: .columns)
         if c.contains(.changes), try c.decodeNil(forKey: .changes) { throw BackendTransportError(.invalidMessage) }
@@ -156,6 +157,10 @@ extension StructureDraft {
             let engine = try c.decode(String.self, forKey: .mariaDBCreateEngine)
             guard authoringVersion == 2, ["MyISAM", "Aria"].contains(engine) else { throw BackendTransportError(.invalidMessage) }
             mariaDBCreateEngine = engine
+        }
+        if c.contains(.mariaDBStoredAppend) {
+            guard authoringVersion == 2, try c.decode(Bool.self, forKey: .mariaDBStoredAppend) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBStoredAppend = true
         }
         if c.contains(.mariaDBTimestampHistory) {
             guard authoringVersion == 3, try c.decode(Bool.self, forKey: .mariaDBTimestampHistory) else { throw BackendTransportError(.invalidMessage) }
@@ -720,7 +725,8 @@ extension StructureDraft {
               Set(indexes.map { Data($0.name.utf8) }).count == indexes.count, Set(keys.map { Data($0.name.utf8) }).count == keys.count,
               !destructive || allowDestructive == true,
               mariaDBCreateEngine == nil || hasMariaDBExplicitCreateShape,
-              !mariaDBTimestampHistory || hasMariaDBTimestampHistoryShape else { return false }
+              !mariaDBTimestampHistory || hasMariaDBTimestampHistoryShape,
+              !mariaDBStoredAppend || hasMariaDBStoredAppendShape else { return false }
         return columns.allSatisfy(\.valid) && changes.allSatisfy(\.valid) && indexes.allSatisfy(\.valid) && keys.allSatisfy(\.valid)
     }
 }
@@ -1049,6 +1055,7 @@ extension StructureDraft {
         try c.encodeIfPresent(reconstruct, forKey: .reconstruct)
         try c.encodeIfPresent(mariaDBCreateEngine, forKey: .mariaDBCreateEngine)
         if mariaDBTimestampHistory { try c.encode(true, forKey: .mariaDBTimestampHistory) }
+        if mariaDBStoredAppend { try c.encode(true, forKey: .mariaDBStoredAppend) }
     }
 }
 
@@ -1345,7 +1352,7 @@ extension StructurePlan {
 // retains its narrower bound before a typed preview can be requested.
 extension StructureDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory || engine == .mariadb)
+        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory && !mariaDBStoredAppend || engine == .mariadb)
     }
     func numericScalePermitted(for engine: DatabaseEngine?) -> Bool {
         let maximum = engine == .mariadb ? 38 : 30

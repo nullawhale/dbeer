@@ -133,7 +133,20 @@ func (d Draft) Destructive() bool {
 	}
 	return false
 }
+func (d Draft) ValidMariaDBStoredAppend() bool {
+	if d.AuthoringVersion != 2 || len(d.Columns) != 1 || len(d.Changes)+len(d.Indexes)+len(d.Keys) != 0 ||
+		d.RenameTable != nil || d.DropTable || d.NeedsAuthoringV5() || d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory {
+		return false
+	}
+	c := d.Columns[0]
+	return c.Nullable && (c.Type.Kind == "integer" || c.Type.Kind == "bigint") &&
+		c.Default.Kind == "none" && c.Identity == nil && c.Generated != nil && c.Generated.Storage == "stored"
+}
+
 func (d Draft) Validate() error {
+	if d.MariaDBStoredAppend && !d.ValidMariaDBStoredAppend() {
+		return ErrInvalid
+	}
 	if d.MariaDBTimestampHistory && !d.MariaDBTimestampHistoryCreate() {
 		return ErrInvalid
 	}

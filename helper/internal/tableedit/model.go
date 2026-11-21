@@ -69,7 +69,7 @@ func (t DataType) ValidForEngine(engine string) bool {
 	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
-	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory) && engine != "mariadb" {
+	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend) && engine != "mariadb" {
 		return ErrUnsupported
 	}
 	if err := d.Validate(); err != nil {
@@ -120,6 +120,7 @@ func (c Column) Valid() bool {
 }
 
 type Draft struct {
+	MariaDBStoredAppend     bool           `json:"mariaDBStoredAppend,omitempty"`
 	MariaDBTimestampHistory bool           `json:"mariaDBTimestampHistory,omitempty"`
 	MariaDBCreateEngine     string         `json:"mariaDBCreateEngine,omitempty"`
 	Backfills               []Backfill     `json:"backfills,omitempty"`
@@ -585,7 +586,8 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 		return Reply{Outcome: s.outcome}, nil
 	}
 	storageEngine := s.outcome.MariaDBNativeStorageAppend
-	nativeRebuild := b.Engine == "mariadb" && len(p.Conditions) == 1 && (p.Conditions[0].Operation.Kind == "nativeRebuild" || p.IsMariaDBAutoIncrementEnable() || p.IsMariaDBCharsetConversion())
+	nativeRebuild := b.Engine == "mariadb" && len(p.Conditions) == 1 && (p.Conditions[0].Operation.Kind == "nativeRebuild" ||
+		p.Conditions[0].MariaDBStoredAppend || p.IsMariaDBAutoIncrementEnable() || p.IsMariaDBCharsetConversion())
 	if storageEngine != "" || nativeRebuild || p.IsMariaDBIntegerNarrowing() || timestampHistory {
 		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
 			fresh := *executions[0].Observation
