@@ -35,6 +35,11 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 	if c.Structure == nil || !c.Structure.Valid(c.Type) {
 		return reject("protocol", "Invalid structure request.")
 	}
+	if c.Structure.ObserveMariaDBTimestampHistoryAppend {
+		if _, mariaDB := physical.(tableedit.MariaDBScopedPhysicalInspector); !mariaDB {
+			return reject("unsupported", "Timestamp history append is a MariaDB structure operation.")
+		}
+	}
 	if !owner.structureOnly {
 		return reject("policy", "Open a separate idle session for structure editing.")
 	}
@@ -55,6 +60,8 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		result, err = owner.structure.Load(ctx, a, *c.Structure.Target)
 		owner.mariaDBNativeStorageAppendLoaded = err == nil && c.Structure.ObserveMariaDBNativeStorageAppend &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.MariaDBNativeStorageAppendReady
+		owner.mariaDBTimestampHistoryAppendLoaded = err == nil && c.Structure.ObserveMariaDBTimestampHistoryAppend &&
+			result.Baseline != nil && result.Baseline.ObservedMariaDBTimestampHistory() && result.Baseline.MariaDBTimestampHistoryAppendID != ""
 		owner.mariaDBMixedRebuildLoaded = err == nil && c.Structure.ObserveMariaDBMixedRebuild &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.CandidateMariaDBMixedRebuild
 		owner.mariaDBVarcharNarrowingLoaded = err == nil && c.Structure.ObserveMariaDBVarcharNarrowing &&
@@ -82,6 +89,9 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		}
 		owner.migration.Close()
 		owner.invalidateGrant()
+		if c.Structure.Draft.MariaDBTimestampHistoryAppend && !owner.mariaDBTimestampHistoryAppendLoaded {
+			return reject("unsupported", "Load an eligible timestamp history table with effective KEEP on this dedicated owner before reviewing append.")
+		}
 		if c.Structure.Draft.MariaDBMixedRebuild && !owner.mariaDBMixedRebuildLoaded {
 			return reject("unsupported", "Load the table with the scoped MariaDB mixed rebuild observation before reviewing FORCE.")
 		}
@@ -112,12 +122,16 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		result, err = owner.structure.Validate(ctx, a, *c.Structure.Validation)
 	case "structure.apply":
 		result, err = owner.structure.Apply(ctx, a, *c.Structure.Apply)
+		if err == nil {
+			owner.mariaDBTimestampHistoryAppendLoaded = false
+		}
 	case "structure.status":
 		result = owner.structure.Status()
 	case "structure.close":
 		owner.invalidateGrant()
 		owner.structure.Close()
 		owner.mariaDBNativeStorageAppendLoaded = false
+		owner.mariaDBTimestampHistoryAppendLoaded = false
 		owner.mariaDBMixedRebuildLoaded = false
 		owner.mariaDBVarcharWidenLoaded = false
 		owner.mariaDBVarcharNarrowingLoaded = false
@@ -147,13 +161,17 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 			return reject("unsupported", "The current table has no verified implicit timestamp system period in this scope.")
 		}
 		if result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.Advanced != nil && !result.Baseline.AdmitsMariaDBRangeAppend() &&
-			!result.Baseline.ObservedExplicitMariaDBCreate(storage) && !owner.mariaDBNativeStorageAppendLoaded && !reconcileHistory {
+			!result.Baseline.ObservedExplicitMariaDBCreate(storage) && !owner.mariaDBNativeStorageAppendLoaded && !reconcileHistory && !owner.mariaDBTimestampHistoryAppendLoaded {
 			owner.structure.Close()
+			if c.Structure.ObserveMariaDBTimestampHistoryAppend && result.Baseline.ObservedMariaDBTimestampHistory() {
+				return reject("unsupported", "History append requires this dedicated owner to already have system_versioning_alter_history=KEEP and complete lock and native metadata access.")
+			}
 			return reject("unsupported", "This MariaDB storage, partition or history table requires a separately reviewed native SQL workflow; advanced structure authoring is deferred.")
 		}
 		request := *c.Structure
 		request.ObserveMariaDBNativeStorageAppend = c.Type == "structure.load" && owner.mariaDBNativeStorageAppendLoaded
 		request.ObserveMariaDBAutoIncrementEnable = c.Type == "structure.load" && owner.mariaDBAutoIncrementEnableLoaded
+		request.ObserveMariaDBTimestampHistoryAppend = c.Type == "structure.load" && owner.mariaDBTimestampHistoryAppendLoaded
 		request.ObserveMariaDBMixedRebuild = c.Type == "structure.load" && owner.mariaDBMixedRebuildLoaded
 		request.ObserveMariaDBVarcharNarrowing = c.Type == "structure.load" && owner.mariaDBVarcharNarrowingLoaded
 		request.ObserveMariaDBVarcharWiden = c.Type == "structure.load" && owner.mariaDBVarcharWidenLoaded

@@ -26,6 +26,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
     static let mariaDBMixedRebuildFormatVersion = 10
     static let mariaDBVarcharNarrowingFormatVersion = 11
     static let mariaDBMixedReorderFormatVersion = 12
+    static let mariaDBTimestampHistoryAppendFormatVersion = 13
     let formatVersion: Int
     let engine: DatabaseEngine
     let target: StructureTarget
@@ -33,7 +34,8 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
 
     init(engine: DatabaseEngine, target: StructureTarget, draft: StructureDraft) {
         let storageAppend = engine == .mariadb && !target.create && draft.isMariaDBNativeStorageAppend
-        formatVersion = draft.isMariaDBMixedReorder ? Self.mariaDBMixedReorderFormatVersion :
+        formatVersion = draft.mariaDBTimestampHistoryAppend ? Self.mariaDBTimestampHistoryAppendFormatVersion :
+            draft.isMariaDBMixedReorder ? Self.mariaDBMixedReorderFormatVersion :
             draft.mariaDBMixedRebuild ? Self.mariaDBMixedRebuildFormatVersion :
             draft.mariaDBVarcharNarrowing ? Self.mariaDBVarcharNarrowingFormatVersion :
             draft.mariaDBVarcharWiden ? Self.mariaDBVarcharWidenFormatVersion :
@@ -61,7 +63,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let version = try values.decode(Int.self, forKey: .formatVersion)
         guard [1, 2, 3, 4, Self.currentFormatVersion, Self.mariaDBExplicitCreateFormatVersion, Self.mariaDBNativeStorageAppendFormatVersion, Self.mariaDBTimestampHistoryFormatVersion,
-               Self.mariaDBVarcharWidenFormatVersion, Self.mariaDBMixedRebuildFormatVersion, Self.mariaDBVarcharNarrowingFormatVersion, Self.mariaDBMixedReorderFormatVersion].contains(version) else {
+               Self.mariaDBVarcharWidenFormatVersion, Self.mariaDBMixedRebuildFormatVersion, Self.mariaDBVarcharNarrowingFormatVersion, Self.mariaDBMixedReorderFormatVersion, Self.mariaDBTimestampHistoryAppendFormatVersion].contains(version) else {
             throw StructureDraftFileError.invalidDocument
         }
         let target = try values.decode(StructureTarget.self, forKey: .target)
@@ -72,6 +74,9 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
             throw StructureDraftFileError.invalidDocument
         }
         guard (version == Self.mariaDBTimestampHistoryFormatVersion) == draft.mariaDBTimestampHistory else {
+            throw StructureDraftFileError.invalidDocument
+        }
+        guard (version == Self.mariaDBTimestampHistoryAppendFormatVersion) == draft.mariaDBTimestampHistoryAppend else {
             throw StructureDraftFileError.invalidDocument
         }
         guard (version == Self.mariaDBMixedRebuildFormatVersion) == (draft.mariaDBMixedRebuild && draft.reconstruct == true),
@@ -132,6 +137,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         guard !draft.mariaDBTimestampHistory || (engine == .mariadb && target.create && draft.hasMariaDBTimestampHistoryShape) else { return false }
         guard !draft.mariaDBVarcharNarrowing || (engine == .mariadb && !target.create && draft.mariaDBVarcharNarrowingChange != nil) else { return false }
         guard !draft.mariaDBVarcharWiden || (engine == .mariadb && !target.create && draft.mariaDBVarcharWidenChange != nil) else { return false }
+        guard !draft.mariaDBTimestampHistoryAppend || (engine == .mariadb && !target.create && draft.mariaDBTimestampHistoryAppendColumn != nil) else { return false }
         guard !draft.mariaDBMixedRebuild || (engine == .mariadb && !target.create && draft.hasMariaDBMixedRebuildIntent) else { return false }
         // Incomplete editor fields remain saveable, while imported collections and text stay bounded.
         return draft.columns.allSatisfy { column in

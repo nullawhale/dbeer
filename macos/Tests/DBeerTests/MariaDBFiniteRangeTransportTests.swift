@@ -32,6 +32,7 @@ struct MariaDBFiniteRangeTransportTests {
         case structureMariaDBRangeExchangeOperation: structureMariaDBRangeExchangeCapability
         case structureMariaDBRangeInteriorDropOperation: structureMariaDBRangeInteriorDropCapability
         case structureMariaDBHashResizeOperation: structureMariaDBHashResizeCapability
+        case structureMariaDBHashCreateOperation: structureMariaDBHashCreateCapability
         default: structureMariaDBFiniteRangeCreateCapability
         }
         let fixture = try replies(operation: operation)
@@ -72,6 +73,7 @@ struct MariaDBFiniteRangeTransportTests {
                 elif not payload.get(op) and not \(unsolicited ? "True" : "False"):
                     body['inspection']['operations']=['onlineIndex'] if op.endswith('Create') else []
                     body['inspection']['objects'][0].pop('mariaDBFiniteRangeColumn',None)
+                    body['inspection']['objects'][0].pop('mariaDBHashCreateColumn',None)
             elif kind==route+'preview':
                 body=copy.deepcopy(plan)
                 if \(replacedPlan ? "True" : "False"): body['plan']['objects'][0]['identity']='f'*64
@@ -129,15 +131,16 @@ struct MariaDBFiniteRangeTransportTests {
                      mariaDBRangeTruncate: operation == structureMariaDBRangeTruncateOperation ? true : nil,
                      mariaDBRangeExchange: operation == structureMariaDBRangeExchangeOperation ? true : nil,
                      mariaDBRangeInteriorDrop: operation == structureMariaDBRangeInteriorDropOperation ? true : nil,
-                     mariaDBHashResize: operation == structureMariaDBHashResizeOperation ? true : nil, target: draft.target)
+                     mariaDBHashResize: operation == structureMariaDBHashResizeOperation ? true : nil,
+                     mariaDBHashCreate: operation == structureMariaDBHashCreateOperation ? true : nil, target: draft.target)
     }
 
-    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation])
+    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation])
     func legacyCapabilityAndOtherEngineCannotOptIn(missing: Int, operation: String) async throws {
         let (client, draft) = try peer(hello: missing != 0, owner: missing != 1, operation: operation)
         try await open(client, engine: missing == 2 ? .mysql : .mariadb)
         let plain = try await client.request(request("inspect", .init(target: draft.target)))
-        #expect(plain.structure?.physical?.inspection?.operations == (operation == structureMariaDBFiniteRangeCreateOperation ? ["onlineIndex"] : []))
+        #expect(plain.structure?.physical?.inspection?.operations == ([structureMariaDBFiniteRangeCreateOperation, structureMariaDBHashCreateOperation].contains(operation) ? ["onlineIndex"] : []))
         await #expect(throws: BackendRequestError.invalidCommand) {
             try await client.request(request("inspect", optIn(draft)))
         }
@@ -145,7 +148,7 @@ struct MariaDBFiniteRangeTransportTests {
         _ = await client.shutdown()
     }
 
-    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation])
+    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation])
     func markerMustBeRequestedAndPreviewMustPreserveTheInspectedIdentity(operation: String) async throws {
         let (unsolicited, draft) = try peer(unsolicited: true, operation: operation)
         try await open(unsolicited)
@@ -187,6 +190,11 @@ struct MariaDBFiniteRangeTransportTests {
     @Test(arguments: [false, true], [false, true])
     func hashResizeRetainsOriginalReceiptAcrossStatusAndExplicitReconciliation(lost: Bool, changed: Bool) async throws {
         try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBHashResizeOperation)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func initialHashRetainsOriginalReceiptAcrossStatusAndExplicitReconciliation(lost: Bool, changed: Bool) async throws {
+        try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBHashCreateOperation)
     }
 
     @Test func disconnectedInteriorDropRetainsUnknownAcknowledgementThroughStatus() async throws {

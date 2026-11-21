@@ -98,6 +98,9 @@ extension ApplicationWorkspace {
             }, supportsHashResizeInspection: { session in
                 guard let client = lease.client else { return false }
                 return await client.supportsMariaDBHashResize(sessionId: session)
+            }, supportsHashCreateInspection: { session in
+                guard let client = lease.client else { return false }
+                return await client.supportsMariaDBHashCreate(sessionId: session)
             },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }

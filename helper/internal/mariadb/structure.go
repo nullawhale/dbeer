@@ -23,10 +23,15 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 		if loadErr != nil {
 			return &adapter.ConnectionError{Category: "validation", Message: loadErr.Error()}
 		}
-		if identityBefore != "" && mariaDBCheckDropTable(baseline) == nil {
+		historyAppend := mariaDBTimestampHistoryAppendSource(baseline)
+		if identityBefore != "" && (historyAppend || mariaDBCheckDropTable(baseline) == nil) {
 			identityAfter, identityErr := s.readMariaDBTableIdentity(target)
 			if identityErr == nil && identityBefore == identityAfter {
-				baseline.NativeTargetID = identityBefore
+				if historyAppend {
+					baseline.MariaDBTimestampHistoryAppendID = identityBefore
+				} else {
+					baseline.NativeTargetID = identityBefore
+				}
 			}
 		}
 		return nil

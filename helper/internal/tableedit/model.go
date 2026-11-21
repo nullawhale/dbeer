@@ -69,7 +69,7 @@ func (t DataType) ValidForEngine(engine string) bool {
 	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
-	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBMixedRebuild) && engine != "mariadb" {
+	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBTimestampHistoryAppend || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBMixedRebuild) && engine != "mariadb" {
 		return ErrUnsupported
 	}
 	if err := d.Validate(); err != nil {
@@ -120,6 +120,8 @@ func (c Column) Valid() bool {
 }
 
 type Draft struct {
+	MariaDBTimestampHistoryAppend bool `json:"mariaDBTimestampHistoryAppend,omitempty"`
+
 	MariaDBVarcharNarrowing bool           `json:"mariaDBVarcharNarrowing,omitempty"`
 	MariaDBMixedRebuild     bool           `json:"mariaDBMixedRebuild,omitempty"`
 	MariaDBVarcharWiden     bool           `json:"mariaDBVarcharWiden,omitempty"`
@@ -182,6 +184,9 @@ type Baseline struct {
 	CandidateMariaDBNumericRebuild  bool `json:"-"`
 	MariaDBNumericRebuildAvailable  bool `json:"mariaDBNumericRebuildAvailable,omitempty"`
 	MariaDBNativeStorageAppendReady bool `json:"-"`
+
+	MariaDBTimestampHistoryAppendID        string `json:"-"`
+	MariaDBTimestampHistoryAppendAvailable bool   `json:"mariaDBTimestampHistoryAppendAvailable,omitempty"`
 
 	NativeTargetID   string                    `json:"-"`
 	Advanced         *AdvancedKindSupport      `json:"advanced,omitempty"`
@@ -253,6 +258,8 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
+	ObserveMariaDBTimestampHistoryAppend bool `json:"observeMariaDBTimestampHistoryAppend,omitempty"`
+
 	ObserveMariaDBMixedRebuild bool `json:"observeMariaDBMixedRebuild,omitempty"`
 
 	ObserveMariaDBVarcharNarrowing bool `json:"observeMariaDBVarcharNarrowing,omitempty"`
@@ -294,7 +301,7 @@ func (r Request) Valid(command string) bool {
 	if r.ObserveMariaDBAutoIncrementEnable && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile) {
 		return false
 	}
-	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset || r.ObserveMariaDBVarcharWiden || r.ObserveMariaDBVarcharNarrowing || r.ObserveMariaDBMixedRebuild) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
+	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset || r.ObserveMariaDBVarcharWiden || r.ObserveMariaDBVarcharNarrowing || r.ObserveMariaDBMixedRebuild || r.ObserveMariaDBTimestampHistoryAppend) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
 		return false
 	}
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {
@@ -339,6 +346,8 @@ type StepOutcome struct {
 	Message string `json:"message,omitempty"`
 }
 type Outcome struct {
+	MariaDBTimestampHistoryAppend bool `json:"-"`
+
 	MariaDBTimestampHistory    bool   `json:"-"`
 	MariaDBNativeStorageAppend string `json:"-"`
 
@@ -545,7 +554,8 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	b := *s.baseline
 	timestampHistory := b.Engine == "mariadb" && len(p.Conditions) == 1 && p.Conditions[0].MariaDBTimestampHistory
-	s.outcome = &Outcome{MariaDBTimestampHistory: timestampHistory, MariaDBCreateEngine: p.MariaDBCreateEngine, ExecutionID: r.ExecutionID, PlanID: p.ID, State: "applying", Steps: make([]StepOutcome, len(p.SQL))}
+	historyAppend := b.Engine == "mariadb" && len(p.Conditions) == 1 && p.Conditions[0].MariaDBTimestampHistoryAppend
+	s.outcome = &Outcome{MariaDBTimestampHistoryAppend: historyAppend, MariaDBTimestampHistory: timestampHistory, MariaDBCreateEngine: p.MariaDBCreateEngine, ExecutionID: r.ExecutionID, PlanID: p.ID, State: "applying", Steps: make([]StepOutcome, len(p.SQL))}
 	if p.IsMariaDBNativeStorageAppend() {
 		s.outcome.MariaDBNativeStorageAppend = p.Conditions[0].MariaDBNativeStorageAppend
 	}
@@ -606,6 +616,20 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	if p.DroppedTarget && len(p.Conditions) == 1 && p.Conditions[0].NativeTargetID != "" {
 		s.outcome.RefreshError = "Reload the table explicitly to reconcile the current name with the reviewed MariaDB table."
+		return Reply{Outcome: s.outcome}, nil
+	}
+	if historyAppend {
+		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
+			fresh := *executions[0].Observation
+			if fresh.Target == b.Target && b.MariaDBTimestampHistoryAppendID != "" && fresh.MariaDBTimestampHistoryAppendID == b.MariaDBTimestampHistoryAppendID &&
+				fresh.ObservedMariaDBTimestampHistory() && ValidBaseline(fresh) {
+				fresh.ID = Token()
+				s.outcome.Observed = &fresh
+			}
+		}
+		if s.outcome.Observed == nil {
+			s.outcome.RefreshError = "The current history table was not verified. Reload it separately. The retained original acknowledgement is unchanged."
+		}
 		return Reply{Outcome: s.outcome}, nil
 	}
 	if b.Engine == "mariadb" && len(p.Conditions) == 1 && p.Conditions[0].MariaDBVarcharWiden {

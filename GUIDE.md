@@ -237,6 +237,18 @@ CREATE statement. Check the execution status on its original owner, or load the
 current structure explicitly. Successful read-only reconciliation verifies the
 implicit timestamp period and keeps the original execution receipt.
 
+For an independent MariaDB InnoDB table with an implicit `TIMESTAMP(6)`
+history period, **Add Nullable INT Column** reviews one appended column with
+`DEFAULT NULL`. The dedicated structure session must already have
+`system_versioning_alter_history=KEEP` effective when it loads the table.
+Apply uses `ALGORITHM=INSTANT, LOCK=NONE` under an exclusive table write lock.
+It verifies the original InnoDB dictionary identity, exact retained values
+and microsecond period endpoints across up to 8,192 rows and 2 MiB of retained
+values. Queries for past versions show the new column with NULL in existing
+rows. Check Status on the original owner. If the acknowledgement is
+uncertain, load the current structure separately and review the retained
+receipt before another change.
+
 For a new MariaDB table, the storage picker also supports explicit MyISAM
 or Aria creation with plain signed `INT` or `BIGINT` columns. Preview requires
 `NO_ENGINE_SUBSTITUTION` and reviews one exact statement. MyISAM uses fixed row
@@ -281,6 +293,12 @@ matching columns, indexes and storage options.
 Apply locks both tables and checks the staging keys against the selected
 partition. It verifies the exact row swap and native identities under the
 original locks and retains both objects in one execution receipt.
+
+Choose **Create default HASH partitions** in Physical Structure to copy an
+eligible ordinary InnoDB table into two through eight partitions on its single
+signed `INT` or `BIGINT` primary key. The reviewed COPY holds an exclusive
+write lock, replaces the ordinary table identity, and verifies exact row
+placement. An unknown acknowledgement remains unknown on later inspection.
 
 In Physical Structure, choose **Resize HASH partitions** and select a different
 total of two through eight partitions. The source needs default HASH partitions
@@ -339,7 +357,7 @@ there is no positive key. A stored zero requires an already active
 
 Other changes to existing generated or AUTO_INCREMENT columns, other physical reordering or reconstruction,
 other type or encoding conversions, further MyISAM/Aria table authoring,
-edits to existing history tables, and further partition and physical operations
+further changes to existing history tables, and further partition and physical operations
 remain outside the native review workflow.
 
 Schema comparison, guarded synchronization drafts, selected metadata observation,

@@ -26,6 +26,13 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 	if b.Engine != "mariadb" || !b.Target.Valid() || d.ValidateForEngine("mariadb") != nil {
 		return nil, nil, tableedit.ErrInvalid
 	}
+	if d.MariaDBTimestampHistoryAppend {
+		sql, err := mariaDBTimestampHistoryAppendSQL(b, d)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []string{sql}, []string{mariaDBDDLRisk, mariaDBTimestampHistoryAppendRisk}, nil
+	}
 	identityKey, err := mariaDBCreateIdentityKey(b.Target.Create, d)
 	if err != nil {
 		return nil, nil, err
@@ -86,6 +93,12 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	out := tableedit.Prepared{Risks: []string{mariaDBDDLRisk, "Preview reads catalog metadata and validates expression boundaries; authored defaults and generated expressions execute only during Apply or subsequent native writes."}, ResultTarget: tableedit.ResultTarget(b.Target, d), DroppedTarget: d.DropTable}
 	if b.Engine != "mariadb" || !tableedit.ValidBaseline(b) || d.ValidateForEngine("mariadb") != nil {
 		return out, tableedit.ErrInvalid
+	}
+	if d.MariaDBTimestampHistoryAppend {
+		if migration {
+			return out, tableedit.ErrUnsupported
+		}
+		return s.prepareMariaDBTimestampHistoryAppend(ctx, b, d, out)
 	}
 	if d.MariaDBVarcharWiden {
 		if migration {
@@ -491,6 +504,12 @@ func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Bas
 	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, nil, nil, conditions...)
 }
 func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, backfill *mariaDBBackfillProof, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
+	if len(conditions) == 1 && conditions[0].MariaDBTimestampHistoryAppend {
+		if len(refs) != 0 || backfill != nil {
+			return tableedit.Execution{State: "notStarted", Message: tableedit.ErrUnsupported.Error()}
+		}
+		return s.applyMariaDBTimestampHistoryAppend(ctx, b, sql, conditions[0], progress)
+	}
 	if len(conditions) == 1 && conditions[0].MariaDBStoredAppend {
 		if len(refs) != 0 || backfill != nil {
 			return tableedit.Execution{State: "notStarted", Message: tableedit.ErrUnsupported.Error()}
@@ -1055,6 +1074,9 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 		if condition.MariaDBMixedRebuild && ((method != mariaDBMixedRebuildMethod && method != mariaDBMixedReorderMethod) || !p.Destructive) {
 			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB mixed reconstruction plan is invalid."}}
 		}
+		if condition.MariaDBTimestampHistoryAppend && (len(p.Conditions) != 1 || !p.Destructive || p.Reconstruction != nil) {
+			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB timestamp history append plan is invalid."}}
+		}
 		if condition.MariaDBVarcharWiden && (len(p.Conditions) != 1 || p.Destructive || p.Reconstruction != nil) {
 			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB VARCHAR widening plan is invalid."}}
 		}
@@ -1093,6 +1115,9 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 				s.afterStructureStep(i)
 			}
 			break // Only the original observation from the owner lock is returned.
+		}
+		if condition.MariaDBTimestampHistoryAppend {
+			break // The original observation includes lock-bound history and period proof.
 		}
 		if condition.MariaDBNativeStorageAppend != "" || condition.MariaDBIntegerNarrowing || condition.MariaDBVarcharNarrowing || condition.MariaDBStoredAppend {
 			break // COPY verified the complete metadata and rows under the owner lock.

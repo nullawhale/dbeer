@@ -125,8 +125,12 @@ import Testing
     func normalHelperVarcharNarrowingSeparatesValidationAndRefusesLateLongValues() async throws {
         try await exercise(varcharNarrowWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperTimestampHistoryAppendKeepsPeriodsAndOriginalReceipt() async throws {
+        try await exercise(timestampHistoryAppendWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false, varcharNarrowWorkflow: Bool = false, mixedRebuildWorkflow: Bool? = nil) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false, varcharNarrowWorkflow: Bool = false, mixedRebuildWorkflow: Bool? = nil, timestampHistoryAppendWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -206,6 +210,9 @@ import Testing
             } else if explicitCreateWorkflow {
                 try await explicitCreate(workspace, target: sql, profile: profile, schema: settings.database,
                     stem: table, setAcceptance: { accept = $0 })
+            } else if timestampHistoryAppendWorkflow {
+                try await appendTimestampHistory(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_append",
+                    setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if timestampHistoryWorkflow {
                 try await createTimestampHistory(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_history",
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
@@ -1287,6 +1294,96 @@ import Testing
                 await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
                 throw error
             }
+        }
+    }
+
+    private func appendTimestampHistory(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID,
+                                        schema: String, table: String, setAcceptance: (Bool) -> Void,
+                                        confirmations: () -> [OperationConfirmation]) async throws {
+        func run(_ statement: String) async throws {
+            await workspace.run(sql, sql: statement)
+            try #require(sql.localError == nil && sql.runtime?.queryFailure == nil)
+        }
+        try await run("SELECT @@GLOBAL.system_versioning_alter_history")
+        let modeRows = try #require(sql.runtime?.result?.rows)
+        let originalMode = try #require(modeRows.first?.first.flatMap { $0 })
+        try #require(["ERROR", "KEEP"].contains(originalMode))
+        let node = CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table")
+        do {
+            try await run("SET GLOBAL system_versioning_alter_history=ERROR")
+            try await run("SET SESSION system_versioning_alter_history=ERROR")
+            try await run("CREATE TABLE \(table)(id INT PRIMARY KEY, raw VARBINARY(8), KEY keep_raw(raw)) ENGINE=InnoDB WITH SYSTEM VERSIONING")
+            try await run("INSERT INTO \(table) VALUES(1,X'00FF'),(2,X''),(3,NULL)")
+            try await run("UPDATE \(table) SET raw=NULL WHERE id=1")
+            try await run("DELETE FROM \(table) WHERE id=2")
+            let witness = "SELECT id,HEX(raw),CAST(UNIX_TIMESTAMP(ROW_START) AS CHAR),CAST(UNIX_TIMESTAMP(ROW_END) AS CHAR) FROM \(table) FOR SYSTEM_TIME ALL ORDER BY id,ROW_START"
+            try await run(witness)
+            let before = try #require(sql.runtime?.result?.rows)
+            try #require(before.count == 4)
+
+            await workspace.openTableStructure(node, create: false)
+            let refused = try #require(workspace.structureEditor)
+            #expect(!refused.mariaDBTimestampHistoryAppendAvailable && refused.baseline == nil &&
+                refused.error?.contains("system_versioning_alter_history=KEEP") == true)
+            await workspace.closeTableStructure()
+
+            try await run("SET GLOBAL system_versioning_alter_history=KEEP")
+            await workspace.openTableStructure(node, create: false)
+            let model = try #require(workspace.structureEditor)
+            let source = try #require(model.baseline, Comment(rawValue: model.error ?? "Missing original history table"))
+            try #require(model.mariaDBTimestampHistoryAppendAvailable)
+            try await run("SELECT @@SESSION.system_versioning_alter_history")
+            #expect(sql.runtime?.result?.rows == [["ERROR"]])
+            model.beginMariaDBTimestampHistoryAppend()
+            #expect(!model.canPreview)
+            for name in ["ROW_START", "row_end", "ID", "with space"] {
+                model.draft.columns[0].name = name
+                #expect(!model.canPreview)
+            }
+            model.draft.columns[0].name = "extra"
+            try #require(model.canPreview)
+            let document = model.portableDraft
+            let portable = try JSONEncoder().encode(document)
+            let reopened = try JSONDecoder().decode(StructureDraftDocument.self, from: portable)
+            #expect(document.formatVersion == 13 && reopened == document)
+            #expect(!String(decoding: portable, as: UTF8.self).contains(source.fingerprint) &&
+                !String(decoding: portable, as: UTF8.self).contains("ALTER TABLE"))
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed history append"))
+            #expect(plan.matchesMariaDBTimestampHistoryAppend(model.draft, baseline: source))
+
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.outcome == nil && model.preview == plan)
+            let disclosure = try #require(confirmations().last?.generatedPreview)
+            #expect(disclosure.contains("system_versioning_alter_history=KEEP") && disclosure.contains("past versions expose the new column"))
+            setAcceptance(true)
+            try await run(witness)
+            #expect(sql.runtime?.result?.rows == before)
+
+            await model.apply()
+            let receipt = try #require(model.outcome, Comment(rawValue: model.error ?? "Missing original history append receipt"))
+            try #require(receipt.state == "applied" && receipt.steps == [.init(state: "applied")] &&
+                receipt.observed?.matchesMariaDBTimestampHistoryAppendResult(source, column: model.draft.columns[0]) == true)
+            await model.checkExecutionStatus()
+            #expect(model.error == nil && model.outcome == receipt && !model.canApply)
+            try await run(witness)
+            #expect(sql.runtime?.result?.rows == before)
+            try await run("SELECT COUNT(*),COUNT(extra) FROM \(table) FOR SYSTEM_TIME ALL")
+            #expect(sql.runtime?.result?.rows == [["4", "0"]])
+
+            await model.load()
+            #expect(model.error == nil && model.historyReviews.last?.outcome == receipt && model.outcome == nil)
+            #expect(model.baseline?.columns.last?.name == "extra" && !model.canApply && !model.canPreview)
+            await workspace.closeTableStructure()
+            try await run("DROP TABLE \(table)")
+            try await run("SET GLOBAL system_versioning_alter_history=\(originalMode)")
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            await workspace.run(sql, sql: "SET GLOBAL system_versioning_alter_history=\(originalMode)")
+            throw error
         }
     }
 

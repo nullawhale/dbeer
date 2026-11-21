@@ -6,7 +6,7 @@ struct TableStructureDraftFields: View {
     private var canEdit: Bool { !model.isBusy && !model.closing && !model.invalidated && model.baseline != nil && model.outcome == nil }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let support = model.baseline?.advanced, !model.mariaDBNativeStorageAppendAvailable {
+            if let support = model.baseline?.advanced, !model.mariaDBNativeStorageAppendAvailable, !model.mariaDBTimestampHistoryAppendAvailable {
                 TableStructureAdvancedKindDetails(support: support)
             }
             if model.mariaDBExplicitCreateAvailable {
@@ -33,7 +33,9 @@ struct TableStructureDraftFields: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
-            if model.mariaDBNativeStorageAppendAvailable {
+            if model.mariaDBTimestampHistoryAppendAvailable {
+                mariaDBTimestampHistoryAppendFields
+            } else if model.mariaDBNativeStorageAppendAvailable {
                 mariaDBNativeStorageAppendFields
             } else if model.mariaDBRangeAppendAvailable {
                 mariaDBRangeAppendFields
@@ -242,6 +244,27 @@ struct TableStructureDraftFields: View {
                 })).textFieldStyle(.roundedBorder)
                 Text("Use decimal integers, backtick-quoted INT or BIGINT columns, parentheses, +, - or *. Preview reviews the change in computed values.")
                     .font(.caption).appSecondaryText()
+            }
+        }
+    }
+    private var mariaDBTimestampHistoryAppendFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("The original session requires system_versioning_alter_history=KEEP. The appended nullable INT is visible as NULL in existing current and historical versions.")
+                .font(.caption).appSecondaryText()
+            if model.draft.hasMariaDBTimestampHistoryAppendIntent {
+                HStack {
+                    TextField("New INT column name", text: Binding(get: { model.draft.columns.first?.name ?? "" }, set: {
+                        guard canEdit, model.draft.hasMariaDBTimestampHistoryAppendIntent else { return }
+                        model.draft.columns[0].name = $0
+                    })).textFieldStyle(.roundedBorder)
+                    ControlIconButton(systemName: "minus.circle") { model.draft = .init(columns: []) }
+                        .accessibilityLabel("Remove new column")
+                }
+            } else if !model.hasDraft {
+                Button("Add Nullable INT Column") { model.beginMariaDBTimestampHistoryAppend() }
+                    .controlHover().disabled((model.baseline?.columns.count ?? 128) >= 128)
+            } else {
+                Button("Clear Draft") { model.draft = .init(columns: []) }.controlHover()
             }
         }
     }

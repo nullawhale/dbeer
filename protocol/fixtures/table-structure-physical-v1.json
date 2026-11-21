@@ -1348,6 +1348,44 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "hash-create-inspect",
+      "sessionId": "hash-create-owner",
+      "queryId": "hash-create-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "sandbox",
+            "table": "hash_create_items",
+            "create": false
+          },
+          "mariaDBHashCreate": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "hash-create-preview",
+      "sessionId": "hash-create-owner",
+      "queryId": "hash-create-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "hash_create_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBHashCreate",
+              "count": 3
+            }
+          }
+        }
+      }
     }
   ],
   "invalid": [
@@ -4031,6 +4069,247 @@
       "sessionId": "hash-resize-owner",
       "queryId": "hash-resize-query",
       "requestId": "hash-resize-apply"
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "hash_create_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `hash_create_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [],
+                "mariaDBHashCreateColumn": "id"
+              }
+            ],
+            "operations": [
+              "onlineIndex",
+              "mariaDBHashCreate"
+            ]
+          }
+        }
+      },
+      "sessionId": "hash-create-owner",
+      "queryId": "hash-create-query",
+      "requestId": "hash-create-inspect"
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "hash_create_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBHashCreate",
+              "count": 3
+            }
+          },
+          "plan": {
+            "id": "hash-create-plan",
+            "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "sandbox",
+                "table": "hash_create_items",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBHashCreate",
+                "count": 3
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "hash_create_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `hash_create_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [],
+                "mariaDBHashCreateColumn": "id"
+              }
+            ],
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `sandbox`.`hash_create_items` ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY HASH (`id`) PARTITIONS 3;"
+            ],
+            "destructive": true,
+            "transactionMode": "implicitCommit",
+            "locking": "Apply holds the original owner's exclusive WRITE lock through COPY and verification. Lock waits are bounded to five seconds.",
+            "prerequisites": [
+              "An idle standalone MariaDB owner with native defaults, LOCK TABLES and complete InnoDB dictionary access."
+            ],
+            "risks": [
+              "MariaDB DDL implicitly commits.",
+              "COPY replaces the original InnoDB dictionary identity, can block concurrent access and may require extra disk space. Apply verifies at most 8,192 rows and 2 MiB overall."
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "hash_create_items",
+                "message": "Copy the ordinary InnoDB table into exactly 3 default HASH partitions on id."
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "hash-create-owner",
+      "queryId": "hash-create-query",
+      "requestId": "hash-create-preview"
+    },
+    {
+      "type": "structure.physical.apply.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "hash_create_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBHashCreate",
+              "count": 3
+            }
+          },
+          "outcome": {
+            "executionId": "hash-create-original",
+            "planId": "hash-create-plan",
+            "state": "applied",
+            "phase": "finished",
+            "steps": [
+              {
+                "state": "applied"
+              }
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "hash_create_items",
+                "message": "Copy the ordinary InnoDB table into exactly 3 default HASH partitions on id."
+              }
+            ],
+            "reconciled": true,
+            "observed": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "hash_create_items",
+                  "create": false
+                },
+                "identity": "4444444444444444444444444444444444444444444444444444444444444444",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+                "definition": "CREATE TABLE `hash_create_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY HASH (`id`)\nPARTITIONS 3",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "hash",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "hash",
+                    "description": "2"
+                  },
+                  {
+                    "name": "p2",
+                    "method": "hash",
+                    "description": "3"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "The original ordinary InnoDB identity was replaced by the verified default HASH partitions."
+                ],
+                "partitionMethod": "hash",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "hash-create-owner",
+      "queryId": "hash-create-query",
+      "requestId": "hash-create-apply"
     }
   ],
   "invalidReplies": [

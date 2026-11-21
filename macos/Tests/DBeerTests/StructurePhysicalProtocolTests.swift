@@ -49,6 +49,44 @@ import Testing
             if let reply = try? JSONDecoder().decode(Reply.self, from: Data(raw.utf8)) { #expect(!reply.structure.valid(for: reply.type), "Invalid physical reply fixture \(index) was admitted") }
         }
     }
+    @Test func mariaDBInitialHashBindsTheOrdinaryIdentityAndFixedCopy() throws {
+        let replies = try fixture().validReplies.compactMap(\.structure.physical)
+        let op = structureMariaDBHashCreateOperation
+        let reviewed = try #require(replies.first { $0.plan?.draft.intent.kind == op })
+        let plan = try #require(reviewed.plan)
+        let inspection = try #require(replies.first { $0.inspection?.operations.contains(op) == true }?.inspection)
+        let source = try #require(inspection.objects.first)
+        #expect(source.partitions.isEmpty && source.admitsMariaDBHashCreateDraft(plan.draft) && plan.matchesMariaDBHashCreate)
+        #expect(!plan.draft.valid(for: .mysql) && !plan.draft.valid(for: .postgresql))
+        let command = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(reviewed, command: command)
+
+        var combined = inspection
+        combined.objects[0].mariaDBFiniteRangeColumn = "id"
+        combined.operations.append(structureMariaDBFiniteRangeCreateOperation)
+        #expect(combined.valid && source.matchesMariaDBPartitionCreateInspection(combined.objects[0], kind: op))
+        combined.operations.removeLast()
+        #expect(!combined.valid)
+
+        for (from, to) in [("COPY", "INPLACE"), ("EXCLUSIVE PARTITION", "EXCLUSIVE, PARTITION"), ("HASH (`id`)", "HASH (`other`)"), ("PARTITIONS 3", "PARTITIONS 4")] {
+            var changed = plan
+            changed.sql[0] = changed.sql[0].replacingOccurrences(of: from, with: to)
+            #expect(!changed.matchesMariaDBHashCreate)
+        }
+        var mixed = plan
+        mixed.objects[0].mariaDBFiniteRangeColumn = "id"
+        #expect(!mixed.matchesMariaDBHashCreate)
+        let applied = try #require(replies.first { $0.draft?.intent.kind == op && $0.outcome != nil }?.outcome)
+        #expect(PhysicalTransportAdmission.matches(applied, plan: plan))
+        var unrelated = applied
+        unrelated.observed?[0].identity = source.identity
+        #expect(!PhysicalTransportAdmission.matches(unrelated, plan: plan))
+        unrelated = applied
+        unrelated.observed?[0].partitions[2].name = "p4"
+        #expect(!PhysicalTransportAdmission.matches(unrelated, plan: plan))
+    }
+
     @Test func mariaDBHashResizeBindsOriginalCountAndExactNativeEffect() throws {
         let replies = try fixture().validReplies.compactMap(\.structure.physical)
         let op = structureMariaDBHashResizeOperation

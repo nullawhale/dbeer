@@ -90,6 +90,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private let mariaDBNativeStorageAppendSupported: () -> Bool
     private let mariaDBStoredAppendSupported: () -> Bool
     private let mariaDBTimestampHistorySupported: () -> Bool
+    private let mariaDBTimestampHistoryAppendSupported: () -> Bool
     private var mariaDBNativeStorageAppendObserved = false
     private let mariaDBNumericRebuildSupported: () -> Bool
     private let mariaDBMixedRebuildSupported: () -> Bool
@@ -107,7 +108,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
          connect: @escaping () async throws -> String,
          send: @escaping (BackendCommand) async throws -> BackendMessage,
          authorize: @escaping (StructureApply, StructurePlan, String) async throws -> String?,
-         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementEnableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedReorderSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, mariaDBCharsetSupported: @escaping () -> Bool = { false }, mariaDBVarcharWidenSupported: @escaping () -> Bool = { false }, mariaDBVarcharNarrowingSupported: @escaping () -> Bool = { false }, mariaDBStoredAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistorySupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
+         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementEnableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedReorderSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, mariaDBCharsetSupported: @escaping () -> Bool = { false }, mariaDBVarcharWidenSupported: @escaping () -> Bool = { false }, mariaDBVarcharNarrowingSupported: @escaping () -> Bool = { false }, mariaDBStoredAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistoryAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistorySupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
         self.profile = profile; self.schema = schema; self.table = table; self.create = create; self.originalCreate = create; self.history = history + historyReviews.map(\.outcome); self.historyReviews = historyReviews
         self.connect = connect; self.send = send; self.authorize = authorize; self.authoringSupported = authoringSupported; self.indexAuthoringSupported = indexAuthoringSupported
         self.reconstructionSupported = reconstructionSupported; self.destructiveSupported = destructiveSupported; self.confirmPlan = confirmPlan; self.authorizeValidation = authorizeValidation
@@ -130,6 +131,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         self.mariaDBNativeStorageAppendSupported = mariaDBNativeStorageAppendSupported
         self.mariaDBStoredAppendSupported = mariaDBStoredAppendSupported
         self.mariaDBTimestampHistorySupported = mariaDBTimestampHistorySupported
+        self.mariaDBTimestampHistoryAppendSupported = mariaDBTimestampHistoryAppendSupported
         self.mariaDBNumericRebuildSupported = mariaDBNumericRebuildSupported
         self.mariaDBMixedRebuildSupported = mariaDBMixedRebuildSupported
         self.mariaDBMixedReorderSupported = mariaDBMixedReorderSupported
@@ -242,7 +244,19 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     var mariaDBNativeStorageAppendAvailable: Bool {
         profile.engine == .mariadb && !create && mariaDBNativeStorageAppendObserved && baseline?.mariaDBNativeStorageAppendEngine != nil && mariaDBNativeStorageAppendSupported()
     }
+    var mariaDBTimestampHistoryAppendAvailable: Bool {
+        profile.engine == .mariadb && !create && mariaDBTimestampHistoryAppendSupported() &&
+            baseline?.admitsMariaDBTimestampHistoryAppend == true
+    }
+    func beginMariaDBTimestampHistoryAppend() {
+        guard mariaDBTimestampHistoryAppendAvailable, !hasDraft, (baseline?.columns.count ?? 128) < 128 else { return }
+        let column = StructureColumn(name: "", type: .init(kind: "integer"), nullable: true, default: .init(kind: "null"))
+        draft = .init(columns: [column], authoringVersion: 2, mariaDBTimestampHistoryAppend: true)
+    }
     var advancedDraftPermitted: Bool {
+        if mariaDBTimestampHistoryAppendAvailable, let baseline {
+            return draft.mariaDBTimestampHistoryAppendColumn(in: baseline) != nil
+        }
         if baseline?.mariaDBTimestampHistory == true { return false }
         if mariaDBNativeStorageAppendAvailable, let baseline { return draft.mariaDBNativeStorageAppendColumn(in: baseline) != nil }
         if mariaDBRangeAppendAvailable { return draft.isMariaDBRangeAppend }
@@ -300,6 +314,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             (!draft.mariaDBVarcharWiden || mariaDBVarcharWidenDraftPermitted) &&
             (!draft.mariaDBVarcharNarrowing || mariaDBVarcharNarrowingDraftPermitted) &&
             (!draft.mariaDBTimestampHistory || mariaDBTimestampHistoryAvailable && draft.hasMariaDBTimestampHistoryShape) &&
+            (!draft.mariaDBTimestampHistoryAppend || mariaDBTimestampHistoryAppendAvailable) &&
             (!needsAuthoring || authoringAvailable) && (!draft.requiresIndexAuthoring || indexAuthoringAvailable) &&
             destructiveDraftPermitted && (!draft.requiresReconstructionAuthoring || reconstructionAvailable ||
                 mariaDBRequiredBackfillAvailable && draft.hasMariaDBRequiredBackfillShape ||
@@ -422,6 +437,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             let storage = requestedTarget.reconcile == true ? outcomeReview?.draft.mariaDBCreateEngine : nil
             let reconcileHistory = requestedTarget.reconcile == true && outcomeReview?.draft.mariaDBTimestampHistory == true
             if reconcileHistory && !mariaDBTimestampHistorySupported() { throw BackendTransportError(.invalidMessage) }
+            let observeHistoryAppend = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBTimestampHistoryAppendSupported()
             let observeStorageAppend = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBNativeStorageAppendSupported()
             let observeMixedRebuild = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBMixedRebuildSupported()
             let observeVarcharNarrowing = profile.engine == .mariadb && !requestedTarget.create && requestedTarget.reconcile != true && mariaDBVarcharNarrowingSupported()
@@ -438,7 +454,8 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
                                                        observeMariaDBVarcharWiden: observeVarcharWiden ? true : nil,
                                                        observeMariaDBVarcharNarrowing: observeVarcharNarrowing ? true : nil,
                                                        observeMariaDBMixedRebuild: observeMixedRebuild ? true : nil,
-                                                       reconcileMariaDBTimestampHistory: reconcileHistory ? true : nil))
+                                                       reconcileMariaDBTimestampHistory: reconcileHistory ? true : nil,
+                                                       observeMariaDBTimestampHistoryAppend: observeHistoryAppend ? true : nil))
             try requireBinding()
             if restoredDraftDocument != nil {
                 guard reply.baseline?.target == requestedTarget, target == requestedTarget else {
@@ -455,6 +472,9 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             if reconcileHistory {
                 let created = StructureTarget(schema: requestedTarget.schema, table: requestedTarget.table, create: false)
                 guard freshBaseline.observesMariaDBTimestampHistory(target: created) else { throw BackendTransportError(.invalidMessage) }
+            } else if freshBaseline.mariaDBTimestampHistoryAppendAvailable != nil {
+                guard observeHistoryAppend, freshBaseline.admitsMariaDBTimestampHistoryAppend,
+                      freshBaseline.target == requestedTarget else { throw BackendTransportError(.invalidMessage) }
             } else if freshBaseline.mariaDBTimestampHistory != nil {
                 throw BackendTransportError(.invalidMessage)
             }
@@ -556,6 +576,10 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             }
             if profile.engine == .mariadb, frozen.isMariaDBNativeStorageAppend {
                 guard mariaDBNativeStorageAppendAvailable, reply.plan?.matchesMariaDBNativeStorageAppend(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
+            }
+            if frozen.mariaDBTimestampHistoryAppend {
+                guard mariaDBTimestampHistoryAppendAvailable,
+                      reply.plan?.matchesMariaDBTimestampHistoryAppend(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
             }
             if frozen.mariaDBTimestampHistory {
                 guard mariaDBTimestampHistoryAvailable, reply.plan?.matchesMariaDBTimestampHistory(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
@@ -711,6 +735,13 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         if plan.droppedTarget && profile.engine == .mariadb { return value.observed == nil }
         guard let observed = value.observed else { return true }
         let reviewed = outcomeReview?.draft ?? draft
+        if reviewed.mariaDBTimestampHistoryAppend {
+            guard value.state == "applied", value.steps.first?.message == nil, let column = reviewed.mariaDBTimestampHistoryAppendColumn,
+                  observed.admitsMariaDBTimestampHistoryAppend, observed.target == plan.target,
+                  let last = observed.columns.last, StructureTarget.sameIdentifier(last.name, column.name) else { return false }
+            if let baseline { return observed.matchesMariaDBTimestampHistoryAppendResult(baseline, column: column) }
+            return outcomeReview?.outcome.observed.map { $0 == observed } ?? true
+        }
         if reviewed.mariaDBTimestampHistory {
             let created = StructureTarget(schema: plan.target.schema, table: plan.target.table, create: false)
             return value.state == "applied" && observed.observesMariaDBTimestampHistory(target: created, draft: reviewed)

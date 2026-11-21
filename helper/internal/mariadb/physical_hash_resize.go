@@ -17,7 +17,7 @@ import (
 	wire "github.com/go-mysql-org/go-mysql/mysql"
 )
 
-const mariaDBHashResizeMaximum = 8
+const mariaDBHashPartitionMaximum = 8
 
 var errMariaDBHashResize = errors.New("HASH resize requires an ordinary independent InnoDB table with two to eight default HASH partitions on its signed integer primary key.")
 
@@ -53,7 +53,7 @@ func mariaDBHashSource(b tableedit.Baseline) (mariaDBHashLayout, mariaDBNativeDe
 	if !valid || !parsed {
 		return layout, native, false
 	}
-	for n := 2; n <= mariaDBHashResizeMaximum; n++ {
+	for n := 2; n <= mariaDBHashPartitionMaximum; n++ {
 		tokens, ok := mariaIndexMetadataTokens("PARTITION BY HASH ("+QuoteIdentifier(column)+") PARTITIONS "+strconv.Itoa(n), mode, 0)
 		if !ok || len(tokens) > len(native.suffix) {
 			continue
@@ -102,15 +102,22 @@ ORDER BY PARTITION_ORDINAL_POSITION LIMIT 9`, b.Target.Schema, b.Target.Table)
 	return s.readRangeTailIdentity(b, l.partitions())
 }
 
-type mariaDBHashResizeEvidence struct {
+type mariaDBHashEvidence struct {
 	Original tableedit.Baseline
 	Layout   mariaDBHashLayout
 	IDs      map[string]mariaDBPartitionIdentity
 }
 
+func (e mariaDBHashEvidence) digest() string {
+	if e.Layout.Count == 0 {
+		return tableedit.Fingerprint([]any{e, e.Original.NativeTargetID})
+	}
+	return tableedit.Fingerprint(e)
+}
+
 func mariaDBHashResizeStatement(b tableedit.Baseline, layout mariaDBHashLayout, draft tableedit.PhysicalDraft) (string, error) {
 	if !draft.Valid() || draft.Target != b.Target || draft.Intent.Kind != tableedit.MariaDBHashResizeOperation ||
-		draft.Intent.Count == layout.Count || draft.Intent.Count > mariaDBHashResizeMaximum {
+		draft.Intent.Count == layout.Count || layout.Count < 2 || layout.Count > mariaDBHashPartitionMaximum {
 		return "", errMariaDBHashResize
 	}
 	count := draft.Intent.Count - layout.Count
@@ -133,24 +140,29 @@ func mariaDBHashObject(b tableedit.Baseline, l mariaDBHashLayout, ids map[string
 }
 
 func (s *Session) mariaDBHashInspection(ctx context.Context, b tableedit.Baseline, l mariaDBHashLayout) (map[string]mariaDBPartitionIdentity, error) {
+	refusal := errMariaDBHashResize
+	if l.Count == 0 {
+		refusal = errMariaDBHashCreate
+	}
 	var ids map[string]mariaDBPartitionIdentity
 	response := s.executeWith(ctx, protocol.Command{}, func(_ *collector, _ *wire.Result) error {
 		if err := s.rangeTailControls(); err == nil {
-			ids, err = s.readMariaDBHashDictionary(b, l)
+			ids, err = s.readMariaDBHashIdentity(b, l)
 			if err == nil {
 				current, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
 				if err == nil && current.Fingerprint == b.Fingerprint {
-					check, err := s.readMariaDBHashDictionary(current, l)
+					// The direct metadata read does not attach an expected table dictionary ID.
+					check, err := s.readMariaDBHashIdentity(b, l)
 					if err == nil && reflect.DeepEqual(check, ids) {
 						return nil
 					}
 				}
 			}
 		}
-		return &adapter.ConnectionError{Category: "validation", Message: errMariaDBHashResize.Error()}
+		return &adapter.ConnectionError{Category: "validation", Message: refusal.Error()}
 	})
 	if response.Type != "query.result" {
-		return nil, errMariaDBHashResize
+		return nil, refusal
 	}
 	return ids, nil
 }
@@ -172,10 +184,10 @@ func (s *Session) prepareMariaDBHashResize(ctx context.Context, draft tableedit.
 	if err != nil {
 		return tableedit.PhysicalPlan{}, err
 	}
-	e := mariaDBHashResizeEvidence{Original: b, Layout: l, IDs: ids}
+	e := mariaDBHashEvidence{Original: b, Layout: l, IDs: ids}
 	return tableedit.PhysicalPlan{Engine: "mariadb", ServerVersion: b.Facts.ServerVersion, Draft: draft,
 		Objects: []tableedit.PhysicalObject{mariaDBHashObject(b, l, ids)}, SQL: []string{sql},
-		Evidence: e, EvidenceDigest: tableedit.Fingerprint(e), TransactionMode: "implicitCommit",
+		Evidence: e, EvidenceDigest: e.digest(), TransactionMode: "implicitCommit",
 		Locking:       "Apply holds an exclusive table WRITE lock during native resize and exact verification.",
 		Prerequisites: []string{"An idle standalone MariaDB owner with native defaults, LOCK TABLES and complete InnoDB dictionary access."},
 		Risks:         []string{mariaDBDDLRisk, "Reads and writes can block. The bounded proof captures at most 8,192 rows and 2 MiB across the entire table."},
@@ -185,7 +197,7 @@ func (s *Session) prepareMariaDBHashResize(ctx context.Context, draft tableedit.
 
 func mariaDBHashExpectedRows(rows *mariaDBStructureRows, l mariaDBHashLayout) (map[string]*mariaDBStructureRows, error) {
 	key := slices.Index(rows.names, l.Column)
-	if key < 0 || rows.counter != nil || l.Count < 2 || l.Count > mariaDBHashResizeMaximum {
+	if key < 0 || rows.counter != nil || l.Count < 2 || l.Count > mariaDBHashPartitionMaximum {
 		return nil, tableedit.ErrUnsupported
 	}
 	expected := map[string]*mariaDBStructureRows{}
@@ -211,30 +223,87 @@ func mariaDBHashExpectedRows(rows *mariaDBStructureRows, l mariaDBHashLayout) (m
 	return expected, nil
 }
 
-func mariaDBHashDefinitionsPreserved(before, after tableedit.Baseline, expected mariaDBHashLayout) bool {
-	_, original, validOriginal := mariaDBHashSource(before)
-	current, native, validCurrent := mariaDBHashSource(after)
-	if !validOriginal || !validCurrent {
-		return false
+// Both transitions compare the partition-independent native definition and complete typed facts.
+func mariaDBHashBaseDefinition(b tableedit.Baseline) (mariaDBNativeDefinition, tableedit.Facts, bool) {
+	if b.Advanced == nil {
+		if _, ready := mariaDBFiniteRangeSourceKey(b); !ready {
+			return mariaDBNativeDefinition{}, tableedit.Facts{}, false
+		}
+		native, valid := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
+		return native, *b.Facts, valid
 	}
-	a, knownOriginal := mariaDBFiniteRangePlainFacts(before)
-	b, knownCurrent := mariaDBFiniteRangePlainFacts(after)
-	return knownOriginal && knownCurrent && current == expected &&
-		before.Target == after.Target && before.Scope == after.Scope && before.Guard == after.Guard &&
-		reflect.DeepEqual(before.Columns, after.Columns) && reflect.DeepEqual(original, native) && reflect.DeepEqual(a, b)
+	_, native, parsed := mariaDBHashSource(b)
+	if !parsed {
+		return mariaDBNativeDefinition{}, tableedit.Facts{}, false
+	}
+	facts, known := mariaDBFiniteRangePlainFacts(b)
+	return native, facts, known
 }
 
-func (s *Session) readMariaDBHashResizeState(ctx context.Context, e mariaDBHashResizeEvidence, expected mariaDBHashLayout) (tableedit.Baseline, map[string]mariaDBPartitionIdentity, error) {
-	b, err := s.readLockedMariaDBStructure(ctx, e.Original.Target)
-	if err != nil || !mariaDBHashDefinitionsPreserved(e.Original, b, expected) {
-		return b, nil, tableedit.ErrStale
+func mariaDBHashDefinitionsPreserved(before, after tableedit.Baseline, expected mariaDBHashLayout) bool {
+	original, facts, valid := mariaDBHashBaseDefinition(before)
+	current, native, ready := mariaDBHashSource(after)
+	if !valid || !ready || current != expected {
+		return false
 	}
-	ids, err := s.readMariaDBHashDictionary(b, expected)
+	plain, known := mariaDBFiniteRangePlainFacts(after)
+	// Initial conversion adds the partitioned CREATE_OPTIONS marker and changes display-only authoring candidates.
+	if before.Advanced != nil && (before.Guard != after.Guard || !reflect.DeepEqual(before.Columns, after.Columns)) {
+		return false
+	}
+	return known && before.Target == after.Target && before.Scope == after.Scope &&
+		reflect.DeepEqual(original, native) && reflect.DeepEqual(facts, plain)
+}
+
+func (s *Session) readMariaDBHashIdentity(b tableedit.Baseline, l mariaDBHashLayout) (map[string]mariaDBPartitionIdentity, error) {
+	if l.Count != 0 {
+		return s.readMariaDBHashDictionary(b, l)
+	}
+	id, err := s.readMariaDBTableIdentity(b.Target)
+	if err != nil || b.NativeTargetID == "" || id != b.NativeTargetID {
+		return nil, tableedit.ErrStale
+	}
+	return s.readRangeTailIdentity(b, l.partitions())
+}
+
+func (s *Session) mariaDBHashStateIdentity(b tableedit.Baseline, e mariaDBHashEvidence, expected mariaDBHashLayout) (map[string]mariaDBPartitionIdentity, error) {
+	if expected.Count == 0 {
+		if expected != e.Layout || b.Target != e.Original.Target || b.Fingerprint != e.Original.Fingerprint {
+			return nil, tableedit.ErrStale
+		}
+		return s.readMariaDBHashIdentity(e.Original, expected)
+	}
+	if !mariaDBHashDefinitionsPreserved(e.Original, b, expected) {
+		return nil, tableedit.ErrStale
+	}
+	return s.readMariaDBHashIdentity(b, expected)
+}
+
+func (s *Session) readMariaDBHashState(ctx context.Context, e mariaDBHashEvidence, expected mariaDBHashLayout) (tableedit.Baseline, map[string]mariaDBPartitionIdentity, error) {
+	b, err := s.readLockedMariaDBStructure(ctx, e.Original.Target)
+	if err != nil {
+		return b, nil, err
+	}
+	ids, err := s.mariaDBHashStateIdentity(b, e, expected)
 	return b, ids, err
 }
 
+func (s *Session) captureMariaDBHashSourceRows(b tableedit.Baseline, l mariaDBHashLayout) (*mariaDBStructureRows, error) {
+	if l.Count == 0 {
+		return s.captureMariaDBStructureRowsForPartition(b, "", mariaDBFiniteRangeRowLimit, mariaDBFiniteRangeByteLimit)
+	}
+	return s.captureMariaDBFiniteRangeSourceRows(b, l.partitions())
+}
+
+func (s *Session) mariaDBHashInputRetired(e mariaDBHashEvidence, current map[string]mariaDBPartitionIdentity) bool {
+	if e.Layout.Count == 0 {
+		return s.mariaDBFiniteRangeOriginalRetired(e.Original, current)
+	}
+	return s.mariaDBHashInputPartitionsRetired(e.IDs)
+}
+
 func (s *Session) mariaDBHashInputPartitionsRetired(ids map[string]mariaDBPartitionIdentity) bool {
-	if len(ids) < 2 || len(ids) > mariaDBHashResizeMaximum {
+	if len(ids) < 2 || len(ids) > mariaDBHashPartitionMaximum {
 		return false
 	}
 	arguments := make([]any, 0, len(ids))
@@ -253,15 +322,19 @@ func (s *Session) mariaDBHashInputPartitionsRetired(ids map[string]mariaDBPartit
 	return result.RowNumber() == 0 && result.ColumnNumber() == 1 && result.Warnings == 0
 }
 
-func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) tableedit.Execution {
+func (s *Session) applyMariaDBHashChange(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) tableedit.Execution {
 	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
 	defer cancel()
-	e, ok := p.Evidence.(mariaDBHashResizeEvidence)
-	refusal := tableedit.Execution{State: "notStarted", Message: "The original HASH table or bounded rows could not be verified. No native ALTER was sent."}
-	if !ok || p.Engine != "mariadb" || p.EvidenceDigest != tableedit.Fingerprint(e) || len(p.SQL) != 1 {
+	e, ok := p.Evidence.(mariaDBHashEvidence)
+	operation, source := "HASH resize", "original HASH table"
+	if p.Draft.Intent.Kind == tableedit.MariaDBHashCreateOperation {
+		operation, source = "initial HASH conversion", "original unpartitioned table"
+	}
+	refusal := tableedit.Execution{State: "notStarted", Message: "The " + source + " or bounded rows could not be verified. No native ALTER was sent."}
+	if !ok || p.Engine != "mariadb" || p.EvidenceDigest != e.digest() || len(e.IDs) != e.Layout.Count || len(p.SQL) != 1 {
 		return refusal
 	}
-	sql, err := mariaDBHashResizeStatement(e.Original, e.Layout, p.Draft)
+	sql, err := e.statement(p.Draft)
 	if err != nil || sql != p.SQL[0] {
 		return refusal
 	}
@@ -269,7 +342,7 @@ func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.Physic
 	dispatched, acknowledged, rejected := false, false, false
 	var observation *tableedit.PhysicalObject
 	conflict := func(message string) error { return &adapter.ConnectionError{Category: "conflict", Message: message} }
-	const proofFailed = "MariaDB acknowledged the HASH resize, but exact row routing and rebuilt partition identities could not be verified."
+	proofFailed := "MariaDB acknowledged the " + operation + ", but exact row routing and rebuilt partition identities could not be verified."
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.physical.apply"}, func(_ *collector, _ *wire.Result) error {
 		if s.TransactionStatus() != "idle" || s.rangeTailControls() != nil {
 			return conflict(refusal.Message)
@@ -282,11 +355,11 @@ func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.Physic
 				observation = nil
 			}
 		}()
-		before, ids, err := s.readMariaDBHashResizeState(ctx, e, e.Layout)
+		before, ids, err := s.readMariaDBHashState(ctx, e, e.Layout)
 		if err != nil || before.Fingerprint != e.Original.Fingerprint || !reflect.DeepEqual(ids, e.IDs) {
 			return conflict(refusal.Message)
 		}
-		rows, err := s.captureMariaDBFiniteRangeSourceRows(before, e.Layout.partitions())
+		rows, err := s.captureMariaDBHashSourceRows(before, e.Layout)
 		if err != nil {
 			return conflict(refusal.Message)
 		}
@@ -304,8 +377,8 @@ func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.Physic
 			}
 			dispatched = true
 			r, err := s.work.client.Execute(sql)
+			warnings = r == nil || r.Warnings != 0
 			if r != nil {
-				warnings = r.Warnings != 0
 				r.Close()
 			}
 			return err
@@ -318,9 +391,9 @@ func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.Physic
 		if err != nil {
 			var native *wire.MyError
 			if dispatched && ctx.Err() == nil && !s.closed.Load() && errors.As(err, &native) {
-				retry, currentIDs, retryErr := s.readMariaDBHashResizeState(ctx, e, e.Layout)
-				if retryErr == nil && reflect.DeepEqual(currentIDs, ids) {
-					values, err := s.captureMariaDBFiniteRangeSourceRows(retry, e.Layout.partitions())
+				retry, currentIDs, retryErr := s.readMariaDBHashState(ctx, e, e.Layout)
+				if retryErr == nil && retry.Fingerprint == before.Fingerprint && reflect.DeepEqual(currentIDs, ids) {
+					values, err := s.captureMariaDBHashSourceRows(retry, e.Layout)
 					rejected = err == nil && rows.preserved(values)
 				}
 			}
@@ -330,8 +403,8 @@ func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.Physic
 		if progress != nil {
 			progress(0, "acknowledged")
 		}
-		after, afterIDs, err := s.readMariaDBHashResizeState(ctx, e, next)
-		if err != nil || warnings || !s.mariaDBHashInputPartitionsRetired(ids) {
+		after, afterIDs, err := s.readMariaDBHashState(ctx, e, next)
+		if err != nil || warnings || !s.mariaDBHashInputRetired(e, afterIDs) {
 			return conflict(proofFailed)
 		}
 		rowBudget, byteBudget := mariaDBFiniteRangeRowLimit, mariaDBFiniteRangeByteLimit
@@ -346,6 +419,9 @@ func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.Physic
 			}
 		}
 		result := mariaDBHashObject(after, next, afterIDs)
+		if e.Layout.Count == 0 {
+			result.Limitations = []string{"The original ordinary InnoDB identity was replaced by the verified default HASH partitions."}
+		}
 		observation = &result
 		return nil
 	})
@@ -357,17 +433,21 @@ func (s *Session) applyMariaDBHashResize(ctx context.Context, p tableedit.Physic
 	case !dispatched:
 		return refusal
 	case rejected && response.Connected && !response.OutcomeUnknown:
-		return tableedit.Execution{State: "failed", Message: "MariaDB rejected the HASH resize and retained the exact original table and rows."}
+		return tableedit.Execution{State: "failed", Message: "MariaDB rejected the " + operation + " and retained the exact original table and rows."}
 	default:
-		return tableedit.Execution{State: "unknown", Message: "The HASH resize acknowledgement is unknown. Reconcile explicitly without retrying."}
+		return tableedit.Execution{State: "unknown", Message: "The " + operation + " acknowledgement is unknown. Reconcile explicitly without retrying."}
 	}
 }
 
-func (s *Session) observeMariaDBHashResize(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
-	e, ok := p.Evidence.(mariaDBHashResizeEvidence)
-	if !ok || p.EvidenceDigest != tableedit.Fingerprint(e) || !p.Draft.Valid() {
+func (s *Session) observeMariaDBHashChange(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
+	e, ok := p.Evidence.(mariaDBHashEvidence)
+	if !ok || p.Engine != "mariadb" || p.EvidenceDigest != e.digest() || len(e.IDs) != e.Layout.Count || len(p.SQL) != 1 {
 		return nil, tableedit.ErrStale
 	}
+	if sql, err := e.statement(p.Draft); err != nil || sql != p.SQL[0] {
+		return nil, tableedit.ErrStale
+	}
+	next := mariaDBHashLayout{Column: e.Layout.Column, Count: p.Draft.Intent.Count}
 	var observation *tableedit.PhysicalObject
 	response := s.executeWith(ctx, protocol.Command{}, func(_ *collector, _ *wire.Result) error {
 		unavailable := &adapter.ConnectionError{Category: "validation", Message: "Current HASH catalog observation is unavailable."}
@@ -386,16 +466,28 @@ func (s *Session) observeMariaDBHashResize(ctx context.Context, p tableedit.Phys
 		if err != nil {
 			return unavailable
 		}
-		l, _, ready := mariaDBHashSource(current)
-		if !ready || l.Count != e.Layout.Count && l.Count != p.Draft.Intent.Count || !mariaDBHashDefinitionsPreserved(e.Original, current, l) {
+		l := mariaDBHashLayout{Column: e.Layout.Column}
+		if current.Advanced != nil {
+			var ready bool
+			l, _, ready = mariaDBHashSource(current)
+			if !ready {
+				return unavailable
+			}
+		}
+		if l != e.Layout && l != next {
 			return unavailable
 		}
-		ids, err := s.readMariaDBHashDictionary(current, l)
-		if err != nil || l.Count == e.Layout.Count && !reflect.DeepEqual(ids, e.IDs) ||
-			l.Count != e.Layout.Count && !s.mariaDBHashInputPartitionsRetired(e.IDs) {
+		ids, err := s.mariaDBHashStateIdentity(current, e, l)
+		if err != nil || l == e.Layout && (current.Fingerprint != e.Original.Fingerprint || !reflect.DeepEqual(ids, e.IDs)) ||
+			l == next && !s.mariaDBHashInputRetired(e, ids) {
 			return unavailable
 		}
-		result := mariaDBHashObject(current, l, ids)
+		var result tableedit.PhysicalObject
+		if l.Count == 0 {
+			result = mariaDBFiniteRangeSourceObject(e.Original)
+		} else {
+			result = mariaDBHashObject(current, l, ids)
+		}
 		result.Limitations = []string{"Current catalog observation only. It retains the original execution acknowledgement."}
 		observation = &result
 		return nil

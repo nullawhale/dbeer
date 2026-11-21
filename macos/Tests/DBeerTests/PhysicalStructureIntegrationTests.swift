@@ -105,6 +105,77 @@ private final class PhysicalIntegrationFixture {
 struct PhysicalStructureIntegrationTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
         ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedInitialHashCopiesOrdinaryRowsAndRetainsOriginalStatus() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("hash_create")
+            let operation = structureMariaDBHashCreateOperation
+            let service = try #require(f.workspace.services[f.profile.id])
+            #expect(!service.capabilities.contains(structureMariaDBHashCreateCapability))
+            try await f.run("CREATE TABLE \(table)(id BIGINT PRIMARY KEY, b VARBINARY(8), KEY keep_bytes(b)) ENGINE=InnoDB")
+            try await f.run("INSERT INTO \(table) VALUES (-9223372036854775808,X'00FF'),(-3,X'FF'),(-2,X''),(0,NULL),(1,X'BEEF'),(2,X'AA'),(9223372036854775807,NULL)")
+            let select = "SELECT id, HEX(b) FROM \(table)"
+            try await f.run(select + " ORDER BY id")
+            let originals = try #require(f.rows)
+            let model = try f.open(table)
+            #expect(!model.operationKinds.contains(operation))
+            await model.inspect()
+            let source = try #require(model.inspection?.objects.first, Comment(rawValue: model.error ?? "Missing ordinary HASH source"))
+            try #require(model.error == nil && model.operationKinds.contains(operation) &&
+                model.operationKinds.contains(structureMariaDBFiniteRangeCreateOperation) && !model.operationKinds.contains(structureMariaDBHashResizeOperation))
+            #expect(source.partitions.isEmpty && source.mariaDBHashCreateColumn == "id" && source.mariaDBFiniteRangeColumn == "id")
+            model.intent = PhysicalStructureModel.emptyIntent(operation, engine: .mariadb, schema: f.schema)
+            #expect(model.intent.count == nil && !model.canPreview)
+            for invalid in [1, 9] {
+                model.intent.count = invalid
+                #expect(!model.canPreview)
+            }
+            model.intent.count = 3
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed initial HASH operation"))
+            #expect(plan.matchesMariaDBHashCreate && plan.objects.first?.identity == source.identity && plan.objects.first?.mariaDBFiniteRangeColumn == nil)
+            let portable = try model.portableIntent.encoded()
+            #expect(try PhysicalStructureIntentDocument.decode(portable) == model.portableIntent)
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            let disclosure = try #require(f.decisions.reviews.last?.generatedPreview)
+            #expect(disclosure.contains("Copy the ordinary InnoDB table into exactly 3 default HASH partitions on id."))
+            f.decisions.approve = true
+            try await f.run("SELECT COUNT(*) FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '\(table)' AND PARTITION_NAME IS NOT NULL")
+            try #require(f.rows == [["0"]])
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing initial HASH receipt"))
+            try #require(report.serverEvidence && report.outcome.state == "applied" && report.outcome.reconciled)
+            let installed = try #require(report.outcome.observed?.first)
+            #expect(source.matchesMariaDBHashResult(installed, count: 3))
+            for slot in 0..<3 {
+                try await f.run(select + " PARTITION (p\(slot)) ORDER BY id")
+                #expect(f.rows == originals.filter { row in
+                    guard let key = row.first.flatMap({ $0 }).flatMap(Int64.init) else { return false }
+                    return abs(key % 3) == Int64(slot)
+                })
+            }
+            await model.checkStatus()
+            #expect(model.error == nil && model.report == report && !model.canApply)
+            await model.reconcile()
+            #expect(model.error == nil && model.report == report)
+            #expect(try PhysicalStructureReport.decode(report.encoded()) == report)
+            await f.close()
+
+            let resized = try f.open(table)
+            await resized.inspect()
+            #expect(resized.operationKinds == [structureMariaDBHashResizeOperation])
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
     func mariaDBReviewedHashResizeRedistributesRowsAndRetainsOriginalStatus() async throws {
         let f = try await PhysicalIntegrationFixture.make(.mariadb)
         do {
@@ -148,7 +219,7 @@ struct PhysicalStructureIntegrationTests {
                 let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing HASH resize receipt"))
                 try #require(report.serverEvidence && report.outcome.state == "applied" && report.outcome.reconciled)
                 let result = try #require(report.outcome.observed?.first)
-                #expect(source.matchesMariaDBHashResizeResult(result, count: count))
+                #expect(source.matchesMariaDBHashResult(result, count: count))
                 for slot in 0..<count {
                     try await f.run(select + " PARTITION (p\(slot)) ORDER BY id")
                     #expect(f.rows == originals.filter { row in
@@ -417,8 +488,9 @@ struct PhysicalStructureIntegrationTests {
             #expect(!model.operationKinds.contains(structureMariaDBFiniteRangeCreateOperation))
             await model.inspect()
             let source = try #require(model.objects.first)
-            try #require(model.error == nil && model.operationKinds == ["onlineIndex", structureMariaDBFiniteRangeCreateOperation])
-            #expect(source.mariaDBFiniteRangeColumn == "id" && source.partitions.isEmpty)
+            try #require(model.error == nil && model.operationKinds == ["onlineIndex", structureMariaDBFiniteRangeCreateOperation,
+                                                                       structureMariaDBHashCreateOperation])
+            #expect(source.mariaDBFiniteRangeColumn == "id" && source.mariaDBHashCreateColumn == "id" && source.partitions.isEmpty)
             model.intent = .init(kind: structureMariaDBFiniteRangeCreateOperation, definitions: [
                 .init(name: "p_low", bound: .init(kind: "range", to: [.init(kind: "integer", value: "-10")])),
                 .init(name: "p_high", bound: .init(kind: "range", to: [.init(kind: "integer", value: "20")]))
@@ -428,7 +500,9 @@ struct PhysicalStructureIntegrationTests {
             try #require(model.canPreview)
             await model.preparePreview()
             let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing exact finite RANGE preview"))
-            #expect(plan.matchesMariaDBFiniteRangeCreate && plan.objects == [source])
+            var rangeSource = source
+            rangeSource.mariaDBHashCreateColumn = nil
+            #expect(plan.matchesMariaDBFiniteRangeCreate && plan.objects == [rangeSource])
             f.decisions.approve = false
             await model.apply()
             #expect(model.report == nil && model.preview == plan)

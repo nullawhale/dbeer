@@ -169,6 +169,9 @@ actor BackendClient {
     private var mariaDBColumnConversionValidations: [String: StructureValidationOutcome] = [:]
     private var mariaDBNativeStorageAppendSupported = false
     private var mariaDBStoredAppendSupported = false
+    private var mariaDBTimestampHistoryAppendSupported = false
+    private var mariaDBTimestampHistoryAppendPlans: [String: (StructurePlan, StructureColumn)] = [:]
+    private var mariaDBTimestampHistoryAppendExecutions: [String: MariaDBTimestampHistoryAppendReceipt] = [:]
     private var mariaDBTimestampHistorySupported = false
     private var mariaDBTimestampHistoryPlans: [String: (StructurePlan, StructureDraft)] = [:]
     private var mariaDBTimestampHistoryExecutions: [String: MariaDBTimestampHistoryReceipt] = [:]
@@ -200,6 +203,7 @@ actor BackendClient {
     private var mariaDBRangeExchangeSupported = false
     private var mariaDBRangeInteriorDropSupported = false
     private var mariaDBHashResizeSupported = false
+    private var mariaDBHashCreateSupported = false
     private var mariaDBFiniteRangeLeases: [String: MariaDBFiniteRangeLease] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -449,6 +453,13 @@ actor BackendClient {
             (retainedStatus || sessionEngines[sessionId] == .mariadb)
     }
 
+    func supportsMariaDBHashCreate(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBHashCreateSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBHashCreateCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
     private func supportsMariaDBFiniteRangeScope(_ intent: StructurePhysicalIntent, session: String, retained: Bool = false) -> Bool {
         switch intent.kind {
         case structureMariaDBFiniteRangeCreateOperation: supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained)
@@ -457,6 +468,7 @@ actor BackendClient {
         case structureMariaDBRangeExchangeOperation: supportsMariaDBRangeExchange(sessionId: session, retainedStatus: retained)
         case structureMariaDBRangeInteriorDropOperation: supportsMariaDBRangeInteriorDrop(sessionId: session, retainedStatus: retained)
         case structureMariaDBHashResizeOperation: supportsMariaDBHashResize(sessionId: session, retainedStatus: retained)
+        case structureMariaDBHashCreateOperation: supportsMariaDBHashCreate(sessionId: session, retainedStatus: retained)
         default: false
         }
     }
@@ -715,6 +727,27 @@ actor BackendClient {
     func supportsMariaDBStoredAppend(sessionId: String?) -> Bool {
         guard let sessionId, sessionEngines[sessionId] == .mariadb else { return false }
         return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBStoredAppendCapability) == true
+    }
+
+    func supportsMariaDBTimestampHistoryAppend(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBTimestampHistoryAppendSupported, let sessionId,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBTimestampHistoryAppendCapability) == true else { return false }
+        return retainedStatus || sessionEngines[sessionId] == .mariadb
+    }
+
+    private func mariaDBTimestampHistoryAppendPreview(_ command: BackendCommand) -> (StructureDraft, StructureBaseline)? {
+        guard command.type == "structure.preview", let session = command.sessionId,
+              supportsMariaDBTimestampHistoryAppend(sessionId: session), let baseline = mariaDBStructureBaselines[session],
+              command.structure?.baselineId?.utf8.elementsEqual(baseline.id.utf8) == true,
+              let draft = command.structure?.draft, draft.mariaDBTimestampHistoryAppendColumn(in: baseline) != nil else { return nil }
+        return (draft, baseline)
+    }
+
+    private func mariaDBTimestampHistoryAppendApply(_ invocation: StructureApply?, sessionId: String?) -> MariaDBTimestampHistoryAppendReceipt? {
+        guard let invocation, let sessionId, let (plan, column) = mariaDBTimestampHistoryAppendPlans[sessionId],
+              let baseline = mariaDBStructureBaselines[sessionId], invocation.planId.utf8.elementsEqual(plan.id.utf8),
+              invocation.digest == plan.digest else { return nil }
+        return .init(invocation: invocation, baseline: baseline, column: column)
     }
 
     func supportsMariaDBTimestampHistory(sessionId: String?, retainedStatus: Bool = false) -> Bool {
@@ -1119,6 +1152,13 @@ actor BackendClient {
                     throw BackendRequestError.invalidCommand
                 }
             }
+            if operation.type == "structure.apply", let session = command.sessionId, mariaDBTimestampHistoryAppendPlans[session] != nil {
+                guard command.type == "operation.assess", command.operations?.count == 1,
+                      operation.structure?.valid == true, operation.sql == nil, operation.export == nil,
+                      operation.changes == nil, operation.parameters == nil, operation.explain == nil, operation.tableImport == nil,
+                      operation.nativeCommand == nil, operation.queryId == nil,
+                      mariaDBTimestampHistoryAppendApply(operation.structure, sessionId: session) != nil else { throw BackendRequestError.invalidCommand }
+            }
             if operation.type == "structure.apply", let session = command.sessionId, mariaDBTimestampHistoryPlans[session] != nil {
                 guard command.type == "operation.assess", command.operations?.count == 1,
                       operation.structure?.valid == true, operation.sql == nil, operation.export == nil,
@@ -1209,9 +1249,17 @@ actor BackendClient {
                !supportsMariaDBTimestampHistory(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
             if command.structure?.draft?.mariaDBTimestampHistory == true,
                mariaDBTimestampHistoryPreview(command) == nil { throw BackendRequestError.invalidCommand }
+            if command.structure?.observeMariaDBTimestampHistoryAppend != nil,
+               !supportsMariaDBTimestampHistoryAppend(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
             if command.type == "structure.preview", let session = command.sessionId,
-               mariaDBStructureBaselines[session]?.mariaDBTimestampHistory == true { throw BackendRequestError.invalidCommand }
+               command.structure?.draft?.mariaDBTimestampHistoryAppend == true || mariaDBStructureBaselines[session]?.mariaDBTimestampHistory == true {
+                guard mariaDBTimestampHistoryAppendPreview(command) != nil else { throw BackendRequestError.invalidCommand }
+            }
             if command.type == "structure.apply", let session = command.sessionId {
+                if mariaDBTimestampHistoryAppendPlans[session] != nil,
+                   mariaDBTimestampHistoryAppendApply(command.structure?.apply, sessionId: session) == nil { throw BackendRequestError.invalidCommand }
+                if let receipt = mariaDBTimestampHistoryAppendExecutions[session],
+                   command.structure?.apply?.planId.utf8.elementsEqual(receipt.invocation.planId.utf8) == true { throw BackendRequestError.invalidCommand }
                 if mariaDBTimestampHistoryPlans[session] != nil,
                    mariaDBTimestampHistoryApply(command.structure?.apply, sessionId: session) == nil { throw BackendRequestError.invalidCommand }
                 if let receipt = mariaDBTimestampHistoryExecutions[session],
@@ -1747,6 +1795,7 @@ actor BackendClient {
             mariaDBNativeStorageAppendSupported = reply.capabilities?.contains(structureMariaDBNativeStorageAppendCapability) == true
             mariaDBExplicitCreateSupported = reply.capabilities?.contains(structureMariaDBExplicitCreateEngineCapability) == true
             mariaDBStoredAppendSupported = reply.capabilities?.contains(structureMariaDBStoredAppendCapability) == true
+            mariaDBTimestampHistoryAppendSupported = reply.capabilities?.contains(structureMariaDBTimestampHistoryAppendCapability) == true
             mariaDBTimestampHistorySupported = reply.capabilities?.contains(structureMariaDBTimestampHistoryCapability) == true
             indexAuthoringSupported = reply.capabilities?.contains("tableStructureIndexAuthoringV1") == true
             reconstructionSupported = reply.capabilities?.contains("tableStructureReconstructionV1") == true
@@ -1769,6 +1818,7 @@ actor BackendClient {
             mariaDBRangeExchangeSupported = reply.capabilities?.contains(structureMariaDBRangeExchangeCapability) == true
             mariaDBRangeInteriorDropSupported = reply.capabilities?.contains(structureMariaDBRangeInteriorDropCapability) == true
             mariaDBHashResizeSupported = reply.capabilities?.contains(structureMariaDBHashResizeCapability) == true
+            mariaDBHashCreateSupported = reply.capabilities?.contains(structureMariaDBHashCreateCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -1879,6 +1929,10 @@ actor BackendClient {
                 capabilities.contains(structureMariaDBNativeStorageAppendCapability) {
                 structureCapabilities.insert(structureMariaDBNativeStorageAppendCapability)
             }
+            if mariaDBTimestampHistoryAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+               capabilities.contains(structureMariaDBTimestampHistoryAppendCapability) {
+                structureCapabilities.insert(structureMariaDBTimestampHistoryAppendCapability)
+            }
             if mariaDBTimestampHistorySupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                capabilities.contains(structureMariaDBTimestampHistoryCapability) {
                 structureCapabilities.insert(structureMariaDBTimestampHistoryCapability)
@@ -1907,6 +1961,10 @@ actor BackendClient {
                capabilities.contains(structureMariaDBHashResizeCapability) {
                 structureCapabilities.insert(structureMariaDBHashResizeCapability)
             }
+            if mariaDBHashCreateSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+               capabilities.contains(structureMariaDBHashCreateCapability) {
+                structureCapabilities.insert(structureMariaDBHashCreateCapability)
+            }
             if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
             else { retainedStructureCapabilities.removeValue(forKey: session) }
             if reply.transactionStatus == .unsupported, let support = reply.explainSupport, support.engine.hasEngineDiagnostics {
@@ -1934,6 +1992,8 @@ actor BackendClient {
             mariaDBExplicitCreates.removeValue(forKey: session)
             mariaDBTimestampHistoryPlans.removeValue(forKey: session)
             mariaDBTimestampHistoryExecutions.removeValue(forKey: session)
+            mariaDBTimestampHistoryAppendPlans.removeValue(forKey: session)
+            mariaDBTimestampHistoryAppendExecutions.removeValue(forKey: session)
             retainedStructureCapabilities.removeValue(forKey: session)
             mariaDBFiniteRangeLeases.removeValue(forKey: session)
             reconstructionSessions.removeValue(forKey: session)
@@ -2032,6 +2092,7 @@ actor BackendClient {
         retainMariaDBMixedRebuild(command, reply: reply, admission: structureReceipt)
         retainMariaDBAutoIncrementEnable(command, reply: reply, admission: structureReceipt)
         retainMariaDBTimestampHistory(command, reply: reply, admission: structureReceipt)
+        retainMariaDBTimestampHistoryAppend(command, reply: reply, admission: structureReceipt)
         retainMariaDBFiniteRangeReceipt(command, reply: reply)
         if let session = command.sessionId, command.type == "structure.apply",
            reply.type == "structure.apply.result" || (reply.outcomeUnknown == true && structureReceipt.dropTableInvocation != nil) {
@@ -2071,6 +2132,8 @@ actor BackendClient {
         var storageAppendInvocation: MariaDBNativeStorageAppendReceipt? = nil
         var timestampHistoryPreview = false
         var timestampHistoryInvocation: MariaDBTimestampHistoryReceipt?
+        var timestampHistoryAppendPreview = false
+        var timestampHistoryAppendInvocation: MariaDBTimestampHistoryAppendReceipt?
     }
 
     private func retireMariaDBNativeStorageAppend(_ session: String) {
@@ -2198,6 +2261,34 @@ actor BackendClient {
     }
 
     @inline(never)
+    private func retainMariaDBTimestampHistoryAppend(_ command: BackendCommand, reply: BackendMessage, admission: StructureReceiptAdmission) {
+        guard let session = command.sessionId else { return }
+        switch command.type {
+        case "structure.preview":
+            if admission.timestampHistoryAppendPreview, let plan = reply.structure?.plan,
+               let column = command.structure?.draft?.mariaDBTimestampHistoryAppendColumn {
+                mariaDBTimestampHistoryAppendPlans[session] = (plan, column)
+            } else {
+                mariaDBTimestampHistoryAppendPlans.removeValue(forKey: session)
+            }
+        case "structure.load", "structure.close":
+            mariaDBTimestampHistoryAppendPlans.removeValue(forKey: session)
+        case "structure.apply", "structure.status":
+            if var receipt = admission.timestampHistoryAppendInvocation, reply.type != "error" || reply.outcomeUnknown == true {
+                if let outcome = reply.structure?.outcome, outcome.state != "applying" { receipt.outcome = outcome }
+                mariaDBTimestampHistoryAppendExecutions[session] = receipt
+                if command.type == "structure.apply" {
+                    mariaDBTimestampHistoryAppendPlans.removeValue(forKey: session)
+                    mariaDBStructureBaselines.removeValue(forKey: session)
+                }
+            } else if reply.type == "structure.apply.result" {
+                mariaDBTimestampHistoryAppendExecutions.removeValue(forKey: session)
+            }
+        default: break
+        }
+    }
+
+    @inline(never)
     private func retainMariaDBTimestampHistory(_ command: BackendCommand, reply: BackendMessage, admission: StructureReceiptAdmission) {
         guard let session = command.sessionId else { return }
         switch command.type {
@@ -2234,7 +2325,8 @@ actor BackendClient {
                          varcharWidenInvocation: mariaDBVarcharWidenApply(command.structure?.apply, sessionId: command.sessionId),
                          columnConversionInvocation: mariaDBColumnConversionInvocation(command.structure?.apply, sessionId: command.sessionId),
                          storageAppendInvocation: mariaDBNativeStorageAppendApply(command.structure?.apply, sessionId: command.sessionId),
-                         timestampHistoryInvocation: mariaDBTimestampHistoryApply(command.structure?.apply, sessionId: command.sessionId))
+                         timestampHistoryInvocation: mariaDBTimestampHistoryApply(command.structure?.apply, sessionId: command.sessionId),
+                         timestampHistoryAppendInvocation: mariaDBTimestampHistoryAppendApply(command.structure?.apply, sessionId: command.sessionId))
         }
         if command.type.hasPrefix("structure.physical.") {
             try validatePhysicalStructureReply(reply, command: command, started: started)
@@ -2247,11 +2339,12 @@ actor BackendClient {
         guard started, reply.structure?.valid(for: reply.type) == true else { throw BackendTransportError(.invalidMessage) }
         let rebuild = try validateMariaDBNumericRebuildReply(reply, command: command)
         let mixed = try validateMariaDBMixedRebuildReply(reply, command: command)
-        let timestampHistory = try validateMariaDBTimestampHistoryReply(reply, command: command)
+        let historyAppend = try validateMariaDBTimestampHistoryAppendReply(reply, command: command)
+        let timestampHistory = try validateMariaDBTimestampHistoryReply(reply, command: command, scopedAppendPreview: historyAppend.preview)
         let narrowing = try validateMariaDBColumnConversionReply(reply, command: command)
         let varcharWiden = try validateMariaDBVarcharWidenReply(reply, command: command)
         let autoIncrement = try validateMariaDBAutoIncrementEnableReply(reply, command: command)
-        var receipt = try validateTableStructureReply(reply, command: command, scopedPreview: rebuild.preview || mixed.preview || narrowing.preview || varcharWiden.preview || autoIncrement.preview || timestampHistory.preview)
+        var receipt = try validateTableStructureReply(reply, command: command, scopedPreview: rebuild.preview || mixed.preview || narrowing.preview || varcharWiden.preview || autoIncrement.preview || timestampHistory.preview || historyAppend.preview)
         receipt.autoIncrementEnablePreview = autoIncrement.preview
         receipt.autoIncrementEnableInvocation = autoIncrement.invocation
         receipt.mixedRebuildPreview = mixed.preview
@@ -2264,6 +2357,8 @@ actor BackendClient {
         receipt.columnConversionInvocation = narrowing.invocation
         receipt.timestampHistoryPreview = timestampHistory.preview
         receipt.timestampHistoryInvocation = timestampHistory.invocation
+        receipt.timestampHistoryAppendPreview = historyAppend.preview
+        receipt.timestampHistoryAppendInvocation = historyAppend.invocation
         return receipt
     }
 
@@ -2296,7 +2391,36 @@ actor BackendClient {
     }
 
     @inline(never)
-    private func validateMariaDBTimestampHistoryReply(_ reply: BackendMessage, command: BackendCommand) throws -> (preview: Bool, invocation: MariaDBTimestampHistoryReceipt?) {
+    private func validateMariaDBTimestampHistoryAppendReply(_ reply: BackendMessage, command: BackendCommand) throws
+        -> (preview: Bool, invocation: MariaDBTimestampHistoryAppendReceipt?) {
+        if let baseline = reply.structure?.baseline, baseline.mariaDBTimestampHistoryAppendAvailable != nil {
+            guard command.type == "structure.load", command.structure?.observeMariaDBTimestampHistoryAppend == true,
+                  command.structure?.target == baseline.target, baseline.admitsMariaDBTimestampHistoryAppend,
+                  supportsMariaDBTimestampHistoryAppend(sessionId: command.sessionId) else { throw BackendTransportError(.invalidMessage) }
+        }
+        if let (draft, baseline) = mariaDBTimestampHistoryAppendPreview(command) {
+            guard reply.structure?.plan?.matchesMariaDBTimestampHistoryAppend(draft, baseline: baseline) == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            return (true, nil)
+        }
+        var invocation = mariaDBTimestampHistoryAppendApply(command.structure?.apply, sessionId: command.sessionId)
+        if command.type == "structure.status", let session = command.sessionId,
+           supportsMariaDBTimestampHistoryAppend(sessionId: session, retainedStatus: true) {
+            let active = pending.values.first { $0.command.sessionId == session && $0.command.type == "structure.apply" }
+            invocation = mariaDBTimestampHistoryAppendExecutions[session] ??
+                mariaDBTimestampHistoryAppendApply(active?.command.structure?.apply, sessionId: session)
+        }
+        if let invocation {
+            guard let value = reply.structure?.outcome, invocation.admits(value) else { throw BackendTransportError(.invalidMessage) }
+        } else if reply.structure?.outcome?.observed?.mariaDBTimestampHistoryAppendAvailable != nil {
+            throw BackendTransportError(.invalidMessage)
+        }
+        return (false, invocation)
+    }
+
+    @inline(never)
+    private func validateMariaDBTimestampHistoryReply(_ reply: BackendMessage, command: BackendCommand, scopedAppendPreview: Bool) throws -> (preview: Bool, invocation: MariaDBTimestampHistoryReceipt?) {
         let baseline = reply.structure?.baseline
         if command.structure?.reconcileMariaDBTimestampHistory == true {
             guard command.type == "structure.load", supportsMariaDBTimestampHistory(sessionId: command.sessionId),
@@ -2304,7 +2428,7 @@ actor BackendClient {
                   baseline?.observesMariaDBTimestampHistory(target: .init(schema: requested.schema, table: requested.table, create: false)) == true else {
                 throw BackendTransportError(.invalidMessage)
             }
-        } else if baseline?.mariaDBTimestampHistory != nil {
+        } else if baseline?.mariaDBTimestampHistory != nil, baseline?.mariaDBTimestampHistoryAppendAvailable == nil {
             throw BackendTransportError(.invalidMessage)
         }
         if let (draft, baseline) = mariaDBTimestampHistoryPreview(command) {
@@ -2313,7 +2437,7 @@ actor BackendClient {
             }
             return (true, nil)
         }
-        guard reply.structure?.plan?.consequences.contains(where: { $0.kind == "timestampHistory" }) != true else {
+        guard scopedAppendPreview || reply.structure?.plan?.consequences.contains(where: { $0.kind == "timestampHistory" }) != true else {
             throw BackendTransportError(.invalidMessage)
         }
 
@@ -2329,7 +2453,7 @@ actor BackendClient {
         let outcome = reply.structure?.outcome
         if let invocation {
             guard let outcome, invocation.admits(outcome) else { throw BackendTransportError(.invalidMessage) }
-        } else if outcome?.observed?.mariaDBTimestampHistory != nil {
+        } else if outcome?.observed?.mariaDBTimestampHistory != nil, outcome?.observed?.mariaDBTimestampHistoryAppendAvailable == nil {
             throw BackendTransportError(.invalidMessage)
         }
         return (false, invocation)
@@ -2541,6 +2665,11 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
+        if payload.mariaDBHashCreate != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBHashCreate(sessionId: session) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
         if let draft = payload.draft, draft.intent.usesMariaDBFiniteRangeReceipt {
             guard command.type == "structure.physical.preview", supportsMariaDBFiniteRangeScope(draft.intent, session: session),
                   let lease, lease.operations.contains(draft.intent.kind), let source = lease.source else { throw BackendRequestError.invalidCommand }
@@ -2549,6 +2678,7 @@ actor BackendClient {
             case structureMariaDBRangeTruncateOperation: source.admitsMariaDBRangeTruncateDraft(draft)
             case structureMariaDBRangeInteriorDropOperation: source.admitsMariaDBRangeInteriorDropDraft(draft)
             case structureMariaDBHashResizeOperation: source.admitsMariaDBHashResizeDraft(draft)
+            case structureMariaDBHashCreateOperation: source.admitsMariaDBHashCreateDraft(draft)
             case structureMariaDBFiniteRangeRemoveOperation: source.admitsMariaDBFiniteRangeRemoveDraft(draft)
             default: source.admitsMariaDBFiniteRangeDraft(draft)
             }
@@ -2597,13 +2727,19 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
+        if reply.inspection?.operations.contains(structureMariaDBHashCreateOperation) == true {
+            guard supportsMariaDBHashCreate(sessionId: session), command.structure?.physical?.mariaDBHashCreate == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         if let plan = reply.plan, plan.draft.intent.usesMariaDBFiniteRangeReceipt {
             guard supportsMariaDBFiniteRangeScope(plan.draft.intent, session: session, retained: retained),
                   let lease, lease.operations.contains(plan.draft.intent.kind), let source = lease.source,
                   let planned = plan.objects.first else { throw BackendTransportError(.invalidMessage) }
             // Exact SQL, effect and plan shape were verified by PhysicalTransportAdmission.
-            let sameSource = plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation
-                ? planned == source : planned.matchesMariaDBFiniteRangeRemoveSource(source)
+            let kind = plan.draft.intent.kind
+            let sameSource = [structureMariaDBFiniteRangeCreateOperation, structureMariaDBHashCreateOperation].contains(kind)
+                ? planned.matchesMariaDBPartitionCreateInspection(source, kind: kind) : planned.matchesMariaDBFiniteRangeRemoveSource(source)
             guard sameSource else { throw BackendTransportError(.invalidMessage) }
             if retained && lease.plan != plan { throw BackendTransportError(.invalidMessage) }
             return
@@ -2636,7 +2772,7 @@ actor BackendClient {
         case "structure.physical.inspect":
             let scoped = Set([structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation,
                               structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation,
-                              structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation])
+                              structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation])
             lease.operations = scoped.intersection(result?.inspection?.operations ?? [])
             lease.source = lease.operations.isEmpty ? nil : result?.inspection?.objects.first
         case "structure.physical.preview":
@@ -3105,6 +3241,8 @@ actor BackendClient {
         mariaDBExplicitCreates.removeAll()
         mariaDBTimestampHistoryPlans.removeAll()
         mariaDBTimestampHistoryExecutions.removeAll()
+        mariaDBTimestampHistoryAppendPlans.removeAll()
+        mariaDBTimestampHistoryAppendExecutions.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()
@@ -3159,6 +3297,8 @@ actor BackendClient {
         mariaDBExplicitCreates.removeAll()
         mariaDBTimestampHistoryPlans.removeAll()
         mariaDBTimestampHistoryExecutions.removeAll()
+        mariaDBTimestampHistoryAppendPlans.removeAll()
+        mariaDBTimestampHistoryAppendExecutions.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()
         explainDMLGrants.removeAll()

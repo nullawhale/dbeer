@@ -143,6 +143,19 @@ func (d Draft) ValidMariaDBStoredAppend() bool {
 		c.Default.Kind == "none" && c.Identity == nil && c.Generated != nil && c.Generated.Storage == "stored"
 }
 
+func (d Draft) ValidMariaDBTimestampHistoryAppend() bool {
+	if !d.MariaDBTimestampHistoryAppend || d.AuthoringVersion != 2 || len(d.Columns) != 1 ||
+		len(d.Changes)+len(d.Indexes)+len(d.Keys) != 0 || d.RenameTable != nil || d.DropTable ||
+		d.AllowDestructive || d.NeedsAuthoringV5() || d.MariaDBCreateEngine != "" ||
+		d.MariaDBTimestampHistory || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBMixedRebuild {
+		return false
+	}
+	column := d.Columns[0]
+	return column.Valid() && MariaDBRangeTailName(column.Name) &&
+		column.Type == (DataType{Kind: "integer"}) && column.Resolved == nil &&
+		column.Nullable && column.Default.Kind == "null" && column.Generated == nil && column.Identity == nil
+}
+
 func (d Draft) Validate() error {
 	if d.MariaDBVarcharNarrowing {
 		if d.AuthoringVersion != 4 || !d.AllowDestructive || len(d.Changes) != 1 ||
@@ -161,6 +174,9 @@ func (d Draft) Validate() error {
 		len(d.Columns)+len(d.Changes)+len(d.Keys)+len(d.Indexes) != 0 || d.Backfills != nil ||
 		d.RenameTable != nil || d.DropTable || d.MariaDBCreateEngine != "" ||
 		d.MariaDBStoredAppend || d.MariaDBTimestampHistory || d.MariaDBVarcharWiden) {
+		return ErrInvalid
+	}
+	if d.MariaDBTimestampHistoryAppend && !d.ValidMariaDBTimestampHistoryAppend() {
 		return ErrInvalid
 	}
 	if d.MariaDBVarcharWiden {

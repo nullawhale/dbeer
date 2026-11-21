@@ -179,11 +179,21 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 			operations = append(operations, tableedit.MariaDBFiniteRangeCreateOperation)
 		}
 	}
+	if options.CreateHash {
+		if column, known := s.mariaDBHashCreateInspection(ctx, b); known {
+			object.Identity = tableedit.Fingerprint(b.NativeTargetID)
+			object.MariaDBHashCreateColumn = column
+			operations = append(operations, tableedit.MariaDBHashCreateOperation)
+		}
+	}
 	return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
 		Objects: []tableedit.PhysicalObject{object}, Operations: operations}, nil
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
+	if d.Intent.Kind == tableedit.MariaDBHashCreateOperation {
+		return s.prepareMariaDBHashCreate(ctx, d)
+	}
 	if d.Intent.Kind == tableedit.MariaDBHashResizeOperation {
 		return s.prepareMariaDBHashResize(ctx, d)
 	}
@@ -266,8 +276,8 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
-	if p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
-		return []tableedit.Execution{s.applyMariaDBHashResize(ctx, p, progress)}
+	if p.Draft.Intent.Kind == tableedit.MariaDBHashCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
+		return []tableedit.Execution{s.applyMariaDBHashChange(ctx, p, progress)}
 	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return []tableedit.Execution{s.applyMariaDBRangeExchange(ctx, p, progress)}
@@ -290,8 +300,8 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 }
 
 func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
-	if p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
-		return s.observeMariaDBHashResize(ctx, p)
+	if p.Draft.Intent.Kind == tableedit.MariaDBHashCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
+		return s.observeMariaDBHashChange(ctx, p)
 	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return s.observeMariaDBRangeExchange(ctx, p)

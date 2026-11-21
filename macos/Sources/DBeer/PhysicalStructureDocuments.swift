@@ -35,6 +35,9 @@ extension PhysicalStructureReport {
         if plan.draft.intent.kind == structureMariaDBRangeExchangeOperation && !plan.matchesMariaDBRangeExchange { return false }
         if plan.draft.intent.kind == structureMariaDBRangeInteriorDropOperation && !plan.matchesMariaDBRangeInteriorDrop { return false }
         if plan.draft.intent.kind == structureMariaDBHashResizeOperation && !plan.matchesMariaDBHashResize { return false }
+        if plan.draft.intent.kind == structureMariaDBHashCreateOperation || plan.objects.contains(where: { $0.mariaDBHashCreateColumn != nil }) {
+            guard plan.matchesMariaDBHashCreate else { return false }
+        }
         return PhysicalTransportAdmission.matches(outcome, plan: plan)
     }
     func encoded() throws -> String {

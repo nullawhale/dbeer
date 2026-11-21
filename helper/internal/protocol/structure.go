@@ -15,6 +15,7 @@ const StructureDestructiveCapability = tableedit.DestructiveCapability
 const StructureReconstructionCapability = tableedit.ReconstructionCapability
 const StructureMariaDBCollationCapability = "tableStructureMariaDBCollationV1"
 const StructureMariaDBStoredAppendCapability = "tableStructureMariaDBStoredAppendV1"
+const StructureMariaDBTimestampHistoryAppendCapability = "tableStructureMariaDBTimestampHistoryAppendV1"
 const StructureMariaDBTimestampHistoryCapability = "tableStructureMariaDBTimestampHistoryCreateV1"
 const StructureMariaDBVirtualExpressionCapability = "tableStructureMariaDBVirtualExpressionV1"
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
@@ -50,7 +51,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|observeMariaDBMixedRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|observeMariaDBVarcharNarrowing|reconcileMariaDBTimestampHistory")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|observeMariaDBMixedRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|observeMariaDBVarcharNarrowing|reconcileMariaDBTimestampHistory|observeMariaDBTimestampHistoryAppend")
 	if !ok {
 		return r, false
 	}
@@ -62,7 +63,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBMixedRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBAutoIncrementEnable"} {
+	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBMixedRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBAutoIncrementEnable", "observeMariaDBTimestampHistoryAppend"} {
 		if marker, present := fields[name]; present {
 			if string(marker) != "true" || command != "structure.load" {
 				return r, false
@@ -152,7 +153,7 @@ func structureAuthoredShape(fields map[string]json.RawMessage) bool {
 	return true
 }
 func structureDraftShape(raw json.RawMessage) bool {
-	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden|mariaDBVarcharNarrowing|mariaDBMixedRebuild", "columns")
+	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden|mariaDBVarcharNarrowing|mariaDBMixedRebuild|mariaDBTimestampHistoryAppend", "columns")
 	if !ok {
 		return false
 	}
@@ -175,6 +176,11 @@ func structureDraftShape(raw json.RawMessage) bool {
 	}
 	if raw, present := f["mariaDBVarcharNarrowing"]; present {
 		if value != 4 || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+			return false
+		}
+	}
+	if raw, present := f["mariaDBTimestampHistoryAppend"]; present {
+		if value != 2 || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
 			return false
 		}
 	}

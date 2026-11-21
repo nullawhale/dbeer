@@ -11,22 +11,25 @@ import (
 // Project only a response copy: the Store retains its complete native facts,
 // original fingerprint, preservation conditions and execution acknowledgement.
 func structureWireReply(retained tableedit.Reply, request tableedit.Request) tableedit.Reply {
-	project := func(b *tableedit.Baseline, createEngine string, includeCandidates, nativeStorageAppend, timestampHistory bool) *tableedit.Baseline {
+	project := func(b *tableedit.Baseline, createEngine string, includeCandidates, nativeStorageAppend, timestampHistory, timestampHistoryAppend bool) *tableedit.Baseline {
 		if b == nil {
 			return nil
 		}
 		capabilities := adapter.Capabilities(b.Engine)
 		timestampHistory = timestampHistory && b.ObservedMariaDBTimestampHistory() &&
 			slices.Contains(capabilities, protocol.StructureMariaDBTimestampHistoryCapability)
+		timestampHistoryAppend = timestampHistoryAppend && b.ObservedMariaDBTimestampHistory() &&
+			b.MariaDBTimestampHistoryAppendID != "" && slices.Contains(capabilities, protocol.StructureMariaDBTimestampHistoryAppendCapability)
 		if b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) &&
-			!(nativeStorageAppend && b.MariaDBNativeStorageAppendReady) && !timestampHistory {
+			!(nativeStorageAppend && b.MariaDBNativeStorageAppendReady) && !timestampHistory && !timestampHistoryAppend {
 			return nil
 		}
 		if slices.Contains(capabilities, protocol.StructureDestructiveCapability) {
 			return b
 		}
 		projected := *b
-		projected.MariaDBTimestampHistory = timestampHistory
+		projected.MariaDBTimestampHistoryAppendAvailable = timestampHistoryAppend
+		projected.MariaDBTimestampHistory = timestampHistory || timestampHistoryAppend
 		projected.MariaDBMixedRebuildAvailable = includeCandidates && request.ObserveMariaDBMixedRebuild &&
 			b.Engine == "mariadb" && !b.Target.Create && b.Advanced == nil && b.CandidateMariaDBMixedRebuild &&
 			slices.Contains(capabilities, protocol.StructureMariaDBMixedRebuildCapability)
@@ -92,12 +95,12 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		}
 		return &projected
 	}
-	retained.Baseline = project(retained.Baseline, request.MariaDBCreateEngine, true, request.ObserveMariaDBNativeStorageAppend, request.ReconcileMariaDBTimestampHistory)
+	retained.Baseline = project(retained.Baseline, request.MariaDBCreateEngine, true, request.ObserveMariaDBNativeStorageAppend, request.ReconcileMariaDBTimestampHistory, request.ObserveMariaDBTimestampHistoryAppend)
 	if retained.Outcome != nil {
 		outcome := *retained.Outcome
 		nativeStorageAppend := outcome.Observed != nil && outcome.Observed.MariaDBNativeStorageAppendReady &&
 			outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBNativeStorageAppend)
-		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false, nativeStorageAppend, outcome.MariaDBTimestampHistory && outcome.State == "applied")
+		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false, nativeStorageAppend, outcome.MariaDBTimestampHistory && outcome.State == "applied", outcome.MariaDBTimestampHistoryAppend && outcome.State == "applied")
 		if outcome.MariaDBNativeStorageAppend != "" && !nativeStorageAppend {
 			outcome.Observed = nil
 		}

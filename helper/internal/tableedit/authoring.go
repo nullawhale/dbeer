@@ -159,7 +159,7 @@ func (d Draft) MayExecuteUserCode() bool {
 }
 
 func (d Draft) RequiresEffectConfirmation() bool {
-	if d.MayExecuteUserCode() || d.NeedsAuthoringV5() || d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory {
+	if d.MayExecuteUserCode() || d.NeedsAuthoringV5() || d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBTimestampHistoryAppend {
 		return true
 	}
 	for _, change := range d.Changes {
@@ -171,7 +171,7 @@ func (d Draft) RequiresEffectConfirmation() bool {
 }
 
 func (d Draft) NeedsAuthoringV2() bool {
-	if d.RenameTable != nil || d.HasAuthoredExpressions() || d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory {
+	if d.RenameTable != nil || d.HasAuthoredExpressions() || d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBTimestampHistoryAppend {
 		return true
 	}
 	for _, c := range d.Columns {

@@ -46,6 +46,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBRangeExchangeSource = nil
 		o.mariaDBRangeInteriorDropSource = nil
 		o.mariaDBHashResizeSource = nil
+		o.mariaDBHashCreateSource = nil
 		inspector, ok := a.(tableedit.PhysicalInspector)
 		if !ok {
 			return reject("Physical catalog inspection is unavailable.")
@@ -56,7 +57,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			SplitTail: request.MariaDBRangeTailSplit != nil, StorageConversion: request.MariaDBStorageConversion != nil,
 			FiniteRangeCreate: request.MariaDBFiniteRangeCreate != nil, FiniteRangeRemove: request.MariaDBFiniteRangeRemove != nil,
 			TruncateRange: request.MariaDBRangeTruncate != nil, ExchangeRange: request.MariaDBRangeExchange != nil,
-			DropInteriorRange: request.MariaDBRangeInteriorDrop != nil, ResizeHash: request.MariaDBHashResize != nil,
+			DropInteriorRange: request.MariaDBRangeInteriorDrop != nil, ResizeHash: request.MariaDBHashResize != nil, CreateHash: request.MariaDBHashCreate != nil,
 		}
 		if options != (tableedit.MariaDBPhysicalInspectionOptions{}) {
 			if !mariaDB {
@@ -76,6 +77,11 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 				slices.Contains(inspection.Operations, tableedit.MariaDBRangeExchangeOperation) {
 				source := inspection.Objects[0]
 				o.mariaDBRangeExchangeSource = &source
+			}
+			if options.CreateHash && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
+				slices.Contains(inspection.Operations, tableedit.MariaDBHashCreateOperation) {
+				source := inspection.Objects[0]
+				o.mariaDBHashCreateSource = &source
 			}
 			if options.ResizeHash && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
 				slices.Contains(inspection.Operations, tableedit.MariaDBHashResizeOperation) {
@@ -131,6 +137,11 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		if exchange && (!mariaDB || exchangeSource == nil || exchangeSource.Target != draft.Target) {
 			return reject("Inspect the exact finite RANGE source on this owner before reviewing an exchange.")
 		}
+		createHash := draft.Intent.Kind == tableedit.MariaDBHashCreateOperation
+		createSource := o.mariaDBHashCreateSource
+		if createHash && (!mariaDB || createSource == nil || createSource.Target != draft.Target || createSource.MariaDBHashCreateColumn == "") {
+			return reject("Inspect the exact ordinary InnoDB target on this owner before reviewing initial HASH conversion.")
+		}
 		resize := draft.Intent.Kind == tableedit.MariaDBHashResizeOperation
 		hashSource := o.mariaDBHashResizeSource
 		if resize && (!mariaDB || hashSource == nil || hashSource.Target != draft.Target) {
@@ -174,6 +185,13 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			o.mariaDBRangeExchangeSource = nil
 			o.physicalDDL.Close()
 			return reject("The inspected RANGE source changed. Inspect it again before reviewing an exchange.")
+		}
+		if e == nil && createHash && (reply.Plan == nil || len(reply.Plan.Objects) != 1 ||
+			reply.Plan.Objects[0].Target != draft.Target || reply.Plan.Objects[0].Identity != createSource.Identity ||
+			reply.Plan.Objects[0].Fingerprint != createSource.Fingerprint || reply.Plan.Objects[0].MariaDBHashCreateColumn != createSource.MariaDBHashCreateColumn) {
+			o.mariaDBHashCreateSource = nil
+			o.physicalDDL.Close()
+			return reject("The original ordinary InnoDB target changed. Inspect it again before reviewing initial HASH conversion.")
 		}
 		if e == nil && resize && (reply.Plan == nil || len(reply.Plan.Objects) != 1 ||
 			reply.Plan.Objects[0].Target != draft.Target || reply.Plan.Objects[0].Identity != hashSource.Identity ||
@@ -221,6 +239,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBRangeExchangeSource = nil
 		o.mariaDBRangeInteriorDropSource = nil
 		o.mariaDBHashResizeSource = nil
+		o.mariaDBHashCreateSource = nil
 		reply = o.physicalDDL.Status()
 	default:
 		return reject("Unknown physical request.")

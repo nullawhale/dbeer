@@ -31,8 +31,19 @@ func (s *Session) captureMariaDBStructureRowsForPartition(b tableedit.Baseline, 
 	return s.captureMariaDBStructureRowsScoped(b, partition, rowLimit, byteLimit, nil, excluded...)
 }
 
-func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partition string, rowLimit, byteLimit int, encoding *mariaDBCharsetConversion, excluded ...string) (proof *mariaDBStructureRows, err error) {
-	if b.Facts == nil || !b.Facts.Table.Columns.Complete || (b.Advanced != nil) != (partition != "") {
+func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partition string, rowLimit, byteLimit int, encoding *mariaDBCharsetConversion, excluded ...string) (*mariaDBStructureRows, error) {
+	return s.captureMariaDBStructureRowsObserved(b, partition, rowLimit, byteLimit, encoding, false, excluded...)
+}
+
+func (s *Session) captureMariaDBTimestampHistoryRows(b tableedit.Baseline, excluded ...string) (*mariaDBStructureRows, error) {
+	if !mariaDBTimestampHistoryAppendSource(b) {
+		return nil, tableedit.ErrUnsupported
+	}
+	return s.captureMariaDBStructureRowsObserved(b, "", 8192, 2<<20, nil, true, excluded...)
+}
+
+func (s *Session) captureMariaDBStructureRowsObserved(b tableedit.Baseline, partition string, rowLimit, byteLimit int, encoding *mariaDBCharsetConversion, history bool, excluded ...string) (proof *mariaDBStructureRows, err error) {
+	if b.Facts == nil || !b.Facts.Table.Columns.Complete || (b.Advanced != nil) != (partition != "" || history) {
 		return nil, tableedit.ErrUnsupported
 	}
 	proof = &mariaDBStructureRows{rows: map[string]int{}}
@@ -71,6 +82,11 @@ func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partit
 	}
 	storage := MariaDBStorageColumns(kinds)
 	projection = append(projection, MariaDBStorageProjections(storage, kinds)...)
+	if history {
+		// Native TIMESTAMP epochs preserve the exact microseconds across
+		// local timezone transitions, including each current row's end.
+		projection = append(projection, "CAST(UNIX_TIMESTAMP(ROW_START) AS CHAR CHARACTER SET ascii)", "CAST(UNIX_TIMESTAMP(ROW_END) AS CHAR CHARACTER SET ascii)")
+	}
 	r, e := s.work.client.Execute("SELECT CAST(AUTO_INCREMENT AS CHAR),CAST(LAST_INSERT_ID() AS CHAR) FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? LIMIT 2", b.Target.Schema, b.Target.Table)
 	if e != nil {
 		return nil, e
@@ -105,6 +121,9 @@ func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partit
 	sql := "SELECT " + strings.Join(projection, ",") + " FROM " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
 	if partition != "" {
 		sql += " PARTITION (" + QuoteIdentifier(partition) + ")"
+	}
+	if history {
+		sql += " FOR SYSTEM_TIME ALL"
 	}
 	sql += " LIMIT " + strconv.Itoa(rowLimit+1)
 	if e = s.sendTextQuery(sql); e != nil {
@@ -143,8 +162,13 @@ func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partit
 		}
 		if len(p) == 5 && p[0] == wire.EOF_HEADER {
 			drained = true
-			if encoding != nil && (p[1] != 0 || p[2] != 0) {
-				return nil, errMariaDBCharsetValues
+			if p[1] != 0 || p[2] != 0 {
+				if encoding != nil {
+					return nil, errMariaDBCharsetValues
+				}
+				if history {
+					return nil, errMariaDBTimestampHistoryAppend
+				}
 			}
 			break
 		}
@@ -155,6 +179,9 @@ func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partit
 		fields, e := nativeTextFields(p, int(count))
 		if e != nil {
 			return nil, e
+		}
+		if history && (fields[len(fields)-2] == nil || fields[len(fields)-1] == nil) {
+			return nil, errMariaDBTimestampHistoryAppend
 		}
 		values := make([]*string, len(fields))
 		for i, f := range fields {

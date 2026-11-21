@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Review appending a nullable INT to an eligible MariaDB InnoDB timestamp
+  history table with effective `system_versioning_alter_history=KEEP`.
+  Apply verifies the original table identity, existing values and exact
+  current and historical periods under the write lock.
+- Review copying an eligible ordinary MariaDB InnoDB table into default HASH partitions.
+
 - Review shortening an independent MariaDB `utf8mb4_bin` VARCHAR with a separate read-only length check.
 - Review moving one unindexed VARBINARY column in an eligible mixed MariaDB InnoDB table.
 

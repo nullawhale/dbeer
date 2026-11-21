@@ -23,6 +23,8 @@ type Condition struct {
 	MariaDBStoredAppend        bool   `json:",omitempty"`
 	MariaDBTimestampHistory    bool   `json:",omitempty"`
 
+	MariaDBTimestampHistoryAppend bool `json:",omitempty"`
+
 	MariaDBCreateEngine string `json:"mariaDBCreateEngine,omitempty"`
 	AdvancedDataTypes   []uint32
 	AdvancedDataProof   string
