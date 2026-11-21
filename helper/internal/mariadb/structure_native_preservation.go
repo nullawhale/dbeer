@@ -13,13 +13,14 @@ type mariaDBNativeClause struct {
 }
 type mariaDBNativeDefinition struct {
 	columns, objects map[string]mariaDBNativeClause
+	columnSource     map[string][]mariaIndexMetadataToken
 	suffix           []mariaIndexMetadataToken
 }
 
 // Native unknown properties stay in the compared token bags. Only the exact
 // reviewed object's grammar slot may differ after its typed transition proof.
 func mariaDBNativeStructure(raw, mode, name string) (mariaDBNativeDefinition, bool) {
-	out := mariaDBNativeDefinition{columns: map[string]mariaDBNativeClause{}, objects: map[string]mariaDBNativeClause{}}
+	out := mariaDBNativeDefinition{columns: map[string]mariaDBNativeClause{}, objects: map[string]mariaDBNativeClause{}, columnSource: map[string][]mariaIndexMetadataToken{}}
 	ts, ok := mariaIndexMetadataTokens(raw, mode, 0)
 	if !ok || len(ts) < 6 || !mariaDBNativeWord(ts[0], "CREATE") || !mariaDBNativeWord(ts[1], "TABLE") || ts[2].kind != "identifier" || ts[2].value != name || ts[3].value != "(" {
 		return out, false
@@ -65,6 +66,9 @@ func mariaDBNativeStructure(raw, mode, name string) (mariaDBNativeDefinition, bo
 		}
 		if _, exists := bag[key]; exists {
 			return false
+		}
+		if c.kind == "column" {
+			out.columnSource[key] = v
 		}
 		bag[key] = c
 		return true
@@ -329,7 +333,7 @@ func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableed
 		if !xok || !yok {
 			return false
 		}
-		if change.Unsigned != nil || change.Charset != nil || change.Collation != nil {
+		if change.Unsigned != nil && !mariaDBSignednessChange(*change) || change.Charset != nil || change.Collation != nil {
 			return false
 		}
 		if change.Generated != nil {
@@ -360,6 +364,16 @@ func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableed
 				return false
 			}
 			y.tokens, ok = mariaDBNativeTypeSlot(y.tokens)
+			if !ok {
+				return false
+			}
+		}
+		if change.Unsigned != nil {
+			x.tokens, ok = mariaDBNativeUnsignedSlot(x.tokens)
+			if !ok {
+				return false
+			}
+			y.tokens, ok = mariaDBNativeUnsignedSlot(y.tokens)
 			if !ok {
 				return false
 			}
@@ -509,6 +523,25 @@ func mariaDBNativeTypeSlot(ts []mariaIndexMetadataToken) ([]mariaIndexMetadataTo
 		return nil, false
 	}
 	return append(append([]mariaIndexMetadataToken(nil), ts[:1]...), ts[end:]...), true
+}
+
+func mariaDBNativeUnsignedSlot(ts []mariaIndexMetadataToken) ([]mariaIndexMetadataToken, bool) {
+	if len(ts) < 5 || ts[0].kind != "identifier" || !mariaDBNativeWord(ts[1], "INT") && !mariaDBNativeWord(ts[1], "BIGINT") ||
+		ts[2].value != "(" || ts[3].kind != "word" || ts[4].value != ")" {
+		return nil, false
+	}
+	width, err := strconv.ParseUint(ts[3].value, 10, 8)
+	if err != nil || width == 0 {
+		return nil, false
+	}
+	end := 5
+	if end < len(ts) && mariaDBNativeWord(ts[end], "UNSIGNED") {
+		end++
+	}
+	if end < len(ts) && !mariaDBNativeColumnAttribute(ts[end]) {
+		return nil, false
+	}
+	return append(append([]mariaIndexMetadataToken(nil), ts[:5]...), ts[end:]...), true
 }
 
 // Only native generation grammar is removed after the exact typed generated/default

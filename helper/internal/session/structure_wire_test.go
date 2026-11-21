@@ -11,15 +11,21 @@ import (
 func TestStructureWireSummaryRetainsPrivateFactsWithoutUnadvertisedV4Fields(t *testing.T) {
 	unsigned := false
 	charset := "utf8mb4"
-	baseline := tableedit.Baseline{Engine: "mariadb", ID: "retained", Fingerprint: strings.Repeat("a", 64), Scope: "private-scope", NativeDefinition: "private native definition", Facts: &tableedit.Facts{Proof: true}, Columns: []tableedit.ObservedColumn{{Name: "n", NativeType: "bigint(20)", Unsigned: &unsigned}, {Name: "v", NativeType: "varchar(40)", Charset: &charset, Collation: &tableedit.TypeReference{Name: "utf8mb4_bin"}}}}
+	baseline := tableedit.Baseline{Engine: "mariadb", ID: "retained", Fingerprint: strings.Repeat("a", 64), Scope: "private-scope", NativeDefinition: "private native definition", Facts: &tableedit.Facts{Proof: true}, Columns: []tableedit.ObservedColumn{{Name: "n", NativeType: "bigint(20)", Unsigned: &unsigned, CanChangeSignedness: true}, {Name: "v", NativeType: "varchar(40)", Charset: &charset, Collation: &tableedit.TypeReference{Name: "utf8mb4_bin"}}}}
 	original := tableedit.Reply{Baseline: &baseline, Outcome: &tableedit.Outcome{State: "applied", Observed: &baseline, Steps: []tableedit.StepOutcome{{State: "applied"}}}}
 	rawBefore, e := json.Marshal(original)
 	if e != nil {
 		t.Fatal(e)
 	}
-	projected := structureWireReply(original)
+	projected := structureWireReply(original, false)
 	if projected.Baseline == &baseline || projected.Outcome == original.Outcome || projected.Outcome.Observed == &baseline {
 		t.Fatal("response projection reused mutable Store wrappers")
+	}
+	opted := structureWireReply(original, true)
+	for _, b := range []*tableedit.Baseline{opted.Baseline, opted.Outcome.Observed} {
+		if b.Columns[0].Unsigned == nil || *b.Columns[0].Unsigned || b.Columns[1].Unsigned != nil || b.Columns[1].Charset != nil || b.Columns[1].Collation != nil {
+			t.Fatal("scope marker must expose only eligible signedness facts")
+		}
 	}
 	for _, b := range []*tableedit.Baseline{projected.Baseline, projected.Outcome.Observed} {
 		if b.Fingerprint != baseline.Fingerprint || b.Scope != baseline.Scope || b.Facts != baseline.Facts || b.NativeDefinition != baseline.NativeDefinition {
@@ -39,11 +45,11 @@ func TestStructureWireSummaryRetainsPrivateFactsWithoutUnadvertisedV4Fields(t *t
 		t.Fatal("known native acknowledgement was replaced")
 	}
 	baseline.Engine = "mysql"
-	if structureWireReply(original).Baseline != &baseline {
+	if structureWireReply(original, false).Baseline != &baseline {
 		t.Fatal("completed old-engine rich wire contract changed")
 	}
 	empty := tableedit.Reply{Baseline: &tableedit.Baseline{Engine: "mariadb", Columns: []tableedit.ObservedColumn{}}}
-	if structureWireReply(empty).Baseline.Columns == nil {
+	if structureWireReply(empty, false).Baseline.Columns == nil {
 		t.Fatal("complete empty columns became JSON null")
 	}
 }
@@ -51,7 +57,7 @@ func TestStructureWireSummaryRetainsPrivateFactsWithoutUnadvertisedV4Fields(t *t
 func TestStructureWirePartialAdvancedObservationRetainsAcknowledgement(t *testing.T) {
 	b := tableedit.Baseline{Engine: "mariadb", Fingerprint: strings.Repeat("a", 64), Advanced: &tableedit.AdvancedKindSupport{Kinds: []string{"mariaDBPartitions"}}, Facts: &tableedit.Facts{Proof: true}}
 	retained := tableedit.Reply{Baseline: &b, Outcome: &tableedit.Outcome{State: "applied", Observed: &b, Steps: []tableedit.StepOutcome{{State: "applied"}}}}
-	projected := structureWireReply(retained)
+	projected := structureWireReply(retained, true)
 	if projected.Baseline != nil || projected.Outcome == nil || projected.Outcome.Observed != nil || projected.Outcome.State != "applied" || projected.Outcome.Steps[0].State != "applied" || projected.Outcome.RefreshError == "" {
 		t.Fatal("deferred advanced observation crossed the wire or erased known acknowledgement")
 	}

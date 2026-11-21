@@ -9,6 +9,7 @@ import (
 	"dbeer/helper/internal/adapter"
 	sc "dbeer/helper/internal/schemacompare"
 	"dbeer/helper/internal/tableedit"
+	wire "github.com/go-mysql-org/go-mysql/mysql"
 )
 
 type mariaDBBackfillProof struct {
@@ -126,7 +127,7 @@ func (s *Session) prepareMariaDBRequiredBackfill(ctx context.Context, b tableedi
 	return out, nil
 }
 
-func (s *Session) acquireMariaDBBackfillWriteLock(b tableedit.Baseline) error {
+func (s *Session) acquireMariaDBStructureLock(b tableedit.Baseline, readOnly bool) error {
 	cluster, err := s.work.client.Execute("SHOW GLOBAL VARIABLES WHERE Variable_name='wsrep_on'")
 	if err != nil {
 		return err
@@ -136,17 +137,40 @@ func (s *Session) acquireMariaDBBackfillWriteLock(b tableedit.Baseline) error {
 		value, readErr := cluster.GetString(0, 1)
 		cluster.Close()
 		if rows != 1 || readErr != nil || value != "OFF" {
-			return &adapter.ConnectionError{Category: "validation", Message: "This MariaDB backfill requires LOCK TABLES metadata exclusion, which is unavailable on active Galera servers."}
+			return &adapter.ConnectionError{Category: "validation", Message: "This MariaDB operation requires LOCK TABLES metadata exclusion, which is unavailable on active Galera servers."}
 		}
 	} else {
 		cluster.Close()
 	}
 	q := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
-	res, err := s.work.client.Execute("LOCK TABLES " + q + " WRITE WAIT 5")
+	mode := " WRITE"
+	if readOnly {
+		mode = " READ"
+	}
+	res, err := s.work.client.Execute("LOCK TABLES " + q + mode + " WAIT 5")
 	if res != nil {
 		res.Close()
 	}
+	var rejected *wire.MyError
+	if err != nil && !errors.As(err, &rejected) {
+		// Retirement releases a native lock whose successful reply was lost.
+		s.Close()
+	}
 	return err
+}
+
+func (s *Session) releaseMariaDBStructureLock() bool {
+	if s.closed.Load() {
+		return false
+	}
+	res, err := s.work.client.Execute("UNLOCK TABLES")
+	if res != nil {
+		res.Close()
+	}
+	if err != nil {
+		s.Close()
+	}
+	return err == nil
 }
 
 func (s *Session) verifyLockedMariaDBBackfillTarget(ctx context.Context, b tableedit.Baseline) error {

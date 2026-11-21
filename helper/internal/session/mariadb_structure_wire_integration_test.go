@@ -7,6 +7,7 @@ import (
 	"dbeer/helper/internal/tableedit"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -86,5 +87,119 @@ func TestMariaDBNormalManagerStructureWirePreservesFullInternalProofLive(t *test
 	check(status.Structure.Outcome.Observed)
 	if replay := run(protocol.Command{Type: "structure.apply", Authorization: assessment.Assessment.Authorization, Structure: &tableedit.Request{Apply: &apply}}); replay.Category != "policy" {
 		t.Fatal("wire projection altered one-use authority")
+	}
+}
+
+func TestMariaDBManagerSignednessUsesScopedCapabilityLive(t *testing.T) {
+	settings := mariaDBManagerSettings(t)
+	settings.User, settings.Password = os.Getenv("DBEER_TEST_MARIADB_ADMIN_USER"), os.Getenv("DBEER_TEST_MARIADB_ADMIN_PASSWORD")
+	if settings.User == "" {
+		t.Skip("native metadata admin fixture not enabled")
+	}
+	ctx := context.Background()
+	setup, err := mariadb.Open(ctx, settings)
+	if err != nil {
+		t.Fatal("native signedness setup owner unavailable")
+	}
+	defer setup.Close()
+	target := tableedit.Target{Schema: settings.Database, Table: fmt.Sprintf("g1_signedness_wire_%d", time.Now().UnixNano())}
+	q := mariadb.QuoteIdentifier(target.Schema) + "." + mariadb.QuoteIdentifier(target.Table)
+	defer setup.Execute(ctx, protocol.Command{SQL: "DROP TABLE IF EXISTS " + q})
+	for _, sql := range []string{"CREATE TABLE " + q + " (id INT PRIMARY KEY, amount BIGINT, note VARCHAR(20)) ENGINE=InnoDB", "INSERT INTO " + q + " VALUES (1,9223372036854775807,'retained'),(2,NULL,NULL)"} {
+		if reply := setup.Execute(ctx, protocol.Command{SQL: sql}); reply.Type != "query.result" {
+			t.Fatal("native signedness fixture could not be prepared")
+		}
+	}
+	manager := New(mariadb.Open)
+	defer manager.Close()
+	settings.SessionPurpose = "structure"
+	settings.Policy = &protocol.ExecutionPolicy{Environment: "production"}
+	submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
+	connected := receive(t, manager)
+	if connected.Type != "connect.result" || !slices.Contains(connected.Capabilities, protocol.StructureMariaDBSignednessCapability) || slices.Contains(connected.Capabilities, protocol.StructureDestructiveCapability) {
+		t.Fatal("signedness did not advertise its independent capability")
+	}
+	run := func(command protocol.Command) protocol.Response {
+		t.Helper()
+		command.SessionID, command.RequestID, command.QueryID = connected.SessionID, tableedit.Token(), tableedit.Token()
+		submit(t, manager, command)
+		deadline := time.NewTimer(30 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case reply, ok := <-manager.Responses():
+				if !ok || reply.RequestID != command.RequestID {
+					t.Fatal("signedness owner lost its matching reply")
+				}
+				if reply.Type != "query.started" {
+					return reply
+				}
+			case <-deadline.C:
+				t.Fatalf("signedness manager timed out during %s", command.Type)
+			}
+		}
+	}
+	checkColumns := func(b *tableedit.Baseline, unsigned bool) {
+		t.Helper()
+		if b == nil || len(b.Columns) != 3 || b.Columns[0].Unsigned != nil || b.Columns[1].Unsigned == nil || *b.Columns[1].Unsigned != unsigned || b.Columns[2].Unsigned != nil || b.Columns[2].Charset != nil || b.Columns[2].Collation != nil {
+			t.Fatal("wire metadata did not expose only the proven independent signedness column")
+		}
+	}
+	legacyLoad := run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target}})
+	if legacyLoad.Structure == nil || legacyLoad.Structure.Baseline == nil || len(legacyLoad.Structure.Baseline.Columns) != 3 || legacyLoad.Structure.Baseline.Columns[1].Unsigned != nil {
+		t.Fatal("legacy load projected a signedness control field")
+	}
+	loaded := run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target, ObserveMariaDBSignedness: true}})
+	if loaded.Structure == nil {
+		t.Fatal("native signedness baseline is missing")
+	}
+	checkColumns(loaded.Structure.Baseline, false)
+	unsigned := true
+	draft := tableedit.Draft{AuthoringVersion: 4, AllowDestructive: true, Changes: []tableedit.ColumnChange{{Name: "amount", Unsigned: &unsigned}}}
+	preview := func() protocol.Response {
+		return run(protocol.Command{Type: "structure.preview", Structure: &tableedit.Request{BaselineID: loaded.Structure.Baseline.ID, Draft: &draft}})
+	}
+	draft.Changes[0].Type = &tableedit.DataType{Kind: "bigint"}
+	if refused := preview(); refused.Type != "error" {
+		t.Fatal("a mixed signedness and type conversion crossed the normal manager boundary")
+	}
+	draft.Changes[0].Type = nil
+	prepared := preview()
+	if prepared.Structure == nil || prepared.Structure.Plan == nil || len(prepared.Structure.Plan.ValidationChecks) != 1 {
+		t.Fatal("native signedness preview is missing")
+	}
+	plan := prepared.Structure.Plan
+	request := func(operation string) (tableedit.Apply, string) {
+		t.Helper()
+		execution := tableedit.Apply{PlanID: plan.ID, Digest: plan.Digest, ExecutionID: tableedit.Token()}
+		assessment := run(protocol.Command{Type: "operation.assess", Operations: []protocol.OperationRequest{{Type: operation, Structure: &execution}}})
+		if assessment.Assessment == nil || assessment.Assessment.Decision != "confirm" || assessment.Assessment.Authorization == "" {
+			t.Fatal("exact signedness operation approval unavailable")
+		}
+		return execution, assessment.Assessment.Authorization
+	}
+	validation, authorization := request("structure.validate")
+	validated := run(protocol.Command{Type: "structure.validate", Authorization: authorization, Structure: &tableedit.Request{Validation: &validation}})
+	if validated.Structure == nil || validated.Structure.Validation == nil || len(validated.Structure.Validation.Checks) != 1 || validated.Structure.Validation.Checks[0].State != "passed" {
+		t.Fatal("read-only range validation was not retained through ordinary wire dispatch")
+	}
+	execution, authorization := request("structure.apply")
+	applied := run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution, ObserveMariaDBSignedness: true}})
+	if applied.Structure == nil || applied.Structure.Outcome == nil || applied.Structure.Outcome.State != "applied" {
+		t.Fatal("signedness apply receipt is missing")
+	}
+	checkColumns(applied.Structure.Outcome.Observed, true)
+	legacyStatus := run(protocol.Command{Type: "structure.status", Structure: &tableedit.Request{}})
+	if legacyStatus.Structure == nil || legacyStatus.Structure.Outcome == nil || legacyStatus.Structure.Outcome.ExecutionID != execution.ExecutionID ||
+		legacyStatus.Structure.Outcome.Observed == nil || len(legacyStatus.Structure.Outcome.Observed.Columns) != 3 || legacyStatus.Structure.Outcome.Observed.Columns[1].Unsigned != nil {
+		t.Fatal("legacy status projected signedness facts or lost the receipt")
+	}
+	status := run(protocol.Command{Type: "structure.status", Structure: &tableedit.Request{ObserveMariaDBSignedness: true}})
+	if status.Structure == nil || status.Structure.Outcome == nil || status.Structure.Outcome.ExecutionID != execution.ExecutionID {
+		t.Fatal("signedness original-owner status lost the acknowledged execution")
+	}
+	checkColumns(status.Structure.Outcome.Observed, true)
+	if replay := run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}}); replay.Category != "policy" {
+		t.Fatal("signedness approval could be replayed")
 	}
 }

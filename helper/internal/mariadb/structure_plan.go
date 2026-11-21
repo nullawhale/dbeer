@@ -75,14 +75,27 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	}
 	if d.NeedsAuthoringV4() {
 		if migration || !d.AllowDestructive || d.AuthoringVersion != 4 || d.DropTable || d.RenameTable != nil ||
-			len(d.Columns)+len(d.Keys)+len(d.Indexes) != 0 || len(d.Changes) != 1 || !d.Changes[0].Drop {
-			return out, errors.New("MariaDB can review one independent column removal at a time. Table removal, type or encoding conversion, and mixed destructive drafts are deferred.")
+			d.Reconstruct || len(d.Columns)+len(d.Keys)+len(d.Indexes)+len(d.Backfills)+len(d.ColumnOrder) != 0 || len(d.Changes) != 1 ||
+			!d.Changes[0].Drop && !mariaDBSignednessChange(d.Changes[0]) {
+			return out, errors.New("MariaDB can review one independent column removal or INT/BIGINT signedness change at a time. Table removal, other type or encoding conversion, and mixed destructive drafts are deferred.")
 		}
 	}
 	for _, mode := range strings.Split(mariaDBStructureMode(b), ",") {
 		if mode == "EMPTY_STRING_IS_NULL" || mode == "ORACLE" {
 			return out, errors.New("This dedicated structure workflow cannot preserve its literal and parameter contract in EMPTY_STRING_IS_NULL or ORACLE mode. Use an explicitly reviewed compatible native SQL context; no mode is changed implicitly.")
 		}
+	}
+	if d.NeedsAuthoringV4() && mariaDBSignednessChange(d.Changes[0]) {
+		sql, check, err := mariaDBSignednessReview(b, d.Changes[0])
+		if err != nil {
+			return out, err
+		}
+		out.SQL = []string{sql}
+		out.ValidationChecks = []tableedit.ValidationCheck{check}
+		out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: "changeColumn", Change: &d.Changes[0]}}}
+		out.Consequences = []tableedit.Consequence{{Kind: "typeConversion", Object: b.Target.Table + "." + d.Changes[0].Name, Message: "The integer range changes for future writes. Every existing value must be exactly representable in the target type."}}
+		out.Risks = append(out.Risks, "Apply acquires a bounded table write lock and verifies the retained native definition and every row. ALGORITHM=COPY with LOCK=EXCLUSIVE rebuilds the table and can block concurrent reads and writes until verification finishes.")
+		return out, nil
 	}
 	if d.NeedsAuthoringV5() {
 		return s.prepareMariaDBRequiredBackfill(ctx, b, d)
@@ -368,11 +381,10 @@ func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Bas
 	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, nil, nil, conditions...)
 }
 func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, backfill *mariaDBBackfillProof, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
+	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
+	defer cancel()
 	var drop *tableedit.ColumnChange
 	if len(conditions) == 1 && conditions[0].Operation.Kind == "dropColumn" {
-		ctxWithDeadline, cancel := context.WithTimeout(ctx, ExecuteTimeout)
-		defer cancel()
-		ctx = ctxWithDeadline
 		drop = conditions[0].Operation.Change
 		if drop == nil || !drop.Drop || len(sql) != 1 || sql[0] != mariaDBDropColumnSQL(b, drop.Name) {
 			return tableedit.Execution{State: "notStarted", Message: "The retained MariaDB column removal is invalid."}
@@ -383,6 +395,14 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.apply"}, func(_ *collector, _ *wire.Result) error {
 		if len(sql) != 1 || !strings.HasPrefix(sql[0], mariaDBDDLPrefix) {
 			return &adapter.ConnectionError{Category: "validation", Message: "The retained native DDL unit is invalid."}
+		}
+		var rangeCheck *string
+		if len(conditions) == 1 && conditions[0].Operation.Change != nil && conditions[0].Operation.Change.Unsigned != nil {
+			expected, check, err := mariaDBSignednessReview(b, *conditions[0].Operation.Change)
+			if err != nil || expected != sql[0] || conditions[0].Operation.Kind != "changeColumn" || len(refs) != 0 || backfill != nil {
+				return tableedit.ErrUnsupported
+			}
+			rangeCheck = check.SQL
 		}
 		for _, ref := range append(append([]tableedit.Baseline(nil), refs...), b) {
 			fresh, e := s.readMariaDBStructure(ref.Target, s.readStructureFacts)
@@ -417,18 +437,8 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		}
 		locked := false
 		defer func() {
-			if !locked || s.closed.Load() {
-				return
-			}
-			res, err := s.work.client.Execute("UNLOCK TABLES")
-			if res != nil {
-				res.Close()
-			}
-			if err != nil {
-				s.Close()
-				if applied {
-					proofMessage = "The native phase was acknowledged, but release of its table lock could not be verified. The owner was closed. Reconcile before further work."
-				}
+			if locked && !s.releaseMariaDBStructureLock() && applied {
+				proofMessage = "The native phase was acknowledged, but release of its table lock could not be verified. The owner was closed. Reconcile before further work."
 			}
 		}()
 		excluded := []string{}
@@ -458,7 +468,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return err
 				}
 				locked = true
-				fresh, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
+				fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
 				if err != nil || fresh.Fingerprint != b.Fingerprint || mariaDBCheckDropColumn(fresh, drop.Name) != nil {
 					return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
 				}
@@ -468,17 +478,13 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return err
 				}
 			}
-			if backfill != nil {
-				if err := s.acquireMariaDBBackfillWriteLock(b); err != nil {
-					// If a successful lock reply was lost, closing the owner releases it.
-					var rejection *wire.MyError
-					var validation *adapter.ConnectionError
-					if !errors.As(err, &rejection) && !errors.As(err, &validation) {
-						s.Close()
-					}
+			if backfill != nil || rangeCheck != nil {
+				if err := s.acquireMariaDBStructureLock(b, false); err != nil {
 					return err
 				}
 				locked = true
+			}
+			if backfill != nil {
 				if err := s.verifyLockedMariaDBBackfillTarget(ctx, b); err != nil {
 					return err
 				}
@@ -491,6 +497,30 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before the locked backfill phase was sent."}
 				}
 			}
+			if rangeCheck != nil {
+				fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
+				if err != nil {
+					return err
+				}
+				if fresh.Fingerprint != b.Fingerprint {
+					return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
+				}
+				count, err := s.mariaDBSignednessCount(*rangeCheck)
+				if err != nil {
+					return err
+				}
+				if count != "0" {
+					proofMessage = "Existing non-NULL values exceed the target signedness range. No native DDL was sent."
+					return &adapter.ConnectionError{Category: "validation", Message: proofMessage}
+				}
+				retained, err = s.captureMariaDBStructureRows(b)
+				if err != nil {
+					return err
+				}
+				if ctx.Err() != nil {
+					return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before the locked signedness conversion was sent."}
+				}
+			}
 			if progress != nil {
 				progress("running")
 			}
@@ -500,6 +530,9 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			dispatched = true
 			r, e := s.work.client.Execute(sql[0])
 			if r != nil {
+				if rangeCheck != nil && r.Warnings != 0 {
+					proofMessage = "MariaDB acknowledged conversion with warnings. Reconcile before further work."
+				}
 				r.Close()
 			}
 			return e
@@ -518,7 +551,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			progress("acknowledged")
 		}
 		if drop != nil {
-			observed, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
+			observed, err := s.readLockedMariaDBStructure(ctx, b.Target)
 			if err != nil || !tableedit.ValidBaseline(observed) || !mariaDBTypedStructurePreserved(b, observed, conditions[0]) || !mariaDBNativeStructurePreserved(b, observed, conditions[0]) {
 				proofMessage = "MariaDB acknowledged the column removal, but complete native metadata preservation could not be verified under the table lock. Reconcile before further work."
 				return err
@@ -531,6 +564,13 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				if e != nil {
 					return e
 				}
+			}
+		}
+		if rangeCheck != nil {
+			fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
+			if err != nil || !mariaDBTypedStructurePreserved(b, fresh, conditions[0]) || !mariaDBNativeStructurePreserved(b, fresh, conditions[0]) {
+				proofMessage = "MariaDB acknowledged conversion, but its complete native definition could not be verified under the write lock. Reconcile before further work."
+				return err
 			}
 		}
 		if retainedPartitions != nil {
@@ -568,6 +608,9 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		return tableedit.Execution{State: "applied", Message: proofMessage}
 	}
 	if !dispatched {
+		if proofMessage != "" {
+			return tableedit.Execution{State: "notStarted", Message: proofMessage}
+		}
 		return tableedit.Execution{State: "notStarted", Message: "No native DDL was sent (" + response.Category + "). Reconcile and prepare a new preview."}
 	}
 	if response.OutcomeUnknown || !response.Connected {
@@ -608,6 +651,9 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 			break
 		}
 		condition := p.Conditions[i]
+		if condition.Operation.Change != nil && mariaDBSignednessChange(*condition.Operation.Change) {
+			break // The isolated conversion verified its metadata under its write lock.
+		}
 		if condition.Operation.Kind == "dropTable" {
 			target := current.Target
 			target.Create = true

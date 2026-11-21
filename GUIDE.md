@@ -119,9 +119,19 @@ validates retained values. The update requires the new column to still contain
 only SQL NULL. Final enforcement can rebuild the table. A later refusal retains
 earlier acknowledgements for reconciliation.
 
+Structure Preview can also review a signed/unsigned change to one independent
+`INT` or `BIGINT` column on an ordinary InnoDB table. The selected column
+must have no dependencies and no non-NULL default. The optional validation
+scans for out-of-range values under a read lock. Apply repeats the range check
+under an exclusive write lock and uses `ALGORITHM=COPY, LOCK=EXCLUSIVE` to
+rebuild the table. It checks the retained column definitions and exact values
+before reporting the outcome. Both actions require `LOCK TABLES` permission,
+strict mode, and stable catalog visibility, and Apply limits the retained-row
+comparison to 100,000 rows and 32 MiB.
+
 Stored generation on existing tables, changes to existing generated or
 AUTO_INCREMENT columns, physical reordering or
-reconstruction, table removal, general type or encoding conversion, advanced
+reconstruction, table removal, other type or encoding conversions, advanced
 MyISAM/Aria/history authoring, and other partition and physical operations remain
 outside the native review workflow.
 

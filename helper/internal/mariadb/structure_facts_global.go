@@ -1,6 +1,7 @@
 package mariadb
 
 import (
+	"context"
 	"dbeer/helper/internal/mysql"
 	sc "dbeer/helper/internal/schemacompare"
 	"dbeer/helper/internal/tableedit"
@@ -174,4 +175,22 @@ func (r *mariaSchemaCapture) globalFacts(target tableedit.Target, facts *tableed
 	}
 	facts.EngineContext = append(facts.EngineContext, sc.Option{Name: "dependencyScope", Value: "freshAuthenticatedActorRole"}, sc.Option{Name: "dependencyVisibility", Value: string(grantJSON)})
 	return nil
+}
+
+func (s *Session) readLockedMariaDBStructure(ctx context.Context, target tableedit.Target) (tableedit.Baseline, error) {
+	// Require direct visibility before the fresh inspector authenticates.
+	r := &mariaSchemaCapture{s: s, ctx: ctx, spec: sc.CaptureSpec{Limits: sc.Limits{Members: 128, Scalar: 4096, Bytes: 65536}}}
+	owners, err := r.rows("SELECT CURRENT_USER()")
+	if err != nil || len(owners) != 1 {
+		return tableedit.Baseline{}, tableedit.ErrStale
+	}
+	grants, err := r.visibility(mariaText(owners[0], 0))
+	if err != nil || !grants["SELECT"] || !grants["TRIGGER"] || !grants["SHOW VIEW"] || !grants["EVENT"] {
+		return tableedit.Baseline{}, tableedit.ErrStale
+	}
+	observed, err := s.readMariaDBStructure(target, s.readStructureFacts)
+	if err == nil && !observed.DependencyProof {
+		return tableedit.Baseline{}, tableedit.ErrStale
+	}
+	return observed, err
 }

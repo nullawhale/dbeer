@@ -395,28 +395,38 @@ struct TableStructureDestructiveContractTests {
 /// Controlled framed Python subprocesses only; no app or database is launched.
 @MainActor
 struct TableStructureDestructiveTransportTests {
-    private func client(hello: Bool, session: Bool, rich: Bool = false, observed: Bool = false, disconnected: Bool = false, wrongValidation: Bool = false) -> BackendClient {
+    private func client(hello: Bool, session: Bool, rich: Bool = false, observed: Bool = false, disconnected: Bool = false, wrongValidation: Bool = false, mariaDBSignedness: Bool = false) -> BackendClient {
         BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json,sys
         def read(): return json.loads(sys.stdin.readline())
         def send(v): print(json.dumps(v),flush=True)
-        cap='tableStructureDestructiveV1'
+        engine='mariadb' if \(mariaDBSignedness ? "True" : "False") else 'mysql'
+        cap='tableStructureMariaDBSignednessV1' if engine=='mariadb' else 'tableStructureDestructiveV1'
         index='tableStructureIndexAuthoringV1'
         hc=([cap] if \(hello ? "True" : "False") else [])+([index] if \(rich ? "True" : "False") else [])
         sc=([cap] if \(session ? "True" : "False") else [])+([index] if \(rich ? "True" : "False") else [])
         c=read();send(dict(type='hello.ack',requestId=c['requestId'],protocolVersion=6,capabilities=hc))
         target=dict(schema='public',table='synthetic',create=False)
-        baseline=dict(id='baseline',target=target,engine='mysql',fingerprint='a'*64,columns=[],limitations=[])
+        baseline=dict(id='baseline',target=target,engine=engine,fingerprint='a'*64,columns=[],limitations=[])
         if \(observed ? "True" : "False"):
-            baseline['columns']=[dict(name='amount',nativeType='int unsigned',nullable=True,unsigned=True,charset='utf8mb4',collation=dict(schema='',name='utf8mb4_bin'))]
+            if engine=='mariadb':
+                baseline['dependencyProof']=True
+                baseline['columns']=[dict(name='amount',nativeType='int(10) unsigned',nullable=True,unsigned=True)]
+            else:
+                baseline['columns']=[dict(name='amount',nativeType='int unsigned',nullable=True,unsigned=True,charset='utf8mb4',collation=dict(schema='',name='utf8mb4_bin'))]
+        retired=False
         while True:
             c=read()
             if c['type']=='shutdown':
                 send(dict(type='shutdown.ack',requestId=c['requestId']));break
             if c['type']=='connect':
-                send(dict(type='connect.result',requestId=c['requestId'],sessionId='session',engine='mysql',transactionStatus='idle',connected=True,capabilities=sc));continue
+                send(dict(type='connect.result',requestId=c['requestId'],sessionId='session',engine=engine,transactionStatus='idle',connected=True,capabilities=sc));continue
             if c['type']=='disconnect':
+                retired=True
                 send(dict(type='disconnect.ack',requestId=c['requestId'],sessionId=c['sessionId']));continue
+            if engine=='mariadb' and c['type'] in ('structure.load','structure.apply','structure.status'):
+                expected=bool(hc and sc and not retired)
+                assert c['structure'].get('observeMariaDBSignedness') == (True if expected else None)
             send(dict(type='query.started',requestId=c['requestId'],sessionId=c['sessionId'],queryId=c['queryId']))
             if c['type']=='structure.load': payload=dict(baseline=baseline)
             elif c['type']=='structure.status':
@@ -429,9 +439,9 @@ struct TableStructureDestructiveTransportTests {
             send(dict(type=c['type']+'.result',requestId=c['requestId'],sessionId=c['sessionId'],queryId=c['queryId'],transactionStatus='idle',connected=\(disconnected ? "False" : "True"),structure=payload))
         """])
     }
-    private func connect(_ client: BackendClient) async throws {
+    private func connect(_ client: BackendClient, engine: DatabaseEngine = .mysql) async throws {
         try await client.start()
-        _ = try await client.request(.connect(.init(host: "synthetic.invalid", port: 3306, database: "synthetic", user: "synthetic", password: "", sslMode: "disable", engine: .mysql)))
+        _ = try await client.request(.connect(.init(host: "synthetic.invalid", port: 3306, database: "synthetic", user: "synthetic", password: "", sslMode: "disable", engine: engine)))
     }
     private func command(_ operation: String, _ request: StructureRequest, authorization: String? = nil) -> BackendCommand {
         .init(type: "structure." + operation, requestId: UUID().uuidString, sessionId: "session", queryId: UUID().uuidString, authorization: authorization, structure: request)
@@ -512,6 +522,21 @@ struct TableStructureDestructiveTransportTests {
         #expect(status.structure?.outcome?.state == "outcomeUnknown" && status.structure?.outcome?.observed?.columns.first?.unsigned == true)
         await #expect(throws: BackendRequestError.invalidCommand) {
             try await client.request(command("validate", .init(validation: .init(planId: "plan", digest: String(repeating: "b", count: 64), executionId: "validation")), authorization: "grant"))
+        }
+        _ = await client.shutdown(); _ = await client.waitForExit()
+    }
+    @Test(arguments: [false, true], [false, true])
+    func mariaDBScopedObservationAndRetainedStatusRequireBothCapabilities(hello: Bool, session: Bool) async throws {
+        let client = client(hello: hello, session: session, observed: true, disconnected: true, mariaDBSignedness: true)
+        try await connect(client, engine: .mariadb)
+        let load = command("load", .init(target: .init(schema: "public", table: "synthetic", create: false)))
+        if hello && session {
+            #expect(try await client.request(load).structure?.baseline?.columns.first?.unsigned == true)
+            #expect(try await client.request(command("status", .init())).structure?.outcome?.observed?.columns.first?.unsigned == true)
+            _ = try await client.request(.disconnect(sessionId: "session"))
+            await #expect(throws: BackendTransportError.self) { try await client.request(command("status", .init())) }
+        } else {
+            await #expect(throws: BackendTransportError.self) { try await client.request(load) }
         }
         _ = await client.shutdown(); _ = await client.waitForExit()
     }

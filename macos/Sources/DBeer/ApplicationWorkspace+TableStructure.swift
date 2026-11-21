@@ -77,6 +77,8 @@ extension ApplicationWorkspace {
                 service?.capabilities.contains(structureMariaDBAutoIncrementCreateCapability) == true
             }, mariaDBDropColumnSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBDropColumnCapability) == true
+            }, mariaDBSignednessSupported: { [weak service] in
+                service?.capabilities.contains(structureMariaDBSignednessCapability) == true
             }, mariaDBRequiredBackfillSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBRequiredBackfillCapability) == true
             }, confirmPlan: { [weak self] plan, _ in

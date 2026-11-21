@@ -10,7 +10,7 @@ import (
 // Versioned summary fields describe controls that the helper actually exposes.
 // Project only a response copy: the Store retains its complete native facts,
 // original fingerprint, preservation conditions and execution acknowledgement.
-func structureWireReply(retained tableedit.Reply) tableedit.Reply {
+func structureWireReply(retained tableedit.Reply, observeMariaDBSignedness bool) tableedit.Reply {
 	project := func(b *tableedit.Baseline) *tableedit.Baseline {
 		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() {
 			return nil
@@ -23,8 +23,11 @@ func structureWireReply(retained tableedit.Reply) tableedit.Reply {
 			projected.Columns = make([]tableedit.ObservedColumn, len(b.Columns))
 			copy(projected.Columns, b.Columns)
 		}
+		signedness := observeMariaDBSignedness && b.Engine == "mariadb" && slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBSignednessCapability)
 		for i := range projected.Columns {
-			projected.Columns[i].Unsigned = nil
+			if !signedness || !projected.Columns[i].CanChangeSignedness {
+				projected.Columns[i].Unsigned = nil
+			}
 			projected.Columns[i].Charset = nil
 			projected.Columns[i].Collation = nil
 		}

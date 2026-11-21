@@ -133,15 +133,16 @@ type Draft struct {
 func (d Draft) Valid() bool { return d.Validate() == nil }
 
 type ObservedColumn struct {
-	Unsigned          *bool          `json:"unsigned,omitempty"`
-	Charset           *string        `json:"charset,omitempty"`
-	Collation         *TypeReference `json:"collation,omitempty"`
-	EditableType      *DataType      `json:"editableType,omitempty"`
-	CanModify         bool           `json:"canModify"`
-	Name              string         `json:"name"`
-	NativeType        string         `json:"nativeType"`
-	Nullable          bool           `json:"nullable"`
-	DefaultExpression *string        `json:"defaultExpression,omitempty"`
+	CanChangeSignedness bool           `json:"-"`
+	Unsigned            *bool          `json:"unsigned,omitempty"`
+	Charset             *string        `json:"charset,omitempty"`
+	Collation           *TypeReference `json:"collation,omitempty"`
+	EditableType        *DataType      `json:"editableType,omitempty"`
+	CanModify           bool           `json:"canModify"`
+	Name                string         `json:"name"`
+	NativeType          string         `json:"nativeType"`
+	Nullable            bool           `json:"nullable"`
+	DefaultExpression   *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
 	Advanced         *AdvancedKindSupport      `json:"advanced,omitempty"`
@@ -212,16 +213,20 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
-	Physical   *PhysicalRequest  `json:"physical,omitempty"`
-	Migration  *MigrationRequest `json:"migration,omitempty"`
-	Validation *Apply            `json:"validation,omitempty"`
-	Target     *Target           `json:"target,omitempty"`
-	BaselineID string            `json:"baselineId,omitempty"`
-	Draft      *Draft            `json:"draft,omitempty"`
-	Apply      *Apply            `json:"apply,omitempty"`
+	ObserveMariaDBSignedness bool              `json:"observeMariaDBSignedness,omitempty"`
+	Physical                 *PhysicalRequest  `json:"physical,omitempty"`
+	Migration                *MigrationRequest `json:"migration,omitempty"`
+	Validation               *Apply            `json:"validation,omitempty"`
+	Target                   *Target           `json:"target,omitempty"`
+	BaselineID               string            `json:"baselineId,omitempty"`
+	Draft                    *Draft            `json:"draft,omitempty"`
+	Apply                    *Apply            `json:"apply,omitempty"`
 }
 
 func (r Request) Valid(command string) bool {
+	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {
+		return false
+	}
 	if strings.HasPrefix(command, "structure.physical.") {
 		return r.Physical != nil && r.Migration == nil && r.Target == nil && r.BaselineID == "" && r.Draft == nil && r.Apply == nil && r.Validation == nil && r.Physical.Valid(command)
 	}

@@ -72,6 +72,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private let mariaDBGeneratedColumnsSupported: () -> Bool
     private let mariaDBAutoIncrementCreateSupported: () -> Bool
     private let mariaDBDropColumnSupported: () -> Bool
+    private let mariaDBSignednessSupported: () -> Bool
     private let mariaDBRequiredBackfillSupported: () -> Bool
     private let authoringSupported: () -> Bool
     private let connect: () async throws -> String
@@ -86,13 +87,14 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
          connect: @escaping () async throws -> String,
          send: @escaping (BackendCommand) async throws -> BackendMessage,
          authorize: @escaping (StructureApply, StructurePlan, String) async throws -> String?,
-         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
+         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
         self.profile = profile; self.schema = schema; self.table = table; self.create = create; self.originalCreate = create; self.history = history + historyReviews.map(\.outcome); self.historyReviews = historyReviews
         self.connect = connect; self.send = send; self.authorize = authorize; self.authoringSupported = authoringSupported; self.indexAuthoringSupported = indexAuthoringSupported
         self.reconstructionSupported = reconstructionSupported; self.destructiveSupported = destructiveSupported; self.confirmPlan = confirmPlan; self.authorizeValidation = authorizeValidation
         self.mariaDBGeneratedColumnsSupported = mariaDBGeneratedColumnsSupported
         self.mariaDBAutoIncrementCreateSupported = mariaDBAutoIncrementCreateSupported
         self.mariaDBDropColumnSupported = mariaDBDropColumnSupported
+        self.mariaDBSignednessSupported = mariaDBSignednessSupported
         self.mariaDBRequiredBackfillSupported = mariaDBRequiredBackfillSupported
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.sessionIsKnownClosed = sessionIsKnownClosed; self.changed = changed
     }
@@ -110,8 +112,15 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         profile.engine == .mariadb && !create && baseline?.advanced == nil && baseline?.dependencyProof == true && mariaDBDropColumnSupported()
     }
     var columnDropAvailable: Bool { destructiveAvailable || mariaDBDropColumnAvailable }
+    var mariaDBSignednessAvailable: Bool {
+        profile.engine == .mariadb && !create && baseline?.admitsMariaDBSignedness == true && mariaDBSignednessSupported()
+    }
+    private var mariaDBSignednessDraftPermitted: Bool {
+        guard mariaDBSignednessAvailable, let baseline else { return false }
+        return draft.mariaDBSignednessColumn(in: baseline) != nil
+    }
     var destructiveDraftPermitted: Bool {
-        !draft.requiresDestructiveAuthoring || destructiveAvailable || mariaDBDropColumnAvailable && draft.isMariaDBSingleColumnDrop
+        !draft.requiresDestructiveAuthoring || destructiveAvailable || mariaDBDropColumnAvailable && draft.isMariaDBSingleColumnDrop || mariaDBSignednessDraftPermitted
     }
     func permitsAdvanced(_ kind: String) -> Bool { baseline?.advanced?.permits(kind) ?? true }
     var mariaDBRangeAppendAvailable: Bool { profile.engine == .mariadb && !create && baseline?.admitsMariaDBRangeAppend == true }
@@ -138,7 +147,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     var canPreview: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && baseline != nil && advancedDraftPermitted && draft.valid(for: profile.engine) && hasExactReconstructionOrder && authoringPermitted && outcome == nil && (operationSupport?.permits("structure.preview", legacyAllowed: true) ?? true) }
     var canApply: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && preview != nil && authoringPermitted && outcome == nil && !profile.policy.readOnly && (operationSupport?.availability("structure.apply").map { $0.state == .available } ?? true) }
     var canValidateData: Bool {
-        !isBusy && !closing && operationsAllowed() && !invalidated && destructiveAvailable &&
+        !isBusy && !closing && operationsAllowed() && !invalidated && (destructiveAvailable || mariaDBSignednessDraftPermitted) &&
             preview?.validationChecks.isEmpty == false && authoringPermitted && outcome == nil &&
             (operationSupport?.permits("structure.validate", legacyAllowed: true) ?? true)
     }
@@ -296,7 +305,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         do {
             guard let authorization = try await authorizeValidation(invocation, plan, sessionID) else { return }
             try requireBinding()
-            guard preview == plan, draft == frozen, destructiveAvailable else {
+            guard preview == plan, draft == frozen, destructiveAvailable || mariaDBSignednessDraftPermitted else {
                 throw ExecutionPolicyError(message: "The draft changed. Prepare a fresh preview before validation.")
             }
             let reply = try await request("validate", .init(validation: invocation), authorization: authorization)

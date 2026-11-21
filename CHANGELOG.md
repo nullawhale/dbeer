@@ -16,6 +16,8 @@
   native algorithm defaults, an explicit write lock and exact retained evidence.
 - Review required `INT` and `BIGINT` backfills for eligible MariaDB InnoDB
   tables with phase-specific locks and exact retained-row checks.
+- Review signedness changes for independent MariaDB `INT` and `BIGINT`
+  columns, including exact read-only range checks and locked Apply verification.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

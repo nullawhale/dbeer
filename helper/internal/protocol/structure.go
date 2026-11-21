@@ -17,6 +17,7 @@ const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGenerat
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
+const StructureMariaDBSignednessCapability = "tableStructureMariaDBSignednessV1"
 const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 
 func parseStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
@@ -30,9 +31,15 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness")
 	if !ok {
 		return r, false
+	}
+	if marker, present := fields["observeMariaDBSignedness"]; present {
+		if string(marker) != "true" {
+			return r, false
+		}
+		delete(fields, "observeMariaDBSignedness")
 	}
 	switch command {
 	case "structure.load":

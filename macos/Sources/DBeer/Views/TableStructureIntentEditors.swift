@@ -43,7 +43,8 @@ struct TableStructureIntentEditors: View {
             }
             ForEach(changes.indices, id: \.self) { i in
                 StructureColumnChangeEditor(change: changeBinding(i), columns: model.baseline?.columns ?? [],
-                    engine: model.profile.engine, wideningAllowed: model.baseline?.dependencyProof == true, authoringAvailable: model.authoringAvailable, destructiveAvailable: model.conversionAvailable, kindSupport: model.baseline?.advanced) {
+                    engine: model.profile.engine, wideningAllowed: model.baseline?.dependencyProof == true, authoringAvailable: model.authoringAvailable, destructiveAvailable: model.conversionAvailable,
+                    mariaDBSignednessAvailable: model.mariaDBSignednessAvailable && model.draft.mariaDBStandaloneColumnChange != nil, kindSupport: model.baseline?.advanced) {
                     guard canEdit, changes.indices.contains(i) else { return }
                     model.draft.changes?.remove(at: i)
                 }
@@ -117,6 +118,7 @@ private struct StructureColumnChangeEditor: View {
     let wideningAllowed: Bool
     var authoringAvailable = false
     var destructiveAvailable = false
+    var mariaDBSignednessAvailable = false
     var kindSupport: StructureAdvancedKindSupport? = nil
     private func permits(_ kind: String) -> Bool { kindSupport?.permits(kind) ?? true }
     let remove: () -> Void
@@ -229,7 +231,13 @@ private struct StructureColumnChangeEditor: View {
             TextField("Exact type name", text: Binding(get: { change.type?.reference?.name ?? "" }, set: { change.type?.reference?.name = $0 }))
         }.textFieldStyle(.roundedBorder)
     }
-    if destructiveAvailable || change.usingExpression != nil || change.unsigned != nil || change.charset != nil || change.collation != nil {
+    let scopedSignedness = mariaDBSignednessAvailable && old.mariaDBSignednessNativeType != nil
+    if scopedSignedness, let source = old.unsigned {
+        Toggle(source ? "Convert to signed" : "Convert to unsigned", isOn: Binding(get: { change.unsigned == !source }, set: {
+            change.unsigned = $0 ? !source : nil
+        })).controlHover().disabled(!change.isMariaDBSignednessOnly)
+    }
+    if destructiveAvailable || change.usingExpression != nil || change.unsigned != nil && !scopedSignedness || change.charset != nil || change.collation != nil {
         TableStructureConversionEditor(change: $change, engine: engine).disabled(!destructiveAvailable)
         if !destructiveAvailable { Text("The conversion intent is retained. Reconnect with a helper advertising destructive structure authoring before Preview.").font(.caption).appSecondaryText() }
     }

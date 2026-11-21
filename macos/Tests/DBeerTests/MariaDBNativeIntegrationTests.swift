@@ -45,8 +45,12 @@ import Testing
     func normalHelperDropsOnlyTheReviewedIndependentColumn() async throws {
         try await exercise(dropColumnWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperSignednessValidatesRangeAndRetainsReceipt() async throws {
+        try await exercise(signednessWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -135,6 +139,9 @@ import Testing
             } else if dropColumnWorkflow {
                 try await dropIndependentColumn(workspace, sql: sql, profile: profile, schema: settings.database, table: table,
                     retainedRows: originalRows, setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if signednessWorkflow {
+                try await convertSignedness(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_signedness",
+                    setAcceptance: { accept = $0 })
             } else if transferWorkflow {
                 try await transfer(workspace, target: sql, other: other, profile: profile, settings: settings,
                     table: table, folder: folder, executable: executable, expected: originalRows)
@@ -304,6 +311,50 @@ import Testing
         await workspace.closeTableStructure()
         await workspace.run(sql, sql: "SELECT id,payload,n,HEX(b),j FROM \(table) ORDER BY id")
         #expect(sql.runtime?.result?.rows == retainedRows)
+    }
+
+    private func convertSignedness(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                                   setAcceptance: (Bool) -> Void) async throws {
+        await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, amount BIGINT(20) NULL COMMENT 'retained', bytes VARBINARY(8)) ENGINE=InnoDB")
+        try #require(sql.runtime?.queryFailure == nil)
+        do {
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES (1,9223372036854775807,X'00FF'),(2,NULL,NULL)")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+            let model = try #require(workspace.structureEditor)
+            let baseline = try #require(model.baseline)
+            #expect(model.mariaDBSignednessAvailable && !model.destructiveAvailable && !model.conversionAvailable)
+            #expect(baseline.columns.map(\.unsigned) == [nil, false, nil])
+            model.draft = .init(columns: [], changes: [.init(name: "amount", type: .init(kind: "bigint"), unsigned: true)], allowDestructive: true)
+            #expect(!model.canPreview)
+            model.draft = .init(columns: [], changes: [.init(name: "amount", unsigned: true)], allowDestructive: true)
+            try #require(model.canPreview && model.draft.authoringVersion == 4)
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.matchesMariaDBSignedness(model.draft, baseline: baseline))
+            try #require(model.canValidateData)
+            await model.validateData()
+            try #require(model.validation?.checks.first?.state == "passed" && model.validation?.checks.first?.invalidRows == "0")
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.outcome == nil && model.preview == plan)
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcomeReview?.outcome)
+            #expect(outcome.state == "applied" && outcome.steps.allSatisfy { $0.state == "applied" && ($0.message?.isEmpty ?? true) })
+            #expect(outcome.observed?.columns.map(\.unsigned) == [nil, true, nil])
+            await model.checkExecutionStatus()
+            #expect(model.error == nil && model.outcomeReview?.outcome.planId == plan.id)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "SELECT id,amount,HEX(bytes) FROM \(table) ORDER BY id")
+            #expect(sql.runtime?.result?.rows == [["1", "9223372036854775807", "00FF"], ["2", nil, nil]])
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
     }
 
     private func editSQLResult(_ workspace: ApplicationWorkspace, target: SQLDocument, observer: SQLDocument,

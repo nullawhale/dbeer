@@ -24,5 +24,14 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	if response.Type != "query.result" {
 		return baseline, tableedit.ErrUnsupported
 	}
+	for i := range baseline.Columns {
+		column := &baseline.Columns[i]
+		if column.Unsigned == nil {
+			continue
+		}
+		unsigned := !*column.Unsigned
+		_, _, err := mariaDBSignednessReview(baseline, tableedit.ColumnChange{Name: column.Name, Unsigned: &unsigned})
+		column.CanChangeSignedness = err == nil
+	}
 	return baseline, nil
 }

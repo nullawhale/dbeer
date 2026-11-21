@@ -295,12 +295,13 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var validation: StructureApply? = nil
     var migration: StructureMigrationRequest? = nil
     var physical: StructurePhysicalRequest? = nil
+    var observeMariaDBSignedness: Bool? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -316,6 +317,10 @@ extension StructureRequest {
         migration = try c.decodeIfPresent(StructureMigrationRequest.self, forKey: .migration)
         if c.contains(.physical), try c.decodeNil(forKey: .physical) { throw BackendTransportError(.invalidMessage) }
         physical = try c.decodeIfPresent(StructurePhysicalRequest.self, forKey: .physical)
+        if c.contains(.observeMariaDBSignedness) {
+            guard try c.decode(Bool.self, forKey: .observeMariaDBSignedness) else { throw BackendTransportError(.invalidMessage) }
+            observeMariaDBSignedness = true
+        }
     }
 }
 
@@ -622,7 +627,11 @@ extension StructureApply {
     var valid: Bool { BackendMessage.validID(planId) && BackendMessage.validID(executionId) && StructureBaseline.digest(digest) }
 }
 extension StructureRequest {
+    static func permitsMariaDBSignednessObservation(for type: String) -> Bool {
+        ["structure.load", "structure.apply", "structure.status"].contains(type)
+    }
     func valid(for type: String) -> Bool {
+        if let observeMariaDBSignedness, !observeMariaDBSignedness || !Self.permitsMariaDBSignednessObservation(for: type) { return false }
         if type.hasPrefix("structure.physical.") { return target == nil && baselineId == nil && draft == nil && apply == nil && validation == nil && migration == nil && physical?.valid(for: type) == true }; guard physical == nil else { return false }
         if type.hasPrefix("structure.migration.") {
             return target == nil && baselineId == nil && draft == nil && apply == nil && validation == nil && migration?.valid(for: type) == true
