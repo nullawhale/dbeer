@@ -2136,7 +2136,7 @@ final class ApplicationWorkspace: ObservableObject {
                 }
             } else {
                 guard let sessionID = runtime.sessionId else { return }
-                if export != nil, profile.engine == .duckdb, !(await client.supportsDuckDBRunToFile(sessionId: sessionID)) {
+                if let export, profile.engine == .duckdb, !(await client.supportsDuckDBRunToFile(sessionId: sessionID, format: export.format)) {
                     throw ExecutionPolicyError(message: "Run to File requires an ordinary DuckDB read-only session with the matching helper. SQL was not executed.")
                 }
                 if parameters != nil, !runtime.capabilities.contains("queryParametersV1") {
@@ -3505,20 +3505,21 @@ final class ApplicationWorkspace: ObservableObject {
         } catch { reportError(error.localizedDescription) }
     }
 
-    func canRunToFile(_ document: SQLDocument) -> Bool {
-        guard let profile = library.savedConnections.first(where: { $0.id == document.profileID }) else { return false }
-        if profile.engine != .duckdb { return true }
+    func canRunToFile(_ document: SQLDocument, format: String = "json") -> Bool {
+        guard ["csv", "json", "parquet"].contains(format),
+              let profile = library.savedConnections.first(where: { $0.id == document.profileID }) else { return false }
+        if profile.engine != .duckdb { return format != "parquet" }
         guard profile.policy.readOnly, profile.duckdb?.reviewedWrites != true else { return false }
         if let runtime = document.runtime, runtime.connectionState == .connected {
-            return runtime.capabilities.contains(DuckDBRunToFileAdmission.capability)
+            return runtime.capabilities.contains(DuckDBRunToFileAdmission.capability) &&
+                (format != "parquet" || runtime.capabilities.contains(DuckDBRunToFileAdmission.parquetCapability))
         }
         return true
     }
 
     func runToFile(_ document: SQLDocument, format: String, fragment: SQLExecutionFragment? = nil,
                    chooseDestination: (() -> (url: URL, nullMarker: String?)?)? = nil) async {
-        guard canStartOperation(document), document.isSQLDocument, !document.isRunning, canRunToFile(document),
-              format == "csv" || format == "json" else { return }
+        guard canStartOperation(document), document.isSQLDocument, !document.isRunning, canRunToFile(document, format: format) else { return }
         if let notice = sqlLibraryExecutionNotice(for: document) { document.localError = notice; return }
         let libraryBinding = sqlLibraryExecutionBinding(document)
         let boundText = document.text
@@ -3538,7 +3539,7 @@ final class ApplicationWorkspace: ObservableObject {
         do {
             if newFileOnly {
                 let client = try await ensureHelper()
-                guard await client.supportsDuckDBRunToFile() else {
+                guard await client.supportsDuckDBRunToFile(format: format) else {
                     throw ExecutionPolicyError(message: "The helper does not support DuckDB Run to File. SQL was not executed.")
                 }
             }
@@ -3559,7 +3560,7 @@ final class ApplicationWorkspace: ObservableObject {
             }
             let export = ExportRequest(path: destination.path, format: format, nullMarker: selection.nullMarker, destination: captured)
             if newFileOnly, !DuckDBRunToFileAdmission.admits(export) {
-                throw ExecutionPolicyError(message: "Choose a new local CSV or JSON destination. SQL was not executed.")
+                throw ExecutionPolicyError(message: "Choose a new local destination with the selected file extension. SQL was not executed.")
             }
             await execute(document, statements: fragment.statements, export: export)
         } catch let error as ExecutionPolicyError { document.localError = error.localizedDescription }
@@ -3573,7 +3574,12 @@ final class ApplicationWorkspace: ObservableObject {
             marker = chosen
         } else { marker = nil }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [format == "csv" ? .commaSeparatedText : .json]
+        if format == "parquet" {
+            guard let parquet = UTType(filenameExtension: "parquet") else { return nil }
+            panel.allowedContentTypes = [parquet]
+        } else {
+            panel.allowedContentTypes = [format == "csv" ? .commaSeparatedText : .json]
+        }
         panel.nameFieldStringValue = title + "." + format
         panel.message = newFileOnly
             ? "Run this SQL once and save all rows to a new local file."

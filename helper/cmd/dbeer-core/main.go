@@ -260,6 +260,9 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 						protocol.DuckDBDataComparisonCapability, protocol.DuckDBValueSearchCapability,
 						protocol.DuckDBCatalogMetadataCapability, protocol.DuckDBIndexCatalogCapability)
 				}
+				if duckdb.ParquetRunToFileAvailable() {
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBParquetRunToFileCapability)
+				}
 				if duckdb.ExplainAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability)
 				}

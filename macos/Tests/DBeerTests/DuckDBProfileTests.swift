@@ -527,7 +527,8 @@ struct DuckDBProfileTests {
         await workspace.shutdown()
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_RUN_TO_FILE"] == "1"))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_RUN_TO_FILE"] == "1" ||
+        ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_PARQUET_EXPORT"] == "1"))
     func normalWorkspaceDuckDBRunToFilePublishesCompleteNativeRows() async throws {
         let environment = ProcessInfo.processInfo.environment
         let path = try #require(environment["DBEER_TEST_DUCKDB_CATALOG_PATH"])
@@ -573,6 +574,25 @@ struct DuckDBProfileTests {
             let first = try #require(rows.first?["nativeValues"] as? [[String: Any]])
             #expect(first[1]["value"] as? String == "9007199254740993.1200")
             #expect(first[2]["value"] as? String == "AP8=" && first[3]["kind"] as? String == "null")
+
+            if environment["DBEER_REQUIRE_DUCKDB_PARQUET_EXPORT"] == "1" {
+                let parquet = directory.appendingPathComponent("all.parquet")
+                try #require(workspace.canRunToFile(document, format: "parquet"))
+                await workspace.runToFile(document, format: "parquet", fragment: fragment, chooseDestination: { (parquet, nil) })
+                let complete = try #require(runtime.result, Comment(rawValue: document.localError ?? runtime.errorMessage ?? "No Parquet receipt"))
+                #expect(complete.exportPath == parquet.path && complete.exportFormat == "parquet" && complete.exportRowCount == 4200)
+                #expect(complete.displayedRowCount == 1000 && complete.truncated == true && runtime.sessionId == owner)
+                let lease = try #require(DuckDBAgentFileLease.open(at: parquet.path))
+                let preview = try await DuckDBParquetWorker(executable: executable).preview(path: parquet.path, identity: lease.identity)
+                try #require(preview.rows.count == 100 && preview.hasMore)
+                #expect(preview.columns.map(\.nativeType) == ["BIGINT", "DECIMAL(38,4)", "BLOB", "VARCHAR"])
+                #expect(preview.nativeValues.first?.map(\.value) == ["0", "9007199254740993.1200", "AP8=", nil])
+                #expect(preview.nativeValues[1][3].value == "" && preview.nativeValues[2][3].value == "NULL")
+                let parquetBytes = try Data(contentsOf: parquet)
+                await workspace.runToFile(document, format: "parquet", fragment: fragment, chooseDestination: { (parquet, nil) })
+                #expect(document.localError?.contains("already exists") == true)
+                #expect(try Data(contentsOf: parquet) == parquetBytes)
+            }
 
             let csv = directory.appendingPathComponent("all.csv")
             await workspace.runToFile(document, format: "csv", fragment: fragment, chooseDestination: { (csv, #"\N"#) })

@@ -29,7 +29,7 @@ extension AppCommandDescriptor {
         case .splitLeft, .splitRight, .splitUp, .splitDown, .unsplitCurrent, .unsplitAll: .panes
         case .openSQL, .saveSQL, .saveSQLAs, .attachSQLFolder, .checkSQLFiles: .files
         case .runCurrent, .runScript, .stop: .execution
-        case .runToJSON, .runToCSV, .copyAsJSON, .copyAsMarkdown, .copyAsSQLInsert: .results
+        case .runToJSON, .runToCSV, .runToParquet, .copyAsJSON, .copyAsMarkdown, .copyAsSQLInsert: .results
         case .showSQLHistory: .history
         default: .other
         }

@@ -115,6 +115,7 @@ actor BackendClient {
     private var duckDBExplainSupported = false
     private var sessionDuckDBExplainSupport: [String: ExplainSupport] = [:]
     private var duckDBRunToFileSupported = false
+    private var duckDBParquetRunToFileSupported = false
     private var capturedExportSupported = false
     private var sshTunnelsSupported = false
     private var sshConfigurationSupported = false
@@ -973,12 +974,14 @@ actor BackendClient {
                 ["structure.apply", "structure.validate", "structure.status"].contains(command.type)
     }
     func supportsCapturedExport() -> Bool { capturedExportSupported }
-    func supportsDuckDBRunToFile(sessionId: String? = nil) -> Bool {
-        guard duckDBRunToFileSupported && capturedExportSupported && nativeResultValuesSupported else { return false }
+    func supportsDuckDBRunToFile(sessionId: String? = nil, format: String = "json") -> Bool {
+        guard duckDBRunToFileSupported && capturedExportSupported && nativeResultValuesSupported,
+              format != "parquet" || duckDBParquetRunToFileSupported else { return false }
         guard let sessionId else { return true }
         let capabilities = sessionCapabilities[sessionId] ?? []
         return sessionEngines[sessionId] == .duckdb && sessionTuningTransaction[sessionId] == .idle &&
-            capabilities.isSuperset(of: [duckDBReadOnlyCapability, DuckDBRunToFileAdmission.capability, NativeValue.capability])
+            capabilities.isSuperset(of: [duckDBReadOnlyCapability, DuckDBRunToFileAdmission.capability, NativeValue.capability]) &&
+            (format != "parquet" || capabilities.contains(DuckDBRunToFileAdmission.parquetCapability))
     }
     func supportsInsertFormatting() -> Bool { insertFormattingSupported }
     func supportsResultComparison() -> Bool { resultComparisonSupported }
@@ -1663,6 +1666,8 @@ actor BackendClient {
         if command.export?.destination != nil, !capturedExportSupported { throw BackendTransportError(.unsupportedCapturedExport) }
         if let session = command.sessionId, sessionEngines[session] == .duckdb {
             try validateDuckDBRunToFileCommand(command, session: session)
+        } else if command.export?.format == "parquet" || command.operations?.contains(where: { $0.export?.format == "parquet" }) == true {
+            throw BackendRequestError.invalidCommand
         }
         if command.type == "formatInserts" {
             guard insertFormattingSupported else { throw BackendTransportError(.unsupportedInsertFormatting) }
@@ -1797,7 +1802,7 @@ actor BackendClient {
     @inline(never)
     private func validateDuckDBRunToFileCommand(_ command: BackendCommand, session: String) throws {
         if let export = command.export {
-            guard supportsDuckDBRunToFile(sessionId: session), DuckDBRunToFileAdmission.admits(export),
+            guard supportsDuckDBRunToFile(sessionId: session, format: export.format), DuckDBRunToFileAdmission.admits(export),
                   let query = command.queryId, let sql = command.sql, !sql.isEmpty,
                   let authorization = command.authorization, BackendMessage.validID(query), BackendMessage.validID(authorization),
                   command == BackendCommand(type: "execute", requestId: command.requestId, sessionId: session,
@@ -1805,9 +1810,10 @@ actor BackendClient {
                     export: export, authorization: authorization) else { throw BackendRequestError.invalidCommand }
         }
         if let operations = command.operations, operations.contains(where: { $0.export != nil }) {
-            guard supportsDuckDBRunToFile(sessionId: session), command.type == "operation.assess",
-                  operations.count == 1, let operation = operations.first, let export = operation.export,
-                  DuckDBRunToFileAdmission.admits(export), let sql = operation.sql, !sql.isEmpty,
+            guard command.type == "operation.assess", operations.count == 1,
+                  let operation = operations.first, let export = operation.export,
+                  supportsDuckDBRunToFile(sessionId: session, format: export.format), DuckDBRunToFileAdmission.admits(export),
+                  let sql = operation.sql, !sql.isEmpty,
                   operation == .init(type: "execute", sql: sql, export: export) else { throw BackendRequestError.invalidCommand }
         }
     }
@@ -1860,6 +1866,8 @@ actor BackendClient {
             (!capabilities.contains(DuckDBRunToFileAdmission.capability) ||
                 (supportsDuckDBRunToFile() && !expectsAgentIdentity && !reviewedWrites && capabilities.contains(NativeValue.capability) &&
                  connection?.sessionPurpose == nil && connection?.policy.readOnly == true && reply.transactionStatus == .idle)) &&
+            (!capabilities.contains(DuckDBRunToFileAdmission.parquetCapability) ||
+                (duckDBParquetRunToFileSupported && capabilities.contains(DuckDBRunToFileAdmission.capability))) &&
             explains == capabilities.contains("visualExplainV1") &&
             explains == (reply.explainSupport != nil) &&
             (!explains || (duckDBExplainSupported && !reviewedWrites && !expectsAgentIdentity &&
@@ -2170,6 +2178,7 @@ actor BackendClient {
             duckDBCatalogMetadataSupported = reply.capabilities?.contains(DuckDBCatalogAdmission.metadataCapability) == true
             duckDBExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true
             duckDBRunToFileSupported = reply.capabilities?.contains(DuckDBRunToFileAdmission.capability) == true
+            duckDBParquetRunToFileSupported = reply.capabilities?.contains(DuckDBRunToFileAdmission.parquetCapability) == true
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
             sshTunnelsSupported = reply.capabilities?.contains("sshTunnelsV1") == true
             sshConfigurationSupported = reply.capabilities?.contains("sshConfigV1") == true

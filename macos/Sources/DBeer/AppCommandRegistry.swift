@@ -232,7 +232,7 @@ struct AppCommandInvocation {
             }
             return gridHandlers[command] != nil
         }
-        if [.runCurrent, .runToJSON, .runToCSV].contains(command),
+        if command == .runCurrent || command.runToFileFormat != nil,
            workspace.editorState.hasMultipleSelections(for: document.id) { return false }
         if command == .stop { return document.isRunning || document.grid?.isApplying == true || document.erDiagramModel?.isLoading == true }
         guard !context.isComposingText else { return false }
@@ -246,7 +246,7 @@ struct AppCommandInvocation {
                   let profile = workspace.library.savedConnections.first(where: { $0.id == document.profileID }),
                   profile.supportsExplain(command == .explainAnalyze ? .analyze : .plan) else { return false }
         }
-        if [.runToJSON, .runToCSV].contains(command), !workspace.canRunToFile(document) { return false }
+        if let format = command.runToFileFormat, !workspace.canRunToFile(document, format: format) { return false }
         if descriptor.scope == .sqlDocument, document.table != nil { return false }
         if document.table != nil { return command == .runCurrent }
         guard workspace.sqlLibraryExecutionNotice(for: document) == nil else { return false }
@@ -366,8 +366,8 @@ struct AppCommandInvocation {
                     selections: capturedExplainSelections, profileBinding: invocation.explainProfileBinding)
             } else if command == .runScript, let fragment = invocation.fragment {
                 await workspace.runResolved(document, fragment: fragment, script: true)
-            } else if command == .runToJSON || command == .runToCSV {
-                await workspace.runToFile(document, format: command == .runToJSON ? "json" : "csv", fragment: invocation.fragment)
+            } else if let format = command.runToFileFormat {
+                await workspace.runToFile(document, format: format, fragment: invocation.fragment)
             }
         }
     }

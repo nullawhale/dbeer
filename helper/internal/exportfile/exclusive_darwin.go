@@ -26,7 +26,7 @@ type exclusiveExport struct {
 const newExportName = "output"
 
 func newExclusiveExport(request protocol.ExportRequest) (*exclusiveExport, *os.File, error) {
-	if !request.ValidForDuckDBRunToFile() {
+	if !request.ValidForDuckDBRunToFile() && !request.ValidForDuckDBParquet() {
 		return nil, nil, ErrInvalidRequest
 	}
 	path := filepath.Dir(request.Path)

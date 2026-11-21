@@ -42,10 +42,20 @@ struct AppCommandID: RawRepresentable, Codable, Hashable, Identifiable, Sendable
     static let stop = Self(rawValue: "query.stop")
     static let runToJSON = Self(rawValue: "query.runToJSON")
     static let runToCSV = Self(rawValue: "query.runToCSV")
+    static let runToParquet = Self(rawValue: "query.runToParquet")
     static let copyAsJSON = Self(rawValue: "grid.copy.json")
     static let copyAsMarkdown = Self(rawValue: "grid.copy.markdown")
     static let copyAsSQLInsert = Self(rawValue: "grid.copy.insert")
     static let reopenClosedTab = Self(rawValue: "workspace.reopenClosedTab")
+
+    var runToFileFormat: String? {
+        switch self {
+        case .runToJSON: "json"
+        case .runToCSV: "csv"
+        case .runToParquet: "parquet"
+        default: nil
+        }
+    }
 
     var isGridCopyCommand: Bool {
         self == .copyAsJSON || self == .copyAsMarkdown || self == .copyAsSQLInsert
@@ -148,6 +158,7 @@ struct AppCommandDescriptor: Identifiable, Hashable, Sendable {
         .init(id: .stop, title: "Stop", scope: .document),
         .init(id: .runToJSON, title: "Run to JSON File…", scope: .sqlDocument),
         .init(id: .runToCSV, title: "Run to CSV File…", scope: .sqlDocument),
+        .init(id: .runToParquet, title: "Run to Parquet File…", scope: .sqlDocument),
         .init(id: .copyAsJSON, title: "Copy as JSON", scope: .grid,
             defaultShortcut: AppShortcut(key: "j", modifiers: [.command, .option])),
         .init(id: .copyAsMarkdown, title: "Copy as Markdown", scope: .grid,

@@ -182,6 +182,22 @@ func duckDBRunToFileSupported(physical adapter.Session) bool {
 	return ok && streaming && export.SupportsDuckDBRunToFile()
 }
 
+type duckDBParquetExporter interface {
+	SupportsDuckDBParquetRunToFile() bool
+	ExecuteToParquet(context.Context, protocol.Command, adapter.ResultSink) protocol.Response
+}
+
+func duckDBExportSupported(physical adapter.Session, request protocol.ExportRequest) bool {
+	if !duckDBRunToFileSupported(physical) {
+		return false
+	}
+	if request.Format == "parquet" {
+		export, ok := physical.(duckDBParquetExporter)
+		return ok && export.SupportsDuckDBParquetRunToFile() && request.ValidForDuckDBParquet()
+	}
+	return request.ValidForDuckDBRunToFile()
+}
+
 func duckDBExplainSupport(physical adapter.Session) (protocol.ExplainSupport, bool) {
 	if witnessed, ok := physical.(interface{ AgentFileIdentityVerified() bool }); ok && witnessed.AgentFileIdentityVerified() {
 		return protocol.ExplainSupport{}, false
@@ -776,6 +792,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						if ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBRunToFileSupported(physical) {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBRunToFileCapability)
+							if export, ok := physical.(duckDBParquetExporter); ok && export.SupportsDuckDBParquetRunToFile() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBParquetRunToFileCapability)
+							}
 						}
 						typedParameters := ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBTypedParametersSupported(physical)
 						if typedParameters {
@@ -937,10 +956,15 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else if command.ResultValues != "" && command.Type != "command.execute" && !slices.Contains(adapter.Capabilities(engine), protocol.NativeResultValuesCapability) {
 					owner.manager.forgetPending(command)
 					response = rejectedCommand(command, "capability", "This adapter does not provide native result values.")
+				} else if engine != "duckdb" && command.Export != nil && command.Export.Format == "parquet" {
+					owner.manager.forgetPending(command)
+					owner.invalidateGrant()
+					response = rejectedCommand(command, "capability", "This Parquet export requires an ordinary read-only DuckDB owner.")
 				} else if engine == "duckdb" && command.Export != nil &&
-					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" || !duckDBRunToFileSupported(physical) ||
+					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" ||
 						command.Type != "execute" || command.ResultValues != protocol.NativeResultValuesFormat ||
-						!command.Export.ValidForDuckDBRunToFile()) {
+						command.Export.Format == "parquet" && command.Parameters != nil ||
+						!duckDBExportSupported(physical, *command.Export)) {
 					owner.manager.forgetPending(command)
 					owner.invalidateGrant()
 					response = rejectedCommand(command, "capability", "DuckDB execution to a file is unavailable.")

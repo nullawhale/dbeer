@@ -100,7 +100,8 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if hello := read(); hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBRunToFileCapability) {
+	hello := read()
+	if hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBRunToFileCapability) {
 		t.Fatal("native Run to File was not negotiated")
 	}
 	connection := protocol.Connection{Engine: "duckdb", SSLMode: "disable", DuckDB: &protocol.DuckDBSettings{Path: source},
@@ -125,7 +126,7 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 			Operations: []protocol.OperationRequest{{Type: "execute", SQL: query, Export: &request}}})
 		return read()
 	}
-	execute := func(id, query, token string, request protocol.ExportRequest, stream bool) (protocol.Response, int64, bool) {
+	execute := func(id, query, token string, request protocol.ExportRequest, stream bool, afterMetadata ...func()) (protocol.Response, int64, bool) {
 		t.Helper()
 		queryID := "run-" + id
 		send(protocol.Command{Type: "execute", RequestID: id, QueryID: queryID, SessionID: owner.SessionID,
@@ -141,6 +142,12 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 			case "query.started":
 				started = true
 			case "query.chunk", "query.progress":
+				if reply.Type == "query.chunk" && len(reply.Columns) != 0 {
+					for _, hook := range afterMetadata {
+						hook()
+					}
+					afterMetadata = nil
+				}
 				if reply.Type == "query.progress" {
 					progressed = reply.RowCount
 				}
@@ -159,9 +166,19 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 		}
 		return r.Assessment.Authorization
 	}
+	parquet := slices.Contains(hello.Capabilities, protocol.DuckDBParquetRunToFileCapability)
+	if parquet != slices.Contains(owner.Capabilities, protocol.DuckDBParquetRunToFileCapability) ||
+		!parquet && os.Getenv("DBEER_REQUIRE_DUCKDB_PARQUET_EXPORT") == "1" {
+		t.Fatal("native held-descriptor Parquet export was required but unavailable")
+	}
+	formats := []string{"csv", "json"}
+	if parquet {
+		formats = append(formats, "parquet")
+	}
+
 	const query = `SELECT i, '9007199254740993.1200'::DECIMAL(38,4) AS amount, from_hex('00ff') AS bytes,
       CASE i % 3 WHEN 0 THEN NULL WHEN 1 THEN '' ELSE 'NULL' END AS distinction FROM range(4700) AS sample(i)`
-	for _, format := range []string{"csv", "json"} {
+	for _, format := range formats {
 		request := destination("complete", format)
 		token := grant(format, query, request)
 		r, progressed, started := execute("full-"+format, query, token, request, true)
@@ -180,6 +197,8 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 				cells[2][3] != "" || cells[3][3] != "NULL" || cells[4700][0] != "4699" {
 				t.Fatal("CSV lost an exact cell, row, or NULL distinction")
 			}
+		} else if format == "parquet" {
+			verifyRunToFileParquet(t, request.Path, saved)
 		} else {
 			var exported struct {
 				Version            int
@@ -207,6 +226,45 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 		}
 		if replay, _, began := execute("repeat-"+format, query, token, request, false); began || !replay.SQLNotExecuted {
 			t.Fatal("a used file export grant dispatched twice")
+		}
+	}
+	if parquet {
+		parameterExport := destination("parquet-parameter", "parquet")
+		parameter := "1"
+		send(protocol.Command{Type: "operation.assess", RequestID: "parquet-bound", QueryID: "review-parquet-bound", SessionID: owner.SessionID,
+			Operations: []protocol.OperationRequest{{Type: "execute", SQL: "SELECT $value::BIGINT AS n", Export: &parameterExport,
+				Parameters: []protocol.QueryParameter{{Name: "value", Type: "integer", Value: &parameter}}}}})
+		if r := read(); r.Type != "error" || r.Category != "capability" || r.Assessment != nil {
+			t.Fatal("a typed-binding request acquired a Parquet export authorization")
+		}
+		for i, unsupported := range []string{"SELECT TRUE AS unsupported", "SELECT 1::BIGINT AS V, 2::BIGINT AS v"} {
+			id := "parquet-unsupported-" + strconv.Itoa(i)
+			request := destination(id, "parquet")
+			r, _, _ := execute(id, unsupported, grant(id, unsupported, request), request, false)
+			if r.Type != "error" || r.Category != "export" || r.ExportPublication != "notPublished" || !r.Connected {
+				t.Fatalf("unproven Parquet shape escaped the typed scope: %+v", r)
+			}
+			if _, err := os.Lstat(request.Path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("an unproven Parquet file was published")
+			}
+		}
+		raced := destination("parquet-late-peer", "parquet")
+		r, _, _ := execute("parquet-late-peer", query, grant("parquet-late-peer", query, raced), raced, true, func() {
+			if err := os.WriteFile(raced.Path, []byte("peer-owned destination"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if r.Type != "error" || r.Category != "export" || r.ExportPublication != "notPublished" || !r.SQLCompleted {
+			t.Fatalf("late Parquet occupancy did not preserve the acknowledged SQL/export distinction: %+v", r)
+		}
+		if b, err := os.ReadFile(raced.Path); err != nil || string(b) != "peer-owned destination" {
+			t.Fatal("Parquet publication replaced the late destination peer")
+		}
+		request := destination("parquet-empty", "parquet")
+		empty := "SELECT 1::BIGINT AS n WHERE false"
+		r, _, _ = execute("parquet-empty", empty, grant("parquet-empty", empty, request), request, false)
+		if r.Type != "query.result" || r.ExportRowCount != 0 || r.ExportPath != request.Path {
+			t.Fatalf("native zero-row Parquet lost schema or exact receipt: %+v", r)
 		}
 	}
 	request := destination("exact", "csv")
@@ -241,39 +299,46 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 		t.Fatal("partial CSV published after a late NULL marker collision")
 	}
 
-	cancelled := destination("cancelled", "json")
-	const longRead = "SELECT i FROM range(1000000) AS sample(i)"
-	token = grant("cancel", longRead, cancelled)
-	send(protocol.Command{Type: "execute", RequestID: "cancelled", QueryID: "long-read", SessionID: owner.SessionID,
-		SQL: longRead, Authorization: token, Export: &cancelled, ResultValues: protocol.NativeResultValuesFormat, Stream: true})
-	if start := read(); start.Type != "query.started" || start.QueryID != "long-read" {
-		t.Fatal("export did not start before cancellation")
+	cancelFormats := []string{"json"}
+	if parquet {
+		cancelFormats = append(cancelFormats, "parquet")
 	}
-	for {
-		frame := read()
-		if frame.Type == "query.progress" && frame.RowCount == 4096 {
-			// Hold this specific credit while cancelling so publication cannot win the race.
-			send(protocol.Command{Type: "cancel", RequestID: "stop-export", QueryID: "long-read", SessionID: owner.SessionID})
-			break
+	for _, format := range cancelFormats {
+		cancelled := destination("cancelled", format)
+		const longRead = "SELECT i FROM range(1000000) AS sample(i)"
+		token = grant("cancel-"+format, longRead, cancelled)
+		send(protocol.Command{Type: "execute", RequestID: "cancelled-" + format, QueryID: "long-read-" + format, SessionID: owner.SessionID,
+			SQL: longRead, Authorization: token, Export: &cancelled, ResultValues: protocol.NativeResultValuesFormat, Stream: true})
+		if start := read(); start.Type != "query.started" || start.QueryID != "long-read-"+format {
+			t.Fatal("export did not start before cancellation")
 		}
-		if frame.Type != "query.chunk" || frame.QueryID != "long-read" {
-			t.Fatal("unexpected frame before export cancellation")
+		for {
+			frame := read()
+			if frame.Type == "query.progress" && frame.RowCount == 4096 {
+				// Hold this specific credit while cancelling so publication cannot win the race.
+				send(protocol.Command{Type: "cancel", RequestID: "stop-export-" + format, QueryID: "long-read-" + format, SessionID: owner.SessionID})
+				break
+			}
+			if frame.Type != "query.chunk" || frame.QueryID != "long-read-"+format {
+				t.Fatal("unexpected frame before export cancellation")
+			}
+			send(protocol.Command{Type: "stream.ack", RequestID: "long-ack-" + format + "-" + strconv.Itoa(frame.Sequence),
+				QueryID: frame.QueryID, SessionID: owner.SessionID, Sequence: frame.Sequence})
 		}
-		send(protocol.Command{Type: "stream.ack", RequestID: "long-ack-" + strconv.Itoa(frame.Sequence),
-			QueryID: frame.QueryID, SessionID: owner.SessionID, Sequence: frame.Sequence})
-	}
-	var stopped, retired bool
-	for range 2 {
-		frame := read()
-		stopped = stopped || frame.Type == "cancel.ack" && frame.RequestID == "stop-export"
-		retired = retired || frame.Type == "error" && frame.Category == "cancelled" &&
-			frame.RequestID == "cancelled" && frame.QueryID == "long-read" && !frame.OutcomeUnknown
-	}
-	if !stopped || !retired {
-		t.Fatal("cancelled export lost its terminal or Stop acknowledgement")
-	}
-	if _, err := os.Lstat(cancelled.Path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("cancelled export published a final file")
+		var stopped, retired bool
+		for range 2 {
+			frame := read()
+			stopped = stopped || frame.Type == "cancel.ack" && frame.RequestID == "stop-export-"+format
+			retired = retired || frame.Type == "error" && frame.Category == "cancelled" &&
+				frame.RequestID == "cancelled-"+format && frame.QueryID == "long-read-"+format && !frame.OutcomeUnknown &&
+				(format != "parquet" || frame.ExportPublication == "notPublished")
+		}
+		if !stopped || !retired {
+			t.Fatal("cancelled export lost its terminal or Stop acknowledgement")
+		}
+		if _, err := os.Lstat(cancelled.Path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("cancelled export published a final file")
+		}
 	}
 
 	for i, blocked := range []string{"SELECT upper('share')", "SELECT lower('share')"} {
@@ -352,5 +417,39 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("headless helper did not finish")
+	}
+}
+
+func verifyRunToFileParquet(t *testing.T, path string, file []byte) {
+	t.Helper()
+	if !bytes.HasPrefix(file, []byte("PAR1")) || !bytes.HasSuffix(file, []byte("PAR1")) {
+		t.Fatal("the native output is missing its Parquet header or footer")
+	}
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(t.Context(), "SELECT i, amount::VARCHAR, hex(bytes), distinction FROM read_parquet(?)", path)
+	if err != nil {
+		t.Fatal("independent native library could not reopen the complete export", err)
+	}
+	defer rows.Close()
+	i := int64(0)
+	for rows.Next() {
+		var key int64
+		var amount, blob string
+		var value sql.NullString
+		if err := rows.Scan(&key, &amount, &blob, &value); err != nil {
+			t.Fatal(err)
+		}
+		if key != i || amount != "9007199254740993.1200" || blob != "00FF" ||
+			(value.Valid != (i%3 != 0)) || i%3 == 1 && value.String != "" || i%3 == 2 && value.String != "NULL" {
+			t.Fatalf("Parquet lost an exact native field in result row %d", i)
+		}
+		i++
+	}
+	if err := rows.Err(); err != nil || i != 4700 {
+		t.Fatal("Parquet contains incomplete result data", err)
 	}
 }

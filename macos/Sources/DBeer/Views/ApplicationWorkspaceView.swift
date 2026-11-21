@@ -838,6 +838,9 @@ struct SQLDocumentPane: View {
                         Menu("Run to File") {
                             Button("JSON…") { perform(.runToJSON) }.disabled(!canPerform(.runToJSON))
                             Button("CSV…") { perform(.runToCSV) }.disabled(!canPerform(.runToCSV))
+                            if workspace.canRunToFile(document, format: "parquet") {
+                                Button("Parquet…") { perform(.runToParquet) }.disabled(!canPerform(.runToParquet))
+                            }
                         }
                     } else {
                         Button("Back to Previous Table View") {
@@ -862,6 +865,9 @@ struct SQLDocumentPane: View {
                 Menu("Run to File") {
                     Button("JSON…") { perform(.runToJSON) }
                     Button("CSV…") { perform(.runToCSV) }
+                    if workspace.canRunToFile(document, format: "parquet") {
+                        Button("Parquet…") { perform(.runToParquet) }
+                    }
                 }.fixedSize().controlHover().disabled(!canPerform(.runToJSON))
                     .accessibilityIdentifier("runToFile")
             }

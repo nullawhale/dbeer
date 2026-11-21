@@ -146,6 +146,9 @@ func (destination ExportDestination) Valid() bool {
 }
 
 func (request ExportRequest) Valid() bool {
+	if request.Format == "parquet" {
+		return request.ValidForDuckDBParquet()
+	}
 	if request.Format == "csv" && request.NullMarker != nil && *request.NullMarker == "" {
 		return false
 	}

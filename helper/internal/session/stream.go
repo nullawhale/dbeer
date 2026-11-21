@@ -470,7 +470,8 @@ func runExecution(ctx context.Context, physical adapter.Session, command protoco
 	}
 	var file *exportfile.Writer
 	anchored := command.Export != nil && duckDBRunToFileSupported(physical)
-	if command.Export != nil {
+	parquet := command.Export != nil && command.Export.Format == "parquet"
+	if command.Export != nil && !parquet {
 		var err error
 		if anchored {
 			file, err = exportfile.NewDuckDBRunToFile(*command.Export)
@@ -487,12 +488,24 @@ func runExecution(ctx context.Context, physical adapter.Session, command protoco
 		stopCleanup := file.CancelOn(ctx)
 		defer stopCleanup()
 		sinks = append(sinks, file)
-		if command.Stream {
-			sinks = append(sinks, &exportProgressSink{ctx: ctx, credit: credit})
-		}
 	}
-	response := streaming.ExecuteWithSink(ctx, command, sinks)
-	if anchored && response.Type == "error" {
+	if command.Export != nil && command.Stream {
+		sinks = append(sinks, &exportProgressSink{ctx: ctx, credit: credit})
+	}
+	var response protocol.Response
+	if parquet {
+		export, supported := physical.(duckDBParquetExporter)
+		if !supported || !duckDBExportSupported(physical, *command.Export) {
+			response = rejectedCommand(command, "capability", "This Parquet export requires an ordinary read-only DuckDB owner.")
+			response.Connected, response.TransactionStatus = true, physical.TransactionStatus()
+			response.ExportPublication = "notPublished"
+		} else {
+			response = export.ExecuteToParquet(ctx, command, sinks)
+		}
+	} else {
+		response = streaming.ExecuteWithSink(ctx, command, sinks)
+	}
+	if anchored && file != nil && response.Type == "error" {
 		if response.SQLNotExecuted || response.SQLCompleted {
 			response.ExportPublication = "notPublished"
 		}

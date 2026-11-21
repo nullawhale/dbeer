@@ -21,6 +21,7 @@ const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 const DuckDBExplainCapability = "duckdbExplainV1"
 const DuckDBStructureCreateCapability = "duckdbStructureCreateV1"
 const DuckDBRunToFileCapability = "duckdbRunToFileV1"
+const DuckDBParquetRunToFileCapability = "duckdbParquetRunToFileV1"
 const DuckDBBrowseFiltersCapability = "duckdbBrowseFiltersV1"
 const DuckDBIndexCatalogCapability = "duckdbIndexCatalogV1"
 const DuckDBBrowseFilterValueBytes = 1 << 20
@@ -28,10 +29,20 @@ const DuckDBSchemaComparisonCapability = "duckdbSchemaComparisonV1"
 const DuckDBSchemaBundleCapability = "duckdbSchemaBundleV1"
 
 func (request ExportRequest) ValidForDuckDBRunToFile() bool {
+	return request.Format != "parquet" && request.Valid() &&
+		(request.Format != "json" || request.NullMarker == nil) && request.validDuckDBNewExport()
+}
+
+func (request ExportRequest) ValidForDuckDBParquet() bool {
+	return request.Format == "parquet" && request.NullMarker == nil && request.validDuckDBNewExport()
+}
+
+func (request ExportRequest) validDuckDBNewExport() bool {
 	destination := request.Destination
-	if !request.Valid() || !utf8.ValidString(request.Path) || filepath.Clean(request.Path) != request.Path ||
+	if !filepath.IsAbs(request.Path) || len(request.Path) > 4096 || strings.ContainsRune(request.Path, 0) ||
+		!utf8.ValidString(request.Path) || filepath.Clean(request.Path) != request.Path ||
 		filepath.Ext(request.Path) != "."+request.Format || filepath.Base(request.Path) == "."+request.Format ||
-		request.Format == "json" && request.NullMarker != nil || destination == nil || destination.Exists || destination.ParentIdentity == nil {
+		destination == nil || !destination.Valid() || destination.Exists || destination.ParentIdentity == nil {
 		return false
 	}
 	device, inode, ok := strings.Cut(*destination.ParentIdentity, ":")

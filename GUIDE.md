@@ -70,7 +70,10 @@ When DuckDB completes a query without returning an operator profile, **Raw
 Plan** shows the native response and DBeer leaves the timing fields empty.
 
 On an ordinary read-only DuckDB SQL tab, use **Run to File** to save every
-row from one query as CSV or JSON. Choose a new local `.csv` or `.json` path.
+row from one query as CSV, JSON or Parquet. Choose a new local path with the
+corresponding extension. For Parquet, use an unparameterized query with up to
+64 distinctly named BIGINT, DECIMAL, BLOB or VARCHAR columns. The Parquet
+limit is 100,000 rows or 64 MiB of typed values.
 The result grid still shows its bounded preview. DBeer publishes the file
 after the query and export finish successfully. If the destination is occupied
 or changes before publication, choose a different path and run again.

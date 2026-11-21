@@ -120,6 +120,7 @@ private struct WorkspaceCommands: Commands {
             Menu("Run to File") {
                 commandItem(.runToJSON)
                 commandItem(.runToCSV)
+                commandItem(.runToParquet)
             }
             commandItem(.stop)
             Divider()

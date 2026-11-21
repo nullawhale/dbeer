@@ -39,6 +39,17 @@ func NewBinaryWriterContext(ctx context.Context, path string, expected protocol.
 	}
 	return &BinaryWriter{writer: &Writer{file: f, destination: d, temporaryInfo: info, digest: sha256.New(), request: protocol.ExportRequest{Path: path}}}, nil
 }
+func NewDuckDBParquetWriter(request protocol.ExportRequest) (*BinaryWriter, error) {
+	if !request.ValidForDuckDBParquet() {
+		return nil, ErrInvalidRequest
+	}
+	writer, err := newDuckDBExclusiveWriter(request)
+	if err != nil {
+		return nil, err
+	}
+	return &BinaryWriter{writer: writer}, nil
+}
+
 func (w *BinaryWriter) Write(data []byte) (int, error) {
 	if err := w.writer.write(data); err != nil {
 		return 0, err
@@ -47,6 +58,9 @@ func (w *BinaryWriter) Write(data []byte) (int, error) {
 }
 func (w *BinaryWriter) Abort() { w.writer.Abort() }
 func (w *BinaryWriter) Publish(ctx context.Context) error {
+	if w.writer.exclusive != nil {
+		return w.writer.publishFile(ctx)
+	}
 	w.writer.publishMu.Lock()
 	defer w.writer.publishMu.Unlock()
 	if w.writer.published.Load() {

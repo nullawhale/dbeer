@@ -55,7 +55,7 @@ type Writer struct {
 func New(request protocol.ExportRequest) (*Writer, error) { return NewWithNative(request, false) }
 
 func NewWithNative(request protocol.ExportRequest, native bool) (*Writer, error) {
-	if !request.Valid() {
+	if !request.Valid() || request.Format == "parquet" {
 		return nil, ErrInvalidRequest
 	}
 	destination, err := captureDestination(request.Path)
@@ -89,6 +89,17 @@ func NewWithNative(request protocol.ExportRequest, native bool) (*Writer, error)
 // NewDuckDBRunToFile uses the standard exact stream serialization and an
 // anchored no-replace destination selected by the ordinary local owner.
 func NewDuckDBRunToFile(request protocol.ExportRequest) (*Writer, error) {
+	if !request.ValidForDuckDBRunToFile() {
+		return nil, ErrInvalidRequest
+	}
+	writer, err := newDuckDBExclusiveWriter(request)
+	if err != nil {
+		return nil, err
+	}
+	return writer.start()
+}
+
+func newDuckDBExclusiveWriter(request protocol.ExportRequest) (*Writer, error) {
 	destination, file, err := newExclusiveExport(request)
 	if err != nil {
 		return nil, err
@@ -99,7 +110,7 @@ func NewDuckDBRunToFile(request protocol.ExportRequest) (*Writer, error) {
 		writer.Abort()
 		return nil, ErrIO
 	}
-	return writer.start()
+	return writer, nil
 }
 
 func (writer *Writer) start() (*Writer, error) {
@@ -352,6 +363,17 @@ func (writer *Writer) CommitContext(ctx context.Context) error {
 	} else if err := writer.write([]byte("]}")); err != nil {
 		writer.Abort()
 		return err
+	}
+	return writer.publishFile(ctx)
+}
+
+func (writer *Writer) publishFile(ctx context.Context) error {
+	if writer.published.Load() {
+		return nil
+	}
+	if ctx.Err() != nil {
+		writer.Abort()
+		return ErrCancelled
 	}
 	if writer.file.Sync() != nil {
 		writer.Abort()

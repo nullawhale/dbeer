@@ -29,6 +29,8 @@
   read-only query tab. Retain raw native output when profiling has no operator tree.
 - Run a read-only DuckDB query to a new CSV or JSON file with all rows and exact
   supported values, independent of the grid's display limit.
+- Run an eligible read-only DuckDB query to a new verified Parquet file with
+  all rows within the export limits.
 - Export eligible DuckDB tables as a logical Parquet backup with a typed
   manifest. Publish the folder after a private native import verifies it.
 - Compare supported schema facts across two read-only DuckDB files with

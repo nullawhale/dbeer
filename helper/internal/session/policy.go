@@ -114,7 +114,7 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 		}
 		operation := command.Operations[0]
 		if operation.Export != nil && (operation.Type != "execute" || operation.Parameters != nil ||
-			len(sessions) == 0 || !policy.ReadOnly || !duckDBRunToFileSupported(sessions[0]) || !operation.Export.ValidForDuckDBRunToFile()) {
+			len(sessions) == 0 || !policy.ReadOnly || !duckDBExportSupported(sessions[0], *operation.Export)) {
 			return protocol.ErrorResponse(command, "capability", "DuckDB Run to File requires its ordinary read-only owner and a new destination.")
 		}
 		if hasDuckDBParameterIntent(command) && (len(sessions) == 0 || !policy.ReadOnly || !duckDBTypedParametersSupported(sessions[0])) {
@@ -157,6 +157,9 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 		}
 	}
 	for _, operation := range command.Operations {
+		if engine != "duckdb" && operation.Export != nil && operation.Export.Format == "parquet" {
+			return protocol.ErrorResponse(command, "capability", "This Parquet export requires an ordinary read-only DuckDB owner.")
+		}
 		if operation.Type == "command.execute" {
 			if len(sessions) == 0 {
 				return rejectedCommand(command, "capability", "Native commands are unavailable for this adapter.")
