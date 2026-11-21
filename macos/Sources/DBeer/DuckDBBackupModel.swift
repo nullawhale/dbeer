@@ -1,6 +1,20 @@
 import Foundation
 import SwiftUI
 
+enum DuckDBBackupKind: String, Sendable {
+    case file = "duckdb.backup"
+    case logical = "duckdb.logicalBackup"
+
+    var capability: String {
+        switch self {
+        case .file: DuckDBBackupRequest.capability
+        case .logical: "duckdbLogicalBackupV1"
+        }
+    }
+
+    var terminal: String { rawValue + ".result" }
+}
+
 struct DuckDBBackupRequest: Codable, Equatable, Sendable {
     static let capability = "duckdbPhysicalBackupV1"
     let path: String
@@ -8,6 +22,14 @@ struct DuckDBBackupRequest: Codable, Equatable, Sendable {
     var valid: Bool {
         path.hasPrefix("/") && !path.hasPrefix("//") && path.utf8.count <= 32_768 &&
             !path.contains("\0") && path != "/"
+    }
+
+    func valid(for kind: DuckDBBackupKind) -> Bool {
+        guard valid else { return false }
+        if kind == .file { return true }
+        return path.split(separator: "/", omittingEmptySubsequences: false).dropFirst().allSatisfy {
+            !$0.isEmpty && $0 != "." && $0 != ".."
+        }
     }
 }
 
@@ -20,14 +42,17 @@ final class DuckDBBackupModel: ObservableObject, Identifiable {
     let id = UUID()
     let source: String
     let destination: String
+    let kind: DuckDBBackupKind
     @Published private(set) var status: Status = .ready
     private let runtime: WorkspaceModel
     private let sourceIsCurrent: @MainActor () -> Bool
 
-    init(source: String, destination: String, runtime: WorkspaceModel, sourceIsCurrent: @escaping @MainActor () -> Bool) {
+    init(source: String, destination: String, runtime: WorkspaceModel, kind: DuckDBBackupKind = .file,
+         sourceIsCurrent: @escaping @MainActor () -> Bool) {
         self.source = source
         self.destination = destination
         self.runtime = runtime
+        self.kind = kind
         self.sourceIsCurrent = sourceIsCurrent
     }
 
@@ -36,13 +61,13 @@ final class DuckDBBackupModel: ObservableObject, Identifiable {
     func start() async {
         guard status == .ready else { return }
         let request = DuckDBBackupRequest(path: destination)
-        guard request.valid, runtime.canBackUpDuckDB, sourceIsCurrent() else {
+        guard request.valid(for: kind), runtime.canBackUpDuckDB(kind), sourceIsCurrent() else {
             status = .failed("The selected DuckDB connection or destination is unavailable.")
             return
         }
         status = .copying
-        let completion = await runtime.run(backup: request)
-        if completion?.reply?.type == "duckdb.backup.result" {
+        let completion = await runtime.run(backup: request, backupKind: kind)
+        if completion?.reply?.type == kind.terminal {
             status = .saved
             return
         }

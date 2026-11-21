@@ -62,6 +62,7 @@ type Command struct {
 	Transfer                 *TransferRequest                 `json:"transfer,omitempty"`
 	DatabaseTools            *DatabaseToolsRequest            `json:"databaseTools,omitempty"`
 	DuckDBBackup             *DuckDBBackupRequest             `json:"duckdbBackup,omitempty"`
+	DuckDBLogicalBackup      *DuckDBBackupRequest             `json:"duckdbLogicalBackup,omitempty"`
 	TableImport              *TableImportRequest              `json:"tableImport,omitempty"`
 	Structure                *tableedit.Request               `json:"structure,omitempty"`
 	PreparedExplainSQL       string                           `json:"-"`
@@ -437,7 +438,7 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 		command.Insert = &request
-	case "duckdb.backup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.status", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "cancel", "disconnect", "stream.ack", "changes.preview", "changes.apply", "operation.assess":
+	case "duckdb.backup", "duckdb.logicalBackup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.status", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "cancel", "disconnect", "stream.ack", "changes.preview", "changes.apply", "operation.assess":
 		allowed["sessionId"] = true
 		if !stringField(fields, "sessionId", &command.SessionID) || !ValidID(command.SessionID) {
 			return command, failure
@@ -448,13 +449,21 @@ func ParseCommand(frame []byte) (Command, error) {
 				return command, failure
 			}
 		}
-		if command.Type == "duckdb.backup" {
+		switch command.Type {
+		case "duckdb.backup":
 			allowed["duckdbBackup"] = true
 			request, ok := parseDuckDBBackup(fields["duckdbBackup"])
 			if !ok {
 				return command, failure
 			}
 			command.DuckDBBackup = &request
+		case "duckdb.logicalBackup":
+			allowed["duckdbLogicalBackup"] = true
+			request, ok := parseDuckDBBackup(fields["duckdbLogicalBackup"])
+			if !ok || !request.ValidLogical() {
+				return command, failure
+			}
+			command.DuckDBLogicalBackup = &request
 		}
 		if command.Type == "stream.ack" {
 			allowed["sequence"] = true
@@ -603,7 +612,7 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 	}
-	if (command.DuckDBBackup != nil || command.NativeCommand != nil || command.Operations != nil || command.ResultValues != "" || command.SchemaComparison != nil || command.Catalog != nil && command.Catalog.HasNativeValue() || command.Connection != nil && command.Connection.DuckDB != nil) && !JSONUnicodeValid(frame) {
+	if (command.DuckDBBackup != nil || command.DuckDBLogicalBackup != nil || command.NativeCommand != nil || command.Operations != nil || command.ResultValues != "" || command.SchemaComparison != nil || command.Catalog != nil && command.Catalog.HasNativeValue() || command.Connection != nil && command.Connection.DuckDB != nil) && !JSONUnicodeValid(frame) {
 		failure.RequestID, failure.SessionID, failure.QueryID = "", "", ""
 		return Command{}, failure
 	}
@@ -1137,7 +1146,7 @@ func (response Response) MarshalJSON() ([]byte, error) {
 		}
 		fields["capabilities"] = capabilities
 	case "sqlite.create.result", "duckdb.create.result", "query.started", "disconnect.ack", "shutdown.ack":
-	case "duckdb.backup.result":
+	case "duckdb.backup.result", "duckdb.logicalBackup.result":
 		if !ValidID(response.RequestID) || !ValidID(response.SessionID) || !ValidID(response.QueryID) ||
 			!response.Connected || response.TransactionStatus != "idle" || response.OutcomeUnknown {
 			return nil, errors.New("invalid DuckDB file backup response")

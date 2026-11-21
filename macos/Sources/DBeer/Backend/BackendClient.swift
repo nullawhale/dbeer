@@ -100,6 +100,7 @@ actor BackendClient {
     private var ready = false
     private var duckDBCreateSupported = false
     private var duckDBBackupSupported = false
+    private var duckDBLogicalBackupSupported = false
     private var duckDBReadOnlySupported = false
     private var duckDBReviewedWritesSupported = false
     private var duckDBAgentFileIdentitySupported = false
@@ -1515,17 +1516,20 @@ actor BackendClient {
             }
             guard duckDBAgentFileIdentitySupported else { throw BackendRequestError.unsupportedDuckDBAgentSharing }
         }
-        if command.type == "duckdb.backup" {
-            guard duckDBBackupSupported, let session = command.sessionId, let query = command.queryId,
+        if let kind = DuckDBBackupKind(rawValue: command.type) {
+            let supported = kind == .file ? duckDBBackupSupported : duckDBLogicalBackupSupported
+            let backup = kind == .file ? command.duckdbBackup : command.duckdbLogicalBackup
+            guard supported, let session = command.sessionId, let query = command.queryId,
                   sessionEngines[session] == .duckdb,
-                  sessionCapabilities[session]?.contains(DuckDBBackupRequest.capability) == true,
-                  let backup = command.duckdbBackup, backup.valid,
+                  sessionCapabilities[session]?.contains(kind.capability) == true,
+                  let backup, backup.valid(for: kind),
                   command == BackendCommand(type: command.type, requestId: command.requestId, sessionId: session,
-                                            queryId: query, duckdbBackup: backup) else {
+                                            queryId: query, duckdbBackup: kind == .file ? backup : nil,
+                                            duckdbLogicalBackup: kind == .logical ? backup : nil) else {
                 throw BackendRequestError.invalidCommand
             }
             if Task.isCancelled { throw BackendRequestError.cancelledBeforeDispatch }
-        } else if command.duckdbBackup != nil {
+        } else if command.duckdbBackup != nil || command.duckdbLogicalBackup != nil {
             throw BackendRequestError.invalidCommand
         }
         if let session = command.sessionId, sessionEngines[session] == .duckdb {
@@ -1726,6 +1730,9 @@ actor BackendClient {
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
             capabilities.contains(DuckDBAgentFileIdentity.capability) == expectsAgentIdentity &&
             (!capabilities.contains(DuckDBBackupRequest.capability) || (duckDBBackupSupported && !expectsAgentIdentity && !reviewedWrites)) &&
+            (!capabilities.contains(DuckDBBackupKind.logical.capability) ||
+                (duckDBLogicalBackupSupported && !expectsAgentIdentity && !reviewedWrites &&
+                 connection?.sessionPurpose == nil && connection?.policy.readOnly == true && reply.transactionStatus == .idle)) &&
             (!capabilities.contains(DuckDBRunToFileAdmission.capability) ||
                 (supportsDuckDBRunToFile() && !expectsAgentIdentity && !reviewedWrites && capabilities.contains(NativeValue.capability) &&
                  connection?.sessionPurpose == nil && connection?.policy.readOnly == true && reply.transactionStatus == .idle)) &&
@@ -1798,7 +1805,7 @@ actor BackendClient {
             fail(BackendTransportError(.invalidMessage))
             return
         }
-        if reply.type == "query.started", (["execute", "command.execute", "explain.run", "monitor.snapshot", "monitor.schema", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply", "duckdb.backup"].contains(command.type) || command.type.hasPrefix("structure.") || command.type.hasPrefix("import.") || command.type.hasPrefix("tuning.")), !request.started {
+        if reply.type == "query.started", (["execute", "command.execute", "explain.run", "monitor.snapshot", "monitor.schema", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply"].contains(command.type) || DuckDBBackupKind(rawValue: command.type) != nil || command.type.hasPrefix("structure.") || command.type.hasPrefix("import.") || command.type.hasPrefix("tuning.")), !request.started {
             request.started = true
             pending[reply.requestId] = request
             request.onEvent?(reply)
@@ -1989,6 +1996,7 @@ actor BackendClient {
         if reply.type == "hello.ack" {
             duckDBCreateSupported = reply.capabilities?.contains(duckDBCreateCapability) == true
             duckDBBackupSupported = reply.capabilities?.contains(DuckDBBackupRequest.capability) == true
+            duckDBLogicalBackupSupported = reply.capabilities?.contains(DuckDBBackupKind.logical.capability) == true
             duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
             duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
@@ -2289,6 +2297,9 @@ actor BackendClient {
     @inline(never)
     private func validateOwnedTerminalPayload(_ reply: BackendMessage, request: Pending) throws {
         let command = request.command
+        if command.type == DuckDBBackupKind.logical.rawValue, reply.type != "error", !request.started {
+            throw BackendTransportError(.invalidMessage)
+        }
         if let session = command.sessionId, sessionEngines[session] == .duckdb {
             try validateDuckDBBrowseSource(reply, command: command, capabilities: sessionCapabilities[session] ?? [])
         }
@@ -3604,7 +3615,7 @@ actor BackendClient {
         pending.removeAll()
         for request in requests {
             var contextualError = error
-            contextualError.outcomeUnknown = ["execute", "command.execute", "explain.run", "catalog", "changes.apply", "structure.apply", "structure.migration.apply", "structure.physical.apply", "import.apply", "transfer.apply", "dbtools.start", "duckdb.create", "duckdb.backup"].contains(request.command.type)
+            contextualError.outcomeUnknown = ["execute", "command.execute", "explain.run", "catalog", "changes.apply", "structure.apply", "structure.migration.apply", "structure.physical.apply", "import.apply", "transfer.apply", "dbtools.start", "duckdb.create"].contains(request.command.type) || DuckDBBackupKind(rawValue: request.command.type) != nil
             request.continuation.resume(throwing: contextualError)
         }
     }

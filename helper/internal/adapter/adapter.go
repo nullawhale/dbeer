@@ -5,6 +5,7 @@ package adapter
 
 import (
 	"context"
+	"errors"
 
 	"dbeer/helper/internal/protocol"
 )
@@ -62,6 +63,13 @@ func DeliverNativeRow(sink ResultSink, index int, values []protocol.NativeValue)
 type DuckDBBackupSession interface {
 	BackupDuckDBFile(context.Context, string) (publicationUnknown bool, err error)
 }
+
+// DuckDBLogicalBackupSession verifies a private native restore before publishing its generated directory.
+type DuckDBLogicalBackupSession interface {
+	BackupDuckDBLogical(context.Context, string) (publicationUnknown bool, err error)
+}
+
+var ErrDuckDBLogicalScope = errors.New("This DuckDB catalog is outside the reviewed logical backup scope. A physical DuckDB backup preserves its objects and metadata.")
 
 type StreamingSession interface {
 	ExecuteWithSink(context.Context, protocol.Command, ResultSink) protocol.Response

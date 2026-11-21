@@ -1079,24 +1079,26 @@ final class ApplicationWorkspace: ObservableObject {
         Task { await model.close(); if dataTransfer?.id == model.id { dataTransfer = nil } }
     }
 
-    func canBackUpDuckDB(_ profile: SavedConnection) -> Bool {
-        canManageWorkspace && duckDBBackup == nil && services[profile.id]?.canBackUpDuckDB == true &&
+    func canBackUpDuckDB(_ profile: SavedConnection, kind: DuckDBBackupKind = .file) -> Bool {
+        canManageWorkspace && duckDBBackup == nil && services[profile.id]?.canBackUpDuckDB(kind) == true &&
             services[profile.id]?.duckdb == profile.duckdb &&
             library.savedConnections.first(where: { $0.id == profile.id }) == profile
     }
 
-    func showDuckDBBackup(_ profile: SavedConnection) {
-        guard canBackUpDuckDB(profile), let runtime = services[profile.id], let owner = runtime.sessionId else { return }
+    func showDuckDBBackup(_ profile: SavedConnection, kind: DuckDBBackupKind = .file) {
+        guard canBackUpDuckDB(profile, kind: kind), let runtime = services[profile.id], let owner = runtime.sessionId else { return }
         let panel = NSSavePanel()
-        if let fileType = UTType(filenameExtension: "duckdb") {
+        if kind == .file, let fileType = UTType(filenameExtension: "duckdb") {
             panel.allowedContentTypes = [fileType]
         }
-        let basename = profile.duckdb.map { URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent }
-        panel.nameFieldStringValue = (basename ?? "database") + "-backup.duckdb"
-        panel.message = "Save a standalone backup to a new file."
+        let basename = profile.duckdb.map { URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent } ?? "database"
+        panel.nameFieldStringValue = basename + (kind == .file ? "-backup.duckdb" : "-logical-backup")
+        panel.message = kind == .file ? "Save a standalone backup to a new file." :
+            "Save schema and Parquet data to a new folder. DBeer verifies a private restore before saving the backup."
         guard panel.runModal() == .OK, let destination = panel.url,
-              canBackUpDuckDB(profile), services[profile.id] === runtime, runtime.sessionId == owner else { return }
-        duckDBBackup = DuckDBBackupModel(source: profile.name, destination: destination.path, runtime: runtime) { [weak self, weak runtime] in
+              canBackUpDuckDB(profile, kind: kind), services[profile.id] === runtime, runtime.sessionId == owner else { return }
+        duckDBBackup = DuckDBBackupModel(source: profile.name, destination: destination.path, runtime: runtime,
+                                        kind: kind) { [weak self, weak runtime] in
             guard let self, let runtime else { return false }
             return self.services[profile.id] === runtime && runtime.sessionId == owner &&
                 self.library.savedConnections.first(where: { $0.id == profile.id }) == profile

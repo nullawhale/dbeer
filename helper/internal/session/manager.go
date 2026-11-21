@@ -83,7 +83,7 @@ func (manager *Manager) Submit(command protocol.Command) bool {
 }
 
 func (manager *Manager) markPending(command protocol.Command) {
-	if strings.HasPrefix(command.Type, "tuning.") || (command.Type == "monitor.snapshot" || command.Type == "monitor.schema") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "catalog" || isCatalogMetadata(command.Type) || command.Type == "changes.preview" || command.Type == "changes.apply" || isStructure(command.Type) || isImport(command.Type) || command.Type == "duckdb.backup" {
+	if strings.HasPrefix(command.Type, "tuning.") || (command.Type == "monitor.snapshot" || command.Type == "monitor.schema") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "catalog" || isCatalogMetadata(command.Type) || command.Type == "changes.preview" || command.Type == "changes.apply" || isStructure(command.Type) || isImport(command.Type) || isDuckDBFileBackup(command.Type) {
 		manager.controlMu.Lock()
 		manager.pendingQueries[command.QueryID] = pendingQuery{sessionID: command.SessionID}
 		manager.controlMu.Unlock()
@@ -126,6 +126,9 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	case "duckdb.backup":
 		_, ok := physical.(adapter.DuckDBBackupSession)
 		return ok && command.DuckDBBackup != nil && command.DuckDBBackup.Valid()
+	case "duckdb.logicalBackup":
+		_, ok := physical.(adapter.DuckDBLogicalBackupSession)
+		return ok && command.DuckDBLogicalBackup != nil && command.DuckDBLogicalBackup.ValidLogical()
 	case "changes.preview", "changes.apply":
 		changes, ok := physical.(adapter.DuckDBReviewedChangesSession)
 		return ok && changes.SupportsReviewedChanges() && command.Changes != nil
@@ -683,6 +686,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBPhysicalBackupCapability)
 						}
+						if _, ok := physical.(adapter.DuckDBLogicalBackupSession); ok && ordinaryDuckDBOwner {
+							response.Capabilities = append(response.Capabilities, protocol.DuckDBLogicalBackupCapability)
+						}
 						if witnessed, ok := physical.(interface{ AgentFileIdentityVerified() bool }); ok &&
 							pending.Connection != nil && pending.Connection.DuckDBFileIdentity != nil && witnessed.AgentFileIdentityVerified() {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBAgentFileIdentityCapability)
@@ -785,7 +791,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			default:
 			}
-			if command.Type == "duckdb.backup" && (!ordinaryDuckDBOwner || txStatus != "idle") {
+			if isDuckDBFileBackup(command.Type) && (!ordinaryDuckDBOwner || txStatus != "idle") {
 				owner.manager.forgetPending(command)
 				response := rejectedCommand(command, "capability", "DuckDB file backup requires an ordinary idle local file owner.")
 				response.Connected, response.TransactionStatus = physical != nil, txStatus
@@ -818,7 +824,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else {
 					response = owner.assess(command, engine, policy, physical)
 				}
-			case "duckdb.backup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply":
+			case "duckdb.backup", "duckdb.logicalBackup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply":
 				if active != nil || len(outgoing) != 0 {
 					owner.manager.forgetPending(command)
 					response = rejectedCommand(command, "busy", "Another operation is in progress in this session.")
@@ -861,7 +867,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else {
 					command.PreparedExplainSQL = owner.takeApprovedExplainSQL()
 					duration := owner.manager.timeout
-					if command.Type == "structure.physical.apply" || command.Type == "duckdb.backup" {
+					if command.Type == "structure.physical.apply" || isDuckDBFileBackup(command.Type) {
 						duration = 30 * time.Minute
 					}
 					ctx, cancel = context.WithTimeout(context.Background(), duration)
@@ -895,6 +901,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						if command.Type == "duckdb.backup" {
 							result <- operation{response: runDuckDBBackup(ctx, physical, command)}
+						} else if command.Type == "duckdb.logicalBackup" {
+							result <- operation{response: runDuckDBLogicalBackup(ctx, physical, command)}
 						} else if engine == "duckdb" && (command.Type == "changes.preview" || command.Type == "changes.apply") {
 							result <- operation{response: physical.(adapter.DuckDBReviewedChangesSession).ReviewedChanges(ctx, command)}
 						} else if strings.HasPrefix(command.Type, "tuning.") {
@@ -915,7 +923,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				}
 			case "cancel":
 				status := "alreadyFinished"
-				if active != nil && (strings.HasPrefix(pending.Type, "tuning.") || (pending.Type == "monitor.snapshot" || pending.Type == "monitor.schema") || pending.Type == "execute" || pending.Type == "command.execute" || pending.Type == "explain.run" || pending.Type == "catalog" || isCatalogMetadata(pending.Type) || pending.Type == "changes.preview" || pending.Type == "changes.apply" || isStructure(pending.Type) || isImport(pending.Type) || pending.Type == "duckdb.backup") && pending.QueryID == command.QueryID {
+				if active != nil && (strings.HasPrefix(pending.Type, "tuning.") || (pending.Type == "monitor.snapshot" || pending.Type == "monitor.schema") || pending.Type == "execute" || pending.Type == "command.execute" || pending.Type == "explain.run" || pending.Type == "catalog" || isCatalogMetadata(pending.Type) || pending.Type == "changes.preview" || pending.Type == "changes.apply" || isStructure(pending.Type) || isImport(pending.Type) || isDuckDBFileBackup(pending.Type)) && pending.QueryID == command.QueryID {
 					cancel()
 					status = "accepted"
 				}

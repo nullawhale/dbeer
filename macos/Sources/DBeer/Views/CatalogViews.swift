@@ -145,6 +145,9 @@ struct ProfileCatalogRow: View {
             menu.addCatalogAction("Backup Database…", enabled: workspace.canBackUpDuckDB(profile)) {
                 workspace.showDuckDBBackup(profile)
             }
+            menu.addCatalogAction("Export Logical Backup…", enabled: workspace.canBackUpDuckDB(profile, kind: .logical)) {
+                workspace.showDuckDBBackup(profile, kind: .logical)
+            }
         }
         if profile.engine == .cassandra {
             menu.addCatalogAction("Cluster Nodes…", enabled: isConnected) {

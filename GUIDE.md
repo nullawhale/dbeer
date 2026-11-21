@@ -79,6 +79,16 @@ open the resulting standalone file with a new DuckDB profile. Stop cancels
 the backup before publication when possible. If publication cannot be verified,
 inspect the destination before retrying.
 
+Use **Export Logical Backup** to save an eligible DuckDB database as a new
+folder containing Parquet files, portable schema and load scripts, and a typed
+manifest. The preview supports up to eight ordinary `main` tables with a
+single BIGINT primary key, up to 16 BIGINT, DECIMAL, VARCHAR or BLOB columns
+per table, and up to 10,000 rows within the aggregate capture limit. DBeer
+verifies a private import against the original schema and exact row values
+before publishing the folder. Sources with views, user types, secondary
+indexes, comments, or unverified definitions are refused. Close other tabs or
+profiles connected to the source file before exporting.
+
 You can also share a DuckDB profile with a connected MCP client. DBeer limits
 the grant to the approved file and allows single read-only SQL queries and
 bounded schema, table and column metadata. The helper verifies that it opened

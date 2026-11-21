@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "command": {
+    "type": "duckdb.logicalBackup",
+    "requestId": "logical-backup-request",
+    "sessionId": "duckdb-read-owner",
+    "queryId": "logical-backup-query",
+    "duckdbLogicalBackup": {"path": "/synthetic/new logical backup"}
+  },
+  "success": {
+    "type": "duckdb.logicalBackup.result",
+    "requestId": "logical-backup-request",
+    "sessionId": "duckdb-read-owner",
+    "queryId": "logical-backup-query",
+    "connected": true,
+    "transactionStatus": "idle"
+  },
+  "unknown": {
+    "type": "error",
+    "requestId": "logical-backup-request",
+    "sessionId": "duckdb-read-owner",
+    "queryId": "logical-backup-query",
+    "category": "file",
+    "message": "The DuckDB logical backup may have been published. Inspect the selected destination before trying again.",
+    "connected": true,
+    "transactionStatus": "idle",
+    "outcomeUnknown": true
+  }
+}

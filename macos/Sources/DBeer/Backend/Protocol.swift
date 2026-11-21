@@ -378,6 +378,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
     var tableImport: TableImportRequest?
     var databaseTools: DatabaseToolsRequest?
     var duckdbBackup: DuckDBBackupRequest? = nil
+    var duckdbLogicalBackup: DuckDBBackupRequest? = nil
     var transfer: DataTransferRequest?
     var schemaObservation: SchemaObservationRequest?
     var nativeCommand: NativeCommand? = nil
@@ -419,9 +420,9 @@ struct BackendCommand: Codable, Sendable, Equatable {
         Self(type: "sqlite.create", requestId: UUID().uuidString, connection: connection)
     }
 
-    static func duckDBBackup(sessionId: String, queryId: String, request: DuckDBBackupRequest) -> Self {
-        Self(type: "duckdb.backup", requestId: UUID().uuidString, sessionId: sessionId,
-             queryId: queryId, duckdbBackup: request)
+    static func duckDBBackup(sessionId: String, queryId: String, request: DuckDBBackupRequest, kind: DuckDBBackupKind = .file) -> Self {
+        Self(type: kind.rawValue, requestId: UUID().uuidString, sessionId: sessionId, queryId: queryId,
+             duckdbBackup: kind == .file ? request : nil, duckdbLogicalBackup: kind == .logical ? request : nil)
     }
 
     static func duckDBCreate(_ connection: ConnectionSettings) -> Self {
@@ -524,7 +525,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
         case "connect": "connect.result"
         case "sqlite.create": "sqlite.create.result"
         case "duckdb.create": "duckdb.create.result"
-        case "duckdb.backup": "duckdb.backup.result"
+        case "duckdb.backup", "duckdb.logicalBackup": type + ".result"
         case "execute", "command.execute", "catalog", "changes.preview", "changes.apply": "query.result"
         case "catalog.page", "catalog.batch", "catalog.close": type + ".result"
         case "explain.run": "explain.result"
@@ -805,7 +806,7 @@ struct BackendMessage: Codable, Sendable, Equatable {
                 streamed == nil && source == nil && transfer?.valid == true
         case "sqlite.create.result": return sessionId == nil && queryId == nil
         case "duckdb.create.result": return validDuckDBCreationTerminal
-        case "duckdb.backup.result":
+        case "duckdb.backup.result", "duckdb.logicalBackup.result":
             return sessionId != nil && queryId != nil &&
                 self == BackendMessage(type: type, requestId: requestId, sessionId: sessionId, queryId: queryId,
                                        transactionStatus: .idle, connected: true)

@@ -6,14 +6,14 @@ struct DuckDBBackupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("DuckDB Backup").font(.headline)
+            Text(model.kind == .file ? "DuckDB Backup" : "DuckDB Logical Backup").font(.headline)
             LabeledContent("Source", value: model.source)
             LabeledContent("Destination") {
                 Text(model.destination).textSelection(.enabled)
             }
             switch model.status {
             case .ready, .copying:
-                ProgressView("Copying and verifying the backup…")
+                ProgressView(model.kind == .file ? "Copying and verifying the backup…" : "Exporting and verifying a restore…")
             case .stopping:
                 ProgressView("Stopping the backup…")
             case .saved:

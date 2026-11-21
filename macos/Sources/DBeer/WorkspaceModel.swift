@@ -185,10 +185,12 @@ final class WorkspaceModel: ObservableObject {
         return "\(user)@\(host):\(port)/\(database)"
     }
 
-    var canBackUpDuckDB: Bool {
+    var canBackUpDuckDB: Bool { canBackUpDuckDB(.file) }
+
+    func canBackUpDuckDB(_ kind: DuckDBBackupKind) -> Bool {
         guard !stopping, !isExecuting, sessionId != nil, connectionState == .connected,
-              engine == .duckdb, policy.readOnly, duckdb?.reviewedWrites != true,
-              capabilities.contains(DuckDBBackupRequest.capability),
+              engine == .duckdb, policy.readOnly, duckdb?.reviewedWrites != true, transactionStatus == .idle,
+              capabilities.contains(kind.capability),
               case .ready = state else { return false }
         return true
     }
@@ -623,8 +625,8 @@ final class WorkspaceModel: ObservableObject {
     func run(sql commandSQL: String? = nil, catalog: CatalogRequest? = nil, export: ExportRequest? = nil,
              authorization: String? = nil, explain: ExplainRequest? = nil,
              parameters: [QueryParameterBinding]? = nil, tuning: BackendCommand? = nil, collectedExplain: Bool = false, ownedQueryID: String? = nil, captureAdmission: ExplainCollectorAdmission? = nil,
-             backup: DuckDBBackupRequest? = nil) async -> QueryCompletion? {
-        guard (backup == nil ? canRun : canBackUpDuckDB), let sessionId, let helper else { return nil }
+             backup: DuckDBBackupRequest? = nil, backupKind: DuckDBBackupKind = .file) async -> QueryCompletion? {
+        guard (backup == nil ? canRun : canBackUpDuckDB(backupKind)), let sessionId, let helper else { return nil }
         if tuning == nil && !collectedExplain { tuningOperationEpoch = UUID() }
         let queryId = tuning?.queryId ?? ownedQueryID ?? UUID().uuidString
         let generation = helperGeneration
@@ -634,7 +636,7 @@ final class WorkspaceModel: ObservableObject {
             command = tuning
         } else if let explain { command = .explain(sessionId: sessionId, queryId: queryId, request: explain) }
         else if let catalog { command = .catalog(sessionId: sessionId, queryId: queryId, request: catalog) }
-        else if let backup { command = .duckDBBackup(sessionId: sessionId, queryId: queryId, request: backup) }
+        else if let backup { command = .duckDBBackup(sessionId: sessionId, queryId: queryId, request: backup, kind: backupKind) }
         else if let export { command = .runToFile(sessionId: sessionId, queryId: queryId, sql: commandSQL ?? sql, export: export) }
         else { command = .execute(sessionId: sessionId, queryId: queryId, sql: commandSQL ?? sql) }
         command.authorization = authorization
