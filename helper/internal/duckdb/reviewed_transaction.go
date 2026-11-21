@@ -25,12 +25,12 @@ var (
 	errReviewedWriteCount   = errors.New("The reviewed statement did not prove exactly one affected row.")
 )
 
-type reviewedWriteKind uint8
+type reviewedWriteKind string
 
 const (
-	reviewedInsert reviewedWriteKind = iota + 1
-	reviewedUpdate
-	reviewedDelete
+	reviewedInsert reviewedWriteKind = "insert"
+	reviewedUpdate reviewedWriteKind = "update"
+	reviewedDelete reviewedWriteKind = "delete"
 )
 
 type reviewedWriteTarget struct{ Catalog, Schema, Table, Key, Value string }

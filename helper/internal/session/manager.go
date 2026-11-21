@@ -681,7 +681,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
 								return capability == protocol.DuckDBReadOnlyCapability || capability == "serverReadOnly"
 							})
-							response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedWriteCapability, "gridEditing")
+							response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, "gridEditing")
 						}
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBPhysicalBackupCapability)

@@ -10,6 +10,7 @@ struct DataGridView: View {
     private var showingColumns = SwiftUI.State(initialValue: false)
     private var showingIncoming = SwiftUI.State(initialValue: false)
     private var showingRowDetails = SwiftUI.State(initialValue: false)
+    private var insertingDuckDBRow = SwiftUI.State(initialValue: false)
 
     init(document: SQLDocument, workspace: ApplicationWorkspace, grid: GridDraft, result: BackendMessage? = nil) {
         self.document = document
@@ -120,6 +121,14 @@ struct DataGridView: View {
         .sheet(isPresented: showingIncoming.projectedValue) {
             IncomingRelationsSheet(document: document, workspace: workspace, grid: grid)
         }
+        .sheet(isPresented: insertingDuckDBRow.projectedValue) {
+            DuckDBRowInsertView {
+                insertingDuckDBRow.wrappedValue = false
+            } add: { key, value in
+                guard canEdit, document.grid === grid, workspace.canStartOperation(document) else { return false }
+                return grid.insertDuckDBRow(key: key, value: value)
+            }
+        }
         .sheet(isPresented: Binding(get: { grid.preview != nil }, set: { if !$0 { grid.preview = nil } })) {
             GridSQLPreviewView(result: grid.preview, editingNotice: grid.editingNotice) { grid.preview = nil }
         }
@@ -222,8 +231,11 @@ struct DataGridView: View {
     private var navigationToolbar: some View {
         HStack(spacing: 6) {
             if grid.supportsEditing && grid.supportsRowInsertionAndDeletion {
-                Button("Insert Row") { finishEditing(); grid.insert() }.controlHover().disabled(!canEdit)
-                    .accessibilityIdentifier("gridInsertRow")
+                Button("Insert Row") {
+                    finishEditing()
+                    if grid.isDuckDB { insertingDuckDBRow.wrappedValue = true }
+                    else { grid.insert() }
+                }.controlHover().disabled(!canEdit).accessibilityIdentifier("gridInsertRow")
                 Button("Delete Selected") { finishEditing(); grid.deleteSelected() }.controlHover()
                     .disabled(!canEdit || !grid.canDeleteSelectedRows).accessibilityIdentifier("gridDeleteRows")
             }

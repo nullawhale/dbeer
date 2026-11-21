@@ -5,6 +5,7 @@ package duckdb
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,6 +164,53 @@ func TestDuckDBManagedReviewedChangesUseNativeBrowseAndTypedAcknowledgement(t *t
 	expectManagedValue(t, observer, 3, nil)
 	if again := callReviewedChanges(t, writer, "apply", request); !again.SQLNotExecuted || again.Category != "policy" {
 		t.Fatal("apply replayed a consumed preview")
+	}
+}
+
+func TestDuckDBManagedMixedRowsKeepExactPreviewAndKnownAtomicCommit(t *testing.T) {
+	writer, observer := openManagedChangesFixture(t)
+	managedFixtureSQL(t, writer.conn, `CREATE TABLE "CaseRow" ("Value" BIGINT, "ID" BIGINT, PRIMARY KEY ("id"))`)
+	caseBrowse := managedFixtureBrowse(t, observer, "CaseRow")
+	if caseBrowse.Source == nil || len(caseBrowse.Source.Columns) != 2 || caseBrowse.Source.Columns[1].Name != "ID" ||
+		caseBrowse.Source.Columns[1].PrimaryKey != 1 || !caseBrowse.Source.Columns[0].Editable {
+		t.Fatal("mixed-case native constraint did not resolve to the verified column ordinal")
+	}
+	null := protocol.CellValue{Kind: "null"}
+	const key = "-9223372036854775808"
+	insert := protocol.RowChange{Kind: "insert", Values: []protocol.ColumnAssignment{
+		{Column: "id", Value: duckDBText(key)}, {Column: "n", Value: null},
+	}}
+	delete := protocol.RowChange{Kind: "delete", Original: []protocol.CellValue{null, duckDBText("2")}}
+	max := "9223372036854775807"
+	request := managedFixtureRequest(t, observer, insert, delete,
+		managedFixtureUpdate("1", duckDBText("10"), duckDBText(max)))
+	preview := callReviewedChanges(t, writer, "preview", request)
+	if preview.Type != "query.result" || len(preview.Rows) != 3 || *preview.Rows[0][0] != "insert" || *preview.Rows[1][0] != "delete" ||
+		*preview.Rows[2][0] != "update" || *preview.Rows[0][2] != "[-9223372036854775808,null]" || *preview.Rows[1][2] != "[2,null]" {
+		t.Fatal("mixed preview did not show exact operations and typed bindings")
+	}
+	if result := callReviewedChanges(t, writer, "apply", request); result.AppliedChangeCount == nil || *result.AppliedChangeCount != 3 || !result.SQLCompleted {
+		t.Fatalf("mixed changes did not receive exact commit: %s %s", result.Category, result.Message)
+	}
+	expectManagedValue(t, observer, math.MinInt64, nil)
+	expectManagedValue(t, observer, 1, &max)
+	if result := mustRead(t, observer, `SELECT id FROM "n""rows" WHERE id=2`); result.RowCount != 0 {
+		t.Fatal("the deleted source survived mixed apply")
+	}
+
+	insert.Values[0].Value = duckDBText("3")
+	request = managedFixtureRequest(t, observer, managedFixtureUpdate("1", duckDBText(max), duckDBText("8")), insert)
+	if preview := callReviewedChanges(t, writer, "preview", request); preview.Type != "query.result" {
+		t.Fatal("the duplicate native row fixture did not reach its reviewed preview")
+	}
+	if duplicate := callReviewedChanges(t, writer, "apply", request); duplicate.Category != "conflict" || duplicate.OutcomeUnknown || !duplicate.Connected {
+		t.Fatalf("native duplicate did not preserve known rollback: %s %s", duplicate.Category, duplicate.Message)
+	}
+	expectManagedValue(t, observer, 1, &max)
+	insert.Values[0].Value = null
+	request = managedFixtureRequest(t, observer, insert)
+	if invalid := callReviewedChanges(t, writer, "preview", request); invalid.Category != "validation" || !invalid.SQLNotExecuted {
+		t.Fatal("a NULL primary key reached reviewed mutation preview")
 	}
 }
 

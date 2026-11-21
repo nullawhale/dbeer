@@ -32,6 +32,7 @@ struct DuckDBSettings: Codable, Sendable, Equatable {
 
 enum DuckDBReviewedWriteAdmission {
     static let capability = "duckdbReviewedWriteV1"
+    static let rowsCapability = "duckdbReviewedRowsV1"
     static let maximumChanges = 32
 
     static func validSource(_ source: SQLResultSource, columns: [ResultColumn]) -> Bool {
@@ -91,20 +92,42 @@ enum DuckDBReviewedWriteAdmission {
         guard validName(request.schema), validName(request.table), validIdentity(request.sourceServerIdentity),
               request.columns.count == 2, (1...maximumChanges).contains(request.changes.count),
               request.columns.allSatisfy({ $0.engine == .duckdb && $0.nativeType == "BIGINT" && validName($0.name) }),
-              !request.columns[0].name.utf8.elementsEqual(request.columns[1].name.utf8),
-              let target = request.changes.first?.values?.first?.column,
-              let targetIndex = request.columns.firstIndex(where: { $0.name.utf8.elementsEqual(target.utf8) }) else { return false }
+              !request.columns[0].name.utf8.elementsEqual(request.columns[1].name.utf8) else { return false }
+        return request.columns.indices.contains { admitsRows(request, keyIndex: $0) }
+    }
+
+    static func needsRowsCapability(_ request: ChangesRequest) -> Bool {
+        request.changes.contains { $0.kind != "update" }
+    }
+
+    private static func admitsRows(_ request: ChangesRequest, keyIndex: Int) -> Bool {
+        let valueIndex = 1 - keyIndex
+        let keyName = request.columns[keyIndex].name
+        let valueName = request.columns[valueIndex].name
         var keys: Set<String> = []
         return request.changes.allSatisfy { change in
-            guard change.kind == "update", change.storageToken == nil,
-                  let original = change.original, original.count == 2,
-                  validChangeValue(original[targetIndex], nullable: true),
-                  validChangeValue(original[1 - targetIndex], nullable: false),
-                  let key = original[1 - targetIndex].value, keys.insert(key).inserted,
-                  let assignments = change.values, assignments.count == 1,
-                  assignments[0].column.utf8.elementsEqual(target.utf8),
-                  validChangeValue(assignments[0].value, nullable: true) else { return false }
-            return true
+            guard change.storageToken == nil else { return false }
+            let key: ChangeValue
+            switch change.kind {
+            case "insert":
+                guard change.original == nil, let assignments = change.values, assignments.count == 2,
+                      let assignedKey = assignments.first(where: { $0.column.utf8.elementsEqual(keyName.utf8) }),
+                      let assignedValue = assignments.first(where: { $0.column.utf8.elementsEqual(valueName.utf8) }),
+                      validChangeValue(assignedValue.value, nullable: true) else { return false }
+                key = assignedKey.value
+            case "update", "delete":
+                guard let original = change.original, original.count == 2,
+                      validChangeValue(original[valueIndex], nullable: true) else { return false }
+                if change.kind == "update" {
+                    guard let assignments = change.values, assignments.count == 1,
+                          assignments[0].column.utf8.elementsEqual(valueName.utf8),
+                          validChangeValue(assignments[0].value, nullable: true) else { return false }
+                } else if change.values != nil { return false }
+                key = original[keyIndex]
+            default: return false
+            }
+            guard validChangeValue(key, nullable: false), let text = key.value else { return false }
+            return keys.insert(text).inserted
         }
     }
 

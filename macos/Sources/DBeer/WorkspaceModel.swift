@@ -195,6 +195,10 @@ final class WorkspaceModel: ObservableObject {
         return true
     }
 
+    var supportsDuckDBReviewedRows: Bool {
+        engine == .duckdb && supportsGridEditing && capabilities.contains(DuckDBReviewedWriteAdmission.rowsCapability)
+    }
+
     var supportsGridEditing: Bool {
         if engine == .duckdb {
             return duckdb?.reviewedWrites == true && !policy.readOnly &&

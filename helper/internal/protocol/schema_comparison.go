@@ -63,6 +63,21 @@ func (r SchemaComparisonRequest) MariaDBDatabaseOptionsValid(kind string) bool {
 	return !r.MariaDBDatabaseOptions || (kind == "schema.bundle.start" || kind == "schema.start") && r.Source != nil && r.Source.Engine() == "mariadb"
 }
 
+func (r SchemaComparisonRequest) DuckDBScopeValid(kind string) bool {
+	if (r.Source == nil || r.Source.Engine() != "duckdb") && (r.Target == nil || r.Target.Engine() != "duckdb") {
+		return true
+	}
+	ordinary := func(side *SchemaSide) bool {
+		if side == nil || side.Bundle != nil {
+			return false
+		}
+		c := side.Connection
+		return c.DatabaseEngine() == "duckdb" && c.Valid() && c.Policy != nil && c.Policy.ReadOnly &&
+			!c.DuckDB.ReviewedWrites && c.DuckDBFileIdentity == nil
+	}
+	return kind == "schema.start" && ordinary(r.Source) && ordinary(r.Target)
+}
+
 type SchemaComparisonResponse struct {
 	ImportSummary *schemabundle.ImportedSource `json:"importSummary,omitempty"`
 	Offset        *int64                       `json:"offset,omitempty"`
@@ -153,7 +168,7 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 			var side SchemaSide
 			if value, ok := nested["connection"]; ok {
 				c, ok := parseConnection(value)
-				if !ok || c.DuckDB != nil {
+				if !ok {
 					return r, false
 				}
 				side.Connection = c
@@ -171,6 +186,9 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 			} else {
 				r.Target = &side
 			}
+		}
+		if !r.DuckDBScopeValid(kind) {
+			return r, false
 		}
 		if kind == "schema.bundle.start" {
 			return r, r.Source != nil && schemabundle.SchemasValid(r.Source.Connection.DatabaseEngine(), r.Schemas) && r.MariaDBDatabaseOptionsValid(kind)

@@ -53,7 +53,7 @@ func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseA
 	if err != nil || proof.identity != r.SourceServerIdentity {
 		return s.failure(ctx, c, "conflict", errReviewedChangeSource.Error(), false)
 	}
-	writes, err := reviewedUpdates(proof, r)
+	writes, err := reviewedRowWrites(proof, r)
 	if err != nil {
 		return s.failure(ctx, c, "validation", err.Error(), false)
 	}
@@ -66,7 +66,7 @@ func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseA
 			return s.failure(ctx, c, "cancelled", "DuckDB change preview was cancelled.", false)
 		}
 		s.changesReview = &reviewedChangeLease{proof.identity, writes}
-		return previewReviewedChanges(c, tx.plan)
+		return previewReviewedChanges(c, tx.plan, writes)
 	}
 	if lease == nil || lease.source != proof.identity || !slices.Equal(lease.writes, writes) {
 		return s.failure(ctx, c, "policy", "Preview these exact DuckDB changes on this owner before applying them.", false)
@@ -85,34 +85,52 @@ func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseA
 		Connected: s.conn.Ptr != nil, TransactionStatus: "idle", AcknowledgedTransactionStatus: "idle"}
 }
 
-func reviewedUpdates(proof reviewedChangeTable, request *protocol.ChangesRequest) ([]reviewedWrite, error) {
+func reviewedRowWrites(proof reviewedChangeTable, request *protocol.ChangesRequest) ([]reviewedWrite, error) {
 	if request.Columns[0].Name != proof.columns[0] || request.Columns[1].Name != proof.columns[1] {
 		return nil, errReviewedChangeSource
 	}
 	writes := make([]reviewedWrite, 0, len(request.Changes))
 	keys := make(map[int64]struct{}, len(request.Changes))
 	for _, change := range request.Changes {
-		assignment := change.Values[0]
-		key, keyNull, keyOK := change.Original[proof.key].DuckDBBigInt()
-		before, beforeNull, beforeOK := change.Original[1-proof.key].DuckDBBigInt()
-		after, afterNull, afterOK := assignment.Value.DuckDBBigInt()
-		if assignment.Column != proof.target.Value || !keyOK || keyNull || !beforeOK || !afterOK {
+		var keyCell protocol.CellValue
+		write := reviewedWrite{Kind: reviewedWriteKind(change.Kind)}
+		if write.Kind != reviewedInsert {
+			keyCell = change.Original[proof.key]
+			before, beforeNull, beforeOK := change.Original[1-proof.key].DuckDBBigInt()
+			if !beforeOK {
+				return nil, errReviewedWriteInvalid
+			}
+			write.Before = reviewedNullableInt{Value: before, Null: beforeNull}
+		}
+		for _, assignment := range change.Values {
+			if write.Kind == reviewedInsert && assignment.Column == proof.target.Key {
+				keyCell = assignment.Value
+				continue
+			}
+			after, afterNull, afterOK := assignment.Value.DuckDBBigInt()
+			if assignment.Column != proof.target.Value || !afterOK {
+				return nil, errReviewedWriteInvalid
+			}
+			write.After = reviewedNullableInt{Value: after, Null: afterNull}
+		}
+		key, keyNull, keyOK := keyCell.DuckDBBigInt()
+		if !keyOK || keyNull {
 			return nil, errReviewedWriteInvalid
 		}
 		if _, duplicate := keys[key]; duplicate {
 			return nil, errReviewedWriteInvalid
 		}
 		keys[key] = struct{}{}
-		writes = append(writes, reviewedWrite{Kind: reviewedUpdate, Key: key,
-			Before: reviewedNullableInt{Value: before, Null: beforeNull}, After: reviewedNullableInt{Value: after, Null: afterNull}})
+		write.Key = key
+		writes = append(writes, write)
 	}
 	return writes, nil
 }
 
-func previewReviewedChanges(c protocol.Command, plan []reviewedStatement) protocol.Response {
+func previewReviewedChanges(c protocol.Command, plan []reviewedStatement, writes []reviewedWrite) protocol.Response {
 	preview := catalogReply(c, []string{"operation", "sql", "parameters"})
 	preview.CommandTag = "PREVIEW"
-	for _, statement := range plan {
+	for index, statement := range plan {
 		values := make([]any, len(statement.args))
 		for i, value := range statement.args {
 			if !value.Null {
@@ -121,7 +139,7 @@ func previewReviewedChanges(c protocol.Command, plan []reviewedStatement) protoc
 		}
 		// Values are signed int64 or nil and always encode as exact decimal or null.
 		encoded, _ := json.Marshal(values)
-		operation, sql, bindings := "update", statement.sql, string(encoded)
+		operation, sql, bindings := string(writes[index].Kind), statement.sql, string(encoded)
 		preview.Rows = append(preview.Rows, []*string{&operation, &sql, &bindings})
 	}
 	preview.RowCount, preview.DisplayedRowCount = int64(len(plan)), len(plan)
@@ -165,7 +183,7 @@ func (s *Session) failedReviewedChanges(ctx context.Context, c protocol.Command,
 	conflict := errors.Is(cause, errReviewedWriteCount) || errors.Is(cause, errReviewedChangeSource) || errors.Is(cause, errReviewedChangeShape)
 	for _, step := range receipt.Steps {
 		started = started || step.Dispatched
-		conflict = conflict || step.ErrorType == db.ErrorTypeTransaction
+		conflict = conflict || step.ErrorType == db.ErrorTypeTransaction || step.ErrorType == db.ErrorTypeConstraint
 	}
 	if receipt.RetireOwner || !s.sameFile() {
 		s.Close()

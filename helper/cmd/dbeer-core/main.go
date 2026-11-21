@@ -251,8 +251,9 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 				if duckdb.Available() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBReadOnlyCapability,
 						protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability, protocol.DuckDBCreateCapability,
-						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBReviewedWriteCapability, protocol.DuckDBLogicalBackupCapability,
-						protocol.DuckDBRunToFileCapability)
+						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBLogicalBackupCapability,
+						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability,
+						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability)
 				}
 				if duckdb.ExplainAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability)

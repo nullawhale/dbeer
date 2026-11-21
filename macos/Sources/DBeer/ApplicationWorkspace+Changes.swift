@@ -123,6 +123,7 @@ extension ApplicationWorkspace {
                   grid.querySource == nil, document.table == grid.reference,
                   grid.duckDBBrowseSessionID == boundSessionID,
                   grid.duckDBChangeSourceID == request.sourceServerIdentity,
+                  !DuckDBReviewedWriteAdmission.needsRowsCapability(request) || runtime.supportsDuckDBReviewedRows,
                   DuckDBReviewedWriteAdmission.admits(request) else {
                 throw ChangesClientError(message: "Reload the DuckDB table from the current reviewed-write connection before editing.")
             }
@@ -172,7 +173,8 @@ extension ApplicationWorkspace {
         let connected = try await client.request(.connect(temporarySettings))
         guard let sessionID = connected.sessionId else { throw ChangesClientError(message: "The changes session could not be opened.") }
         if profile.engine == .duckdb, connected.engine != .duckdb ||
-            connected.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) != true || connected.transactionStatus != .idle {
+            connected.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) != true || connected.transactionStatus != .idle ||
+            (DuckDBReviewedWriteAdmission.needsRowsCapability(request) && connected.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) != true) {
             _ = try? await client.request(.disconnect(sessionId: sessionID))
             throw ChangesClientError(message: "The helper did not negotiate reviewed writes for this DuckDB file.")
         }

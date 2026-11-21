@@ -357,7 +357,7 @@ enum DataComparisonCredentials {
     static func promptID(_ profile: UUID, _ attempt: UUID) -> String { "data:\(profile):\(attempt)" }
     static func settings(_ profile: SavedConnection, store: any ConnectionCredentialStore, attempt: UUID) async throws -> ConnectionSettings {
         try Task.checkCancellation()
-        let password = profile.engine != .sqlite && profile.passwordCommand == nil ? try await store.password(for: profile.id) ?? "" : ""
+        let password = !profile.engine.usesLocalDatabaseFile && profile.passwordCommand == nil ? try await store.password(for: profile.id) ?? "" : ""
         try Task.checkCancellation(); var settings = profile.settings(password: password)
         if var ssh = settings.ssh {
             if ssh.authMethod == .password {

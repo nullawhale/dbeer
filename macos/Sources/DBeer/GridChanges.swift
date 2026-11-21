@@ -129,6 +129,7 @@ final class GridDraft: ObservableObject {
     @Published var foreignKeyPickerMetadata: ForeignKeyPickerMetadata?
     var policyReadOnly = false
     var supportsEditing = true
+    var supportsDuckDBReviewedRows = false
     private var capturedNative = false
     private var nativeEditingReason: String?
     var applySessionID: String?
@@ -208,7 +209,7 @@ final class GridDraft: ObservableObject {
 
     var isCassandra: Bool { columns.first?.engine == .cassandra }
     var isDuckDB: Bool { columns.first?.engine == .duckdb }
-    var supportsRowInsertionAndDeletion: Bool { !isCassandra && !isDuckDB && querySource == nil }
+    var supportsRowInsertionAndDeletion: Bool { !isCassandra && (!isDuckDB || supportsDuckDBReviewedRows) && querySource == nil }
     var editingNotice: String? {
         let unavailable = uneditableRows.isEmpty ? nil : "\(uneditableRows.count) loaded rows have an original value without a lossless binding and are read only. Other proven rows can be edited."
         guard isCassandra, supportsEditing else { return unavailable }
@@ -326,16 +327,53 @@ final class GridDraft: ObservableObject {
     }
 
     func insert() {
-        guard canEdit, supportsRowInsertionAndDeletion else { return }
+        guard canEdit, supportsRowInsertionAndDeletion, !isDuckDB else { return }
         rows.append(GridRow(original: nil, values: columns.map { _ in .default }))
         selectedRows = IndexSet(integer: rows.count - 1)
         preview = nil
+    }
+
+    @discardableResult
+    func insertDuckDBRow(key: String, value: String) -> Bool {
+        guard canEdit, isDuckDB, supportsRowInsertionAndDeletion, duckDBChangeSourceID != nil,
+              let keyIndex = metadata.firstIndex(where: { $0["primaryKey"] == "1" }),
+              let keyNumber = Int64(key), metadata.count == 2 else { return false }
+        let valueNumber = Int64(value)
+        guard value.isEmpty || valueNumber != nil else { return false }
+        let primaryKey = ChangeValue(kind: "text", value: String(keyNumber))
+        guard !rows.contains(where: { $0.values[keyIndex] == primaryKey }) else {
+            error = "That primary key is already in the loaded or pending rows."
+            return false
+        }
+        guard pendingCount < DuckDBReviewedWriteAdmission.maximumChanges else {
+            error = "Apply or discard the 32 pending rows before adding another row."
+            return false
+        }
+        var values = [ChangeValue.null, .null]
+        values[keyIndex] = primaryKey
+        values[1 - keyIndex] = valueNumber.map { ChangeValue(kind: "text", value: String($0)) } ?? .null
+        rows.append(GridRow(original: nil, values: values, assignments: [keyIndex: primaryKey, 1 - keyIndex: values[1 - keyIndex]]))
+        selectedRows = IndexSet(integer: rows.count - 1)
+        error = nil
+        notice = nil
+        preview = nil
+        return true
     }
 
     func deleteSelected() {
         guard canDeleteSelectedRows else {
             if !selectedRows.intersection(uneditableRows).isEmpty { error = "The selected deletion includes a row without a lossless original binding. Select only proven rows." }
             return
+        }
+        if isDuckDB {
+            let removedDrafts = selectedRows.filter { rows[$0].isInserted }.count
+            let remaining = presentation.pendingRows.union(selectedRows).count - removedDrafts
+            guard remaining <= DuckDBReviewedWriteAdmission.maximumChanges else {
+                error = "Apply or discard pending rows before selecting more than 32 changes."
+                return
+            }
+            error = nil
+            notice = nil
         }
         for row in selectedRows.sorted(by: >) where rows.indices.contains(row) {
             if rows[row].isInserted { rows.remove(at: row) }

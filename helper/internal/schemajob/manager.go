@@ -97,7 +97,7 @@ func fail(c protocol.Command) protocol.Response {
 }
 func (m *Manager) Handle(c protocol.Command) protocol.Response {
 	r := c.SchemaComparison
-	if r == nil || !r.MariaDBDatabaseOptionsValid(c.Type) {
+	if r == nil || !r.MariaDBDatabaseOptionsValid(c.Type) || !r.DuckDBScopeValid(c.Type) {
 		return fail(c)
 	}
 	m.mu.Lock()
@@ -209,7 +209,7 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 	out.SchemaComparison.Summary = nil
 	switch c.Type {
 	case "schema.plan":
-		if r.ModelDigest != j.result.Report.Summary.ModelDigest || !syncplan.DigestValid(r.ModelDigest) || m.options.RenderPlan == nil {
+		if j.result.Report.Summary.Engine == "duckdb" || r.ModelDigest != j.result.Report.Summary.ModelDigest || !syncplan.DigestValid(r.ModelDigest) || m.options.RenderPlan == nil {
 			return fail(c)
 		}
 		plan, e := m.options.RenderPlan(j.ctx, j.result.Report)

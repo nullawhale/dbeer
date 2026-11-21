@@ -2069,6 +2069,7 @@ final class ApplicationWorkspace: ObservableObject {
                     let grid = GridDraft(reference: table, result: result, metadata: metadata)
                     grid.policyReadOnly = runtime.policy.readOnly
                     grid.supportsEditing = runtime.supportsGridEditing
+                    grid.supportsDuckDBReviewedRows = runtime.supportsDuckDBReviewedRows
                     document.attachGrid(grid)
                     document.tableNeedsExplicitLoad = false
                     await loadForeignKeys(document, forNavigating: forNavigating)

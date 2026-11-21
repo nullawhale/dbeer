@@ -66,10 +66,16 @@ or changes before publication, choose a different path and run again.
 To edit eligible DuckDB rows, enable **Allow Reviewed Changes** on the local
 profile. Disconnect other profiles and tabs on that file if changing its access
 mode. The grid can update the nullable value in a table with exactly two BIGINT
-columns and a single BIGINT primary key. Preview and Apply preserve the original
-file and table binding and verify the original row values together in one native
-transaction. SQL tabs still run reads. Read-only profiles retain the native
-catalog, backup and MCP workflows.
+columns and a single BIGINT primary key. Insert Row takes an explicit primary
+key and a nullable value, and Delete Selected keeps the original row as proof.
+Preview and Apply preserve the file and table binding and verify the original
+values from up to 32 pending rows in one native transaction. SQL tabs still run
+reads. Read-only profiles retain the native catalog, backup and MCP workflows.
+
+Compare the schema of two ordinary read-only DuckDB profiles in **Schema
+Comparison**. Basic numeric and Boolean columns and their primary and unique
+keys are compared in native ordinal order. The report shows incomplete evidence
+when definitions such as custom types or richer properties cannot be normalized.
 
 On a connected DuckDB profile, use **Backup Database** to save a standalone
 database file at a new path. Close other tabs or profiles connected to that

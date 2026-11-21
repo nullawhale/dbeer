@@ -56,6 +56,17 @@ struct SchemaComparisonSide: Codable, Equatable, Sendable {
     var engine: DatabaseEngine? { connection?.engine ?? bundle?.databaseEngine }
     var valid: Bool { (connection != nil) != (bundle != nil) && (bundle?.valid(inspecting: false) ?? true) }
 }
+
+enum DuckDBSchemaComparisonAdmission {
+    static let capability = "duckdbSchemaComparisonV1"
+
+    static func ordinary(_ settings: ConnectionSettings?) -> Bool {
+        guard let settings, settings.engine == .duckdb else { return false }
+        return settings.hasValidNativeFields && settings.policy.readOnly && settings.duckdb?.reviewedWrites == false &&
+            settings.duckdbFileIdentity == nil
+    }
+}
+
 struct SchemaComparisonRequest: Codable, Equatable, Sendable {
     var bundle: SchemaBundleSourceDescriptor?
     var source: SchemaComparisonSide?
@@ -70,12 +81,17 @@ struct SchemaComparisonRequest: Codable, Equatable, Sendable {
     var valueRef: String?
     var modelDigest: String?
     var mariaDBDatabaseOptions: Bool?
+    var usesDuckDB: Bool { source?.engine == .duckdb || target?.engine == .duckdb }
 
     func valid(for type: String) -> Bool {
         let noSources = source == nil && target == nil && mappings == nil && schemas == nil && bundle == nil
         if type != "schema.bundle.start", schemas != nil { return false }
         if type != "schema.import.start", bundle != nil { return false }
         if let mariaDBDatabaseOptions, !mariaDBDatabaseOptions || !["schema.start", "schema.bundle.start"].contains(type) || source?.engine != .mariadb { return false }
+        if usesDuckDB {
+            guard type == "schema.start", DuckDBSchemaComparisonAdmission.ordinary(source?.connection),
+                  DuckDBSchemaComparisonAdmission.ordinary(target?.connection) else { return false }
+        }
         let job = jobId.map(BackendMessage.validID) == true
         if type != "schema.plan", modelDigest != nil { return false }
         switch type {
@@ -121,7 +137,7 @@ struct SchemaCaptureContext: Codable, Equatable, Sendable {
     var consistency: String
     var visibility: String
     var valid: Bool {
-        ["postgresql", "mysql", "mariadb", "cassandra", "sqlite"].contains(engine) && version.utf8.count <= 4_096 && database.utf8.count <= 256 &&
+        ["postgresql", "mysql", "mariadb", "cassandra", "sqlite", "duckdb"].contains(engine) && version.utf8.count <= 4_096 && database.utf8.count <= 256 &&
         ["repeatableRead", "bestEffort"].contains(consistency) && ["complete", "partial", "unknown"].contains(visibility) &&
         startedAt.utf8.count <= 64 && finishedAt.utf8.count <= 64 &&
         (origin.map { $0.valid && ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine) && version.isEmpty && database.isEmpty && startedAt.isEmpty && finishedAt.isEmpty } ?? (!startedAt.isEmpty && !finishedAt.isEmpty))

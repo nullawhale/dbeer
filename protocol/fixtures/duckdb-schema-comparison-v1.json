@@ -1,0 +1,19 @@
+{
+  "version": 6,
+  "capability": "duckdbSchemaComparisonV1",
+  "start": {
+    "type": "schema.start",
+    "requestId": "duckdb-schema-start",
+    "schemaComparison": {
+      "source": { "connection": {
+        "engine": "duckdb", "host": "", "port": 0, "database": "", "user": "", "password": "", "sslMode": "disable",
+        "policy": { "environment": "unspecified", "readOnly": true }, "duckdb": { "path": "/fixtures/source.duckdb" }
+      } },
+      "target": { "connection": {
+        "engine": "duckdb", "host": "", "port": 0, "database": "", "user": "", "password": "", "sslMode": "disable",
+        "policy": { "environment": "unspecified", "readOnly": true }, "duckdb": { "path": "/fixtures/target.duckdb" }
+      } },
+      "mappings": { "schemas": [{ "source": "main", "target": "main" }], "tables": [], "types": [] }
+    }
+  }
+}

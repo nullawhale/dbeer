@@ -155,11 +155,23 @@ func (request ChangesRequest) validDuckDB() bool {
 		return false
 	}
 	for _, change := range request.Changes {
-		if change.Kind != "update" || change.StorageToken != "" || len(change.Original) != 2 || len(change.Values) != 1 {
+		if change.StorageToken != "" {
 			return false
 		}
-		assignment := change.Values[0]
-		if assignment.Column != first && assignment.Column != second {
+		switch change.Kind {
+		case "insert":
+			if change.Original != nil || len(change.Values) != 2 || change.Values[0].Column == change.Values[1].Column {
+				return false
+			}
+		case "update":
+			if len(change.Original) != 2 || len(change.Values) != 1 {
+				return false
+			}
+		case "delete":
+			if len(change.Original) != 2 || change.Values != nil {
+				return false
+			}
+		default:
 			return false
 		}
 		for _, value := range change.Original {
@@ -167,8 +179,10 @@ func (request ChangesRequest) validDuckDB() bool {
 				return false
 			}
 		}
-		if _, _, ok := assignment.Value.DuckDBBigInt(); !ok {
-			return false
+		for _, assignment := range change.Values {
+			if _, _, ok := assignment.Value.DuckDBBigInt(); !ok || assignment.Column != first && assignment.Column != second {
+				return false
+			}
 		}
 	}
 	return true

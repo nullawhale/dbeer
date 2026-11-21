@@ -343,7 +343,7 @@ struct DuckDBProfileTests {
             let loadedGrid = data.grid
             let grid = try #require(loadedGrid, Comment(rawValue: data.tableFailure?.message ?? data.localError ?? "Missing reviewed browse result"))
             try #require(grid.canEdit, Comment(rawValue: grid.readOnlyReason ?? "The managed browse grid is unavailable"))
-            #expect(grid.editableColumns == IndexSet(integer: 1) && !grid.supportsRowInsertionAndDeletion)
+            #expect(grid.editableColumns == IndexSet(integer: 1) && grid.supportsRowInsertionAndDeletion)
             #expect(data.tableResult?.rows == [["1", "7"], ["2", nil]])
             grid.set(.null, row: 0, column: 1)
             grid.set(.init(kind: "text", value: "-9223372036854775808"), row: 1, column: 1)
@@ -361,6 +361,19 @@ struct DuckDBProfileTests {
             await workspace.run(select, sql: select.text)
             #expect(select.runtime?.result?.rows == [["1", nil], ["2", "-9223372036854775808"]])
             #expect(select.runtime?.result?.source == nil && select.grid == nil)
+
+            let currentGrid = try #require(data.grid)
+            #expect(!currentGrid.insertDuckDBRow(key: "2", value: "100"))
+            try #require(currentGrid.insertDuckDBRow(key: "+003", value: ""))
+            currentGrid.selectedRows = IndexSet(integer: 0)
+            currentGrid.deleteSelected()
+            try #require(currentGrid.pendingCount == 2)
+            await workspace.previewGrid(data)
+            let mixedPreview = try #require(currentGrid.preview, Comment(rawValue: currentGrid.error ?? "Missing mixed preview"))
+            #expect(mixedPreview.catalogRecords.compactMap { $0["operation"] } == ["delete", "insert"])
+            let appliedRows = await workspace.applyGrid(data)
+            try #require(appliedRows, Comment(rawValue: currentGrid.error ?? "Missing mixed acknowledgement"))
+            #expect(data.tableResult?.rows == [["2", "-9223372036854775808"], ["3", nil]])
         } catch {
             await workspace.shutdown()
             throw error

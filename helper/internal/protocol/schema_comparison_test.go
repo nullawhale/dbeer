@@ -48,3 +48,28 @@ func TestSchemaStrictRequestsFailBeforeOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDBSchemaComparisonSharedWireScope(t *testing.T) {
+	data, err := os.ReadFile("../../../protocol/fixtures/duckdb-schema-comparison-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Version    int
+		Capability string
+		Start      json.RawMessage
+	}
+	if json.Unmarshal(data, &fixture) != nil || fixture.Version != Version || fixture.Capability != DuckDBSchemaComparisonCapability {
+		t.Fatal("invalid DuckDB comparison fixture")
+	}
+	command, err := ParseCommand(fixture.Start)
+	if err != nil || command.Type != "schema.start" || command.SchemaComparison == nil || !command.SchemaComparison.DuckDBScopeValid(command.Type) {
+		t.Fatalf("ordinary DuckDB comparison rejected: %v", err)
+	}
+	for _, field := range []string{`"readOnly": false`, `"readOnly": true }, "duckdbFileIdentity": {"device":"1","inode":"2"`} {
+		replace := strings.Replace(string(fixture.Start), `"readOnly": true`, field, 1)
+		if _, err := ParseCommand([]byte(replace)); err == nil {
+			t.Fatal("nonordinary DuckDB side admitted")
+		}
+	}
+}

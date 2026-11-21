@@ -14,11 +14,13 @@ const (
 	DuckDBBrowseCapability        = "duckdbBrowseV1"
 	DuckDBCreateCapability        = "duckdbCreateV1"
 	DuckDBReviewedWriteCapability = "duckdbReviewedWriteV1"
+	DuckDBReviewedRowsCapability  = "duckdbReviewedRowsV1"
 )
 
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 const DuckDBExplainCapability = "duckdbExplainV1"
 const DuckDBRunToFileCapability = "duckdbRunToFileV1"
+const DuckDBSchemaComparisonCapability = "duckdbSchemaComparisonV1"
 
 func (request ExportRequest) ValidForDuckDBRunToFile() bool {
 	destination := request.Destination

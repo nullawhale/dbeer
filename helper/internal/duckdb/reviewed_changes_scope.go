@@ -16,25 +16,25 @@ import (
 const reviewedChangeShape = visibleCatalogRelations + `, target AS (
 	SELECT * FROM visible_relations WHERE schema_name = ? AND name = ? AND kind = 'table' AND has_primary_key
 ), target_constraints AS (
-	SELECT k.constraint_type, k.constraint_column_names
+    SELECT k.constraint_type, k.constraint_column_indexes
 	FROM system.main.duckdb_constraints() k JOIN target t
 	  ON k.database_oid = t.database_oid AND k.schema_oid = t.schema_oid AND k.table_oid = t.oid
 ), primary_column AS (
-	SELECT system.main.array_extract(constraint_column_names, 1) AS name
+    SELECT system.main.array_extract(constraint_column_indexes, 1) AS ordinal
 	FROM target_constraints
-	WHERE constraint_type = 'PRIMARY KEY' AND system.main.len(constraint_column_names) = 1
+    WHERE constraint_type = 'PRIMARY KEY' AND system.main.len(constraint_column_indexes) = 1
 )
 	SELECT t.database_name, t.database_oid, t.schema_name, t.schema_oid, t.name, t.oid, t.sql,
 	       c.column_name, c.data_type, c.is_nullable, c.column_default IS NULL AND NOT c.is_generated,
-	       c.column_name = p.name
+           c.column_index - 1 = p.ordinal
 	FROM target t JOIN system.main.duckdb_columns() c
 	  ON c.database_oid = t.database_oid AND c.schema_oid = t.schema_oid AND c.table_oid = t.oid
 	CROSS JOIN primary_column p
 	WHERE NOT c.internal
 	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
 	                  WHERE k.constraint_type <> 'PRIMARY KEY' AND NOT
-	                  (k.constraint_type = 'NOT NULL' AND system.main.len(k.constraint_column_names) = 1
-	                   AND system.main.array_extract(k.constraint_column_names, 1) = p.name))
+                      (k.constraint_type = 'NOT NULL' AND system.main.len(k.constraint_column_indexes) = 1
+                       AND system.main.array_extract(k.constraint_column_indexes, 1) = p.ordinal))
 	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_indexes() i
 	                  WHERE i.database_oid = t.database_oid AND i.schema_oid = t.schema_oid AND i.table_oid = t.oid)
 	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_constraints() k

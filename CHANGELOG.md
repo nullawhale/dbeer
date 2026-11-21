@@ -25,6 +25,10 @@
   supported values, independent of the grid's display limit.
 - Export eligible DuckDB tables as a logical Parquet backup with a typed
   manifest. Publish the folder after a private native import verifies it.
+- Compare supported schema facts across two read-only DuckDB files with
+  explicit partial reports for definitions that cannot be normalized.
+- Insert, update, and delete rows in one reviewed DuckDB transaction on
+  eligible two-column BIGINT tables.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

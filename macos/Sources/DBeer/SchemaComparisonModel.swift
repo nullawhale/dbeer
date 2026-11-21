@@ -114,7 +114,9 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
          ownedFactory: (@MainActor (UUID) -> any SchemaComparisonBackend)? = nil,
          current: @escaping @MainActor ([SavedConnection]) -> Bool = { _ in true },
          startAllowed: @escaping @MainActor () -> Bool = { true }) {
-        self.profiles = profiles.filter { $0.engine != .mongodb }
+        self.profiles = profiles.filter { profile in
+            profile.engine != .mongodb && (profile.engine != .duckdb || DuckDBSchemaComparisonAdmission.ordinary(profile.settings(password: "")))
+        }
         self.resolve = resolveOwned ?? { profile, _ in try await resolve(profile) }
         self.factory = ownedFactory ?? { owner in factory?() ?? SchemaComparisonHelperBackend(owner: owner) }
         self.openPlan = openPlan; self.validatePlanTarget = validatePlanTarget
@@ -450,7 +452,7 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
 @MainActor
 enum SchemaComparisonCredentials {
     static func settings(_ profile: SavedConnection, store: any ConnectionCredentialStore) async throws -> ConnectionSettings {
-        let secret = profile.engine != .sqlite && profile.passwordCommand == nil ? try await store.password(for: profile.id) ?? "" : ""
+        let secret = !profile.engine.usesLocalDatabaseFile && profile.passwordCommand == nil ? try await store.password(for: profile.id) ?? "" : ""
         var settings = profile.settings(password: secret)
         if var ssh = settings.ssh {
             if ssh.authMethod == .password {
