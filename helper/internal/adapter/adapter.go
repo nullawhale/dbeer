@@ -51,6 +51,12 @@ func DeliverNativeRow(sink ResultSink, index int, values []protocol.NativeValue)
 	return nil
 }
 
+// DuckDBBackupSession publishes a physical file copy using its original
+// serialized native readonly owner. It reports ambiguous publication separately.
+type DuckDBBackupSession interface {
+	BackupDuckDBFile(context.Context, string) (publicationUnknown bool, err error)
+}
+
 type StreamingSession interface {
 	ExecuteWithSink(context.Context, protocol.Command, ResultSink) protocol.Response
 }

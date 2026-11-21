@@ -11,6 +11,8 @@
   JSON text, variable-length lists and ordered maps within the result limits.
 - Read explicitly shared DuckDB files through MCP with a native file identity
   check and read-only catalog and query scopes.
+- Save a standalone DuckDB file backup, including committed WAL data, to a
+  new destination without changing the source.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

@@ -185,6 +185,13 @@ final class WorkspaceModel: ObservableObject {
         return "\(user)@\(host):\(port)/\(database)"
     }
 
+    var canBackUpDuckDB: Bool {
+        guard !stopping, !isExecuting, sessionId != nil, connectionState == .connected,
+              engine == .duckdb, capabilities.contains(DuckDBBackupRequest.capability),
+              case .ready = state else { return false }
+        return true
+    }
+
     var supportsGridEditing: Bool { permitsOperation("gridEditing", legacyAllowed: capabilities.contains("gridEditing")) }
     func permitsOperation(_ operation: String, legacyAllowed: Bool) -> Bool {
         operationSupport?.permits(operation, legacyAllowed: legacyAllowed) ?? legacyAllowed
@@ -608,8 +615,9 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func run(sql commandSQL: String? = nil, catalog: CatalogRequest? = nil, export: ExportRequest? = nil,
              authorization: String? = nil, explain: ExplainRequest? = nil,
-             parameters: [QueryParameterBinding]? = nil, tuning: BackendCommand? = nil, collectedExplain: Bool = false, ownedQueryID: String? = nil, captureAdmission: ExplainCollectorAdmission? = nil) async -> QueryCompletion? {
-        guard canRun, let sessionId, let helper else { return nil }
+             parameters: [QueryParameterBinding]? = nil, tuning: BackendCommand? = nil, collectedExplain: Bool = false, ownedQueryID: String? = nil, captureAdmission: ExplainCollectorAdmission? = nil,
+             backup: DuckDBBackupRequest? = nil) async -> QueryCompletion? {
+        guard (backup == nil ? canRun : canBackUpDuckDB), let sessionId, let helper else { return nil }
         if tuning == nil && !collectedExplain { tuningOperationEpoch = UUID() }
         let queryId = tuning?.queryId ?? ownedQueryID ?? UUID().uuidString
         let generation = helperGeneration
@@ -619,13 +627,14 @@ final class WorkspaceModel: ObservableObject {
             command = tuning
         } else if let explain { command = .explain(sessionId: sessionId, queryId: queryId, request: explain) }
         else if let catalog { command = .catalog(sessionId: sessionId, queryId: queryId, request: catalog) }
+        else if let backup { command = .duckDBBackup(sessionId: sessionId, queryId: queryId, request: backup) }
         else if let export { command = .runToFile(sessionId: sessionId, queryId: queryId, sql: commandSQL ?? sql, export: export) }
         else { command = .execute(sessionId: sessionId, queryId: queryId, sql: commandSQL ?? sql) }
         command.authorization = authorization
         command.parameters = parameters
         let previousResult = result
         clearQueryFeedback()
-        if explain != nil || tuning != nil { result = previousResult }
+        if explain != nil || tuning != nil || backup != nil { result = previousResult }
         latestQueryId = queryId
         activeQueryId = queryId
         let startedAt = Date.now
@@ -650,7 +659,7 @@ final class WorkspaceModel: ObservableObject {
             }
             let terminal = completion(reply: reply)
             guard !stopping, helperGeneration == generation, latestQueryId == queryId else { return terminal }
-            if explain == nil && tuning == nil { result = reply }
+            if explain == nil && tuning == nil && backup == nil { result = reply }
             if let keyspace = reply.currentKeyspace { currentKeyspace = keyspace }
             queryFailure = nil
             if case .ready = state { transactionStatus = reply.transactionStatus }
@@ -676,7 +685,7 @@ final class WorkspaceModel: ObservableObject {
             guard !stopping, helperGeneration == generation, latestQueryId == queryId else { return terminal }
             if let keyspace = error.reply.currentKeyspace { currentKeyspace = keyspace }
             queryErrorPosition = error.reply.errorPosition
-            if explain == nil && tuning == nil && error.reply.resultSets?.isEmpty == false { result = error.reply }
+            if explain == nil && tuning == nil && backup == nil && error.reply.resultSets?.isEmpty == false { result = error.reply }
             queryDurationMs = error.reply.durationMs ?? elapsedMilliseconds()
             queryFailure = failure
             showRemoteFailure(error)

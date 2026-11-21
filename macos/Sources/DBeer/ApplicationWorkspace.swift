@@ -510,6 +510,7 @@ final class ApplicationWorkspace: ObservableObject {
     @Published var dataComparison: DataComparisonModel?
     @Published var dataTransfer: DataTransferModel?
     @Published var databaseTools: DatabaseToolsModel?
+    @Published var duckDBBackup: DuckDBBackupModel?
     private var sessionMonitorWindow: SessionMonitorWindowController?
     private var sessionMonitorProfileObservation: AnyCancellable?
     private var sessionMonitorPresentation = SessionMonitorPresentationIntent()
@@ -1076,6 +1077,34 @@ final class ApplicationWorkspace: ObservableObject {
     func dismissDataTransfer() {
         guard let model = dataTransfer else { return }
         Task { await model.close(); if dataTransfer?.id == model.id { dataTransfer = nil } }
+    }
+
+    func canBackUpDuckDB(_ profile: SavedConnection) -> Bool {
+        canManageWorkspace && duckDBBackup == nil && services[profile.id]?.canBackUpDuckDB == true &&
+            services[profile.id]?.duckdb == profile.duckdb &&
+            library.savedConnections.first(where: { $0.id == profile.id }) == profile
+    }
+
+    func showDuckDBBackup(_ profile: SavedConnection) {
+        guard canBackUpDuckDB(profile), let runtime = services[profile.id], let owner = runtime.sessionId else { return }
+        let panel = NSSavePanel()
+        if let fileType = UTType(filenameExtension: "duckdb") {
+            panel.allowedContentTypes = [fileType]
+        }
+        let basename = profile.duckdb.map { URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent }
+        panel.nameFieldStringValue = (basename ?? "database") + "-backup.duckdb"
+        panel.message = "Save a standalone backup to a new file."
+        guard panel.runModal() == .OK, let destination = panel.url,
+              canBackUpDuckDB(profile), services[profile.id] === runtime, runtime.sessionId == owner else { return }
+        duckDBBackup = DuckDBBackupModel(source: profile.name, destination: destination.path, runtime: runtime) { [weak self, weak runtime] in
+            guard let self, let runtime else { return false }
+            return self.services[profile.id] === runtime && runtime.sessionId == owner &&
+                self.library.savedConnections.first(where: { $0.id == profile.id }) == profile
+        }
+    }
+
+    func dismissDuckDBBackup() {
+        if duckDBBackup?.working == false { duckDBBackup = nil }
     }
 
     func showDatabaseTools(_ profile: SavedConnection, restore: Bool = false) {

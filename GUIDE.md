@@ -42,7 +42,15 @@ catalog lists persistent tables and views in the selected database's root schema
 Inspect a relation to see column metadata, keys and its definition. The data
 grid displays up to 200 rows per page. Tables with an eligible primary key can
 open additional pages. Views and keyless tables display their first page.
-Data editing, custom browse filters and backups are outside this preview.
+Data editing and custom browse filters are outside this preview.
+
+On a connected DuckDB profile, use **Backup Database** to save a standalone
+database file at a new path. Close other tabs or profiles connected to that
+file first. DBeer retains the source lock, copies the database and any WAL,
+then checkpoints and verifies the private copy before publishing it. You can
+open the resulting standalone file with a new DuckDB profile. Stop cancels
+the backup before publication when possible. If publication cannot be verified,
+inspect the destination before retrying.
 
 You can also share a DuckDB profile with a connected MCP client. DBeer limits
 the grant to the approved file and allows single read-only SQL queries and

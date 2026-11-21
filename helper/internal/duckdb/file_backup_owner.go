@@ -1,0 +1,118 @@
+//go:build cgo && darwin && arm64
+
+package duckdb
+
+import (
+	"context"
+	"errors"
+
+	"dbeer/helper/internal/protocol"
+	db "github.com/duckdb/duckdb-go-bindings"
+)
+
+var errBackupOwner = errors.New("DuckDB file backup requires the original read-only owner and no other open sessions for that file.")
+
+func (s *Session) BackupDuckDBFile(ctx context.Context, destination string) (bool, error) {
+	err := s.PhysicalBackup(ctx, destination)
+	return errors.Is(err, ErrBackupOutcomeUnknown), err
+}
+
+// PhysicalBackup is called by the original serialized session owner.
+func (s *Session) PhysicalBackup(ctx context.Context, destination string) error {
+	owner, release, err := s.reserveBackupOwner()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return physicalFileBackup(ctx, owner, destination, restorePrivateFileBackup)
+}
+
+func (s *Session) reserveBackupOwner() (fileBackupOwner, func(), error) {
+	instances.Lock()
+	instance := instances.byFile[s.identity]
+	if s.conn.Ptr == nil || s.agentIdentityVerified || instance == nil || instance.owners != 1 || instance.backingUp || instance.path != s.resolved {
+		instances.Unlock()
+		return fileBackupOwner{}, nil, errBackupOwner
+	}
+	instance.backingUp = true
+	instances.Unlock()
+	release := func() {
+		instances.Lock()
+		instance.backingUp = false
+		instances.Unlock()
+	}
+
+	owner := fileBackupOwner{
+		resolved: s.resolved, identity: s.identity, files: &instance.backupFiles,
+		verify: func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			instances.Lock()
+			reserved := instances.byFile[s.identity] == instance && instance.owners == 1 && instance.backingUp
+			instances.Unlock()
+			if !reserved || s.conn.Ptr == nil || !s.sameFile() {
+				return errBackupOwner
+			}
+			return s.SetReadOnly(ctx, true)
+		},
+	}
+	return owner, release, nil
+}
+
+func restorePrivateFileBackup(ctx context.Context, path string) error {
+	if err := checkpointPrivateBackup(ctx, path); err != nil {
+		return err
+	}
+	selected := protocol.Connection{
+		Engine: "duckdb", SSLMode: "disable", DuckDB: &protocol.DuckDBSettings{Path: path},
+	}
+	verified, err := Open(ctx, selected)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("Cannot reopen the standalone DuckDB backup.")
+	}
+	defer verified.Close()
+	proof := verified.Execute(ctx, protocol.Command{Type: "execute", SQL: "SHOW TABLES"})
+	if proof.Type != "query.result" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("Cannot read the standalone DuckDB backup catalog.")
+	}
+	return ctx.Err()
+}
+
+func checkpointPrivateBackup(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateNativeFilePath(path); err != nil {
+		return err
+	}
+	database, err := openNativeFile(path, "READ_WRITE")
+	if err != nil {
+		return errors.New("Cannot recover the private copy of the DuckDB database.")
+	}
+	defer db.Close(&database)
+	var conn db.Connection
+	if db.Connect(database, &conn) != db.StateSuccess {
+		db.Disconnect(&conn)
+		return errors.New("Cannot open the private DuckDB backup session.")
+	}
+	defer db.Disconnect(&conn)
+	var result db.Result
+	stop := interruptRawRead(ctx, conn)
+	state := db.Query(conn, "CHECKPOINT", &result)
+	stop()
+	db.DestroyResult(&result)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if state != db.StateSuccess {
+		return errors.New("Cannot checkpoint the private DuckDB backup.")
+	}
+	return nil
+}

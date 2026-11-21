@@ -378,6 +378,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
     var parameters: [QueryParameterBinding]?
     var tableImport: TableImportRequest?
     var databaseTools: DatabaseToolsRequest?
+    var duckdbBackup: DuckDBBackupRequest? = nil
     var transfer: DataTransferRequest?
     var schemaObservation: SchemaObservationRequest?
     var nativeCommand: NativeCommand? = nil
@@ -417,6 +418,11 @@ struct BackendCommand: Codable, Sendable, Equatable {
 
     static func sqliteCreate(_ connection: ConnectionSettings) -> Self {
         Self(type: "sqlite.create", requestId: UUID().uuidString, connection: connection)
+    }
+
+    static func duckDBBackup(sessionId: String, queryId: String, request: DuckDBBackupRequest) -> Self {
+        Self(type: "duckdb.backup", requestId: UUID().uuidString, sessionId: sessionId,
+             queryId: queryId, duckdbBackup: request)
     }
 
     static func duckDBCreate(_ connection: ConnectionSettings) -> Self {
@@ -519,6 +525,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
         case "connect": "connect.result"
         case "sqlite.create": "sqlite.create.result"
         case "duckdb.create": "duckdb.create.result"
+        case "duckdb.backup": "duckdb.backup.result"
         case "execute", "command.execute", "catalog", "changes.preview", "changes.apply": "query.result"
         case "catalog.page", "catalog.batch", "catalog.close": type + ".result"
         case "explain.run": "explain.result"
@@ -799,6 +806,10 @@ struct BackendMessage: Codable, Sendable, Equatable {
                 streamed == nil && source == nil && transfer?.valid == true
         case "sqlite.create.result": return sessionId == nil && queryId == nil
         case "duckdb.create.result": return validDuckDBCreationTerminal
+        case "duckdb.backup.result":
+            return sessionId != nil && queryId != nil &&
+                self == BackendMessage(type: type, requestId: requestId, sessionId: sessionId, queryId: queryId,
+                                       transactionStatus: .idle, connected: true)
         case "data.describe.result", "data.start.result", "data.status.result", "data.page.result", "data.value.result", "data.diff.result", "data.plan.result", "data.cancel.result", "data.close.result":
             return sessionId == nil && queryId == nil && columns == nil && rows == nil && resultSets == nil && dataComparison?.valid(for: type) == true
         case "schema.import.start.result", "schema.import.status.result", "schema.import.cancel.result", "schema.import.close.result", "schema.bundle.start.result", "schema.bundle.status.result", "schema.bundle.export.result", "schema.bundle.cancel.result", "schema.bundle.close.result", "schema.start.result", "schema.status.result", "schema.page.result", "schema.value.result", "schema.diff.result", "schema.plan.result", "schema.export.result", "schema.cancel.result", "schema.close.result":

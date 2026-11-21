@@ -1,0 +1,34 @@
+{
+  "request": {
+    "type": "duckdb.backup",
+    "requestId": "backup",
+    "sessionId": "owner",
+    "queryId": "work",
+    "duckdbBackup": { "path": "/synthetic/selected backup.duckdb" }
+  },
+  "started": {
+    "type": "query.started",
+    "requestId": "backup",
+    "sessionId": "owner",
+    "queryId": "work"
+  },
+  "success": {
+    "type": "duckdb.backup.result",
+    "requestId": "backup",
+    "sessionId": "owner",
+    "queryId": "work",
+    "connected": true,
+    "transactionStatus": "idle"
+  },
+  "unknown": {
+    "type": "error",
+    "requestId": "backup",
+    "sessionId": "owner",
+    "queryId": "work",
+    "category": "file",
+    "message": "The DuckDB backup may have been published. Inspect the selected destination before trying again.",
+    "connected": true,
+    "outcomeUnknown": true,
+    "transactionStatus": "idle"
+  }
+}

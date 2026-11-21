@@ -25,9 +25,11 @@ type fileIdentity struct {
 }
 
 type localInstance struct {
-	database db.Database
-	path     string
-	owners   int
+	database    db.Database
+	path        string
+	owners      int
+	backingUp   bool
+	backupFiles backupSourceHandles
 }
 
 var instances = struct {
@@ -84,6 +86,10 @@ func validateNativeFilePath(path string) error {
 }
 
 func openReadOnly(path string) (db.Database, error) {
+	return openNativeFile(path, "READ_ONLY")
+}
+
+func openNativeFile(path, mode string) (db.Database, error) {
 	var database db.Database
 	var config db.Config
 	if db.CreateConfig(&config) != db.StateSuccess {
@@ -92,7 +98,7 @@ func openReadOnly(path string) (db.Database, error) {
 	defer db.DestroyConfig(&config)
 	for _, option := range [][2]string{
 		{"duckdb_api", "go"},
-		{"access_mode", "READ_ONLY"},
+		{"access_mode", mode},
 		{"allow_unsigned_extensions", "false"},
 		{"allow_community_extensions", "false"},
 		{"autoinstall_known_extensions", "false"},
@@ -128,6 +134,9 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest boo
 	instance := instances.byFile[identity]
 	if instance != nil && instance.path != path {
 		return conn, errors.New("The selected DuckDB file moved. Disconnect its existing sessions and choose it again.")
+	}
+	if instance != nil && instance.backingUp {
+		return conn, errBackupOwner
 	}
 	var before map[int32]duckDBRegularDescriptor
 	if attest {
@@ -240,6 +249,7 @@ func (s *Session) Close() {
 	instance.owners--
 	if instance.owners == 0 {
 		db.Close(&instance.database)
+		instance.backupFiles.close()
 		delete(instances.byFile, s.identity)
 		delete(instances.byPath, instance.path)
 	}

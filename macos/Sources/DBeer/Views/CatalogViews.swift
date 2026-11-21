@@ -141,6 +141,11 @@ struct ProfileCatalogRow: View {
                 workspace.showSessionMonitor(profile)
             }
         }
+        if profile.engine == .duckdb {
+            menu.addCatalogAction("Backup Database…", enabled: workspace.canBackUpDuckDB(profile)) {
+                workspace.showDuckDBBackup(profile)
+            }
+        }
         if profile.engine == .cassandra {
             menu.addCatalogAction("Cluster Nodes…", enabled: isConnected) {
                 Task { await workspace.showClusterNodes(profile.id) }
