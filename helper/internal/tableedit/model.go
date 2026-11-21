@@ -179,11 +179,14 @@ type ObservedColumn struct {
 	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
-	DuckDBARTIndexCreate         bool   `json:"-"`
-	DuckDBARTIndexTableIdentity  string `json:"duckDBARTIndexTableIdentity,omitempty"`
-	DuckDBCatalog                string `json:"duckDBCatalog,omitempty"`
-	CandidateMariaDBMixedRebuild bool   `json:"-"`
-	MariaDBMixedRebuildAvailable bool   `json:"mariaDBMixedRebuildAvailable,omitempty"`
+	DuckDBARTIndexDrop              bool   `json:"-"`
+	DuckDBPayloadWiden              bool   `json:"-"`
+	DuckDBPayloadWidenTableIdentity string `json:"duckDBPayloadWidenTableIdentity,omitempty"`
+	DuckDBARTIndexCreate            bool   `json:"-"`
+	DuckDBARTIndexTableIdentity     string `json:"duckDBARTIndexTableIdentity,omitempty"`
+	DuckDBCatalog                   string `json:"duckDBCatalog,omitempty"`
+	CandidateMariaDBMixedRebuild    bool   `json:"-"`
+	MariaDBMixedRebuildAvailable    bool   `json:"mariaDBMixedRebuildAvailable,omitempty"`
 
 	MariaDBTimestampHistoryObserved bool `json:"-"`
 	MariaDBTimestampHistory         bool `json:"mariaDBTimestampHistory,omitempty"`
@@ -303,6 +306,11 @@ func (r Request) ValidDuckDBCreate(command string) bool {
 
 func (r Request) ValidDuckDBARTIndex(command string) bool {
 	return r.validDuckDBStructure(command, false)
+}
+
+func (r Request) ValidDuckDBPayloadWiden(command string) bool {
+	return r.validDuckDBStructure(command, false) &&
+		(command != "structure.preview" || ValidDuckDBPayloadWidenDraft(*r.Draft))
 }
 
 // The dedicated owner chooses whether to load a new or an existing table.
@@ -650,7 +658,10 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 			fresh := *executions[0].Observation
 			indexCreate := b.DuckDBARTIndexCreate && fresh.DuckDBARTIndexCreate && b.NativeTargetID != "" &&
 				fresh.NativeTargetID == b.NativeTargetID && len(b.Indexes) == 0 && len(fresh.Indexes) == 1
-			if (b.Target.Create || indexCreate) && fresh.Engine == b.Engine && fresh.Target == observedTarget && fresh.Scope == b.Scope && ValidBaseline(fresh) {
+			indexDrop := b.DuckDBARTIndexDrop && fresh.DuckDBARTIndexDrop && b.NativeTargetID != "" &&
+				fresh.NativeTargetID == b.NativeTargetID && len(b.Indexes) == 1 && len(fresh.Indexes) == 0 &&
+				len(p.Conditions) == 1 && p.Conditions[0].Operation.Kind == "dropIndex"
+			if (b.Target.Create || indexCreate || indexDrop || duckDBPayloadWidenObserved(b, fresh)) && fresh.Engine == b.Engine && fresh.Target == observedTarget && fresh.Scope == b.Scope && ValidBaseline(fresh) {
 				fresh.ID = Token()
 				s.outcome.Observed = &fresh
 			}

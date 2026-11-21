@@ -43,6 +43,22 @@ struct TableStructureDraftFields: View {
                         model.setDuckDBARTIndexName($0)
                     })).textFieldStyle(.roundedBorder).disabled(!canEdit)
                 }
+            } else if model.isDuckDBARTIndexDrop {
+                if let name = model.duckDBARTIndexToRemove {
+                    LabeledContent("Index", value: name)
+                    Toggle("Remove this index", isOn: Binding(get: {
+                        model.draft.indexes?.first?.action == "drop"
+                    }, set: { model.setDuckDBARTIndexRemoval($0) }))
+                    .disabled(!canEdit)
+                }
+            } else if model.isDuckDBPayloadWiden {
+                if let column = model.duckDBPayloadColumn {
+                    LabeledContent("Column", value: column)
+                    Toggle("Widen BIGINT to DECIMAL(38,0)", isOn: Binding(get: {
+                        model.draft.changes?.first?.type != nil
+                    }, set: { model.setDuckDBPayloadWiden($0) }))
+                    .disabled(!canEdit)
+                }
             } else if model.mariaDBTimestampHistoryAppendAvailable {
                 mariaDBTimestampHistoryAppendFields
             } else if model.mariaDBNativeStorageAppendAvailable {

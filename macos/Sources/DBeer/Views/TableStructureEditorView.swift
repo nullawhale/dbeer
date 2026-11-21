@@ -13,6 +13,23 @@ struct TableStructureEditorView: View {
     var makeOpenPanel: @MainActor () -> NSOpenPanel = { NSOpenPanel() }
     private var canEdit: Bool { !model.isBusy && !model.closing && !model.invalidated && model.baseline != nil && model.outcome == nil }
     private var canEditTarget: Bool { model.create && !model.isBusy && !model.closing && !model.invalidated && model.baseline == nil && model.outcome == nil }
+    private var operationTitle: String {
+        switch model.duckDBStructureScope {
+        case .artIndex: "Create ART Index"
+        case .artIndexDrop: "Remove ART Index"
+        case .payloadWiden: "Widen BIGINT to DECIMAL"
+        case .table, nil: model.create ? "Create Table" : "Edit Structure"
+        }
+    }
+    private var operationHelp: String {
+        switch model.duckDBStructureScope {
+        case .artIndex: "Name the index, then preview and review the CREATE INDEX statement."
+        case .artIndexDrop: "Select the index, then preview and review the DROP INDEX statement."
+        case .payloadWiden: "Select the conversion, then preview and review the ALTER TABLE statement."
+        case .table: "Name the two columns, then preview and review the CREATE TABLE statement."
+        case nil: "Prepare local column, index and key changes. Preview reads metadata and shows the complete SQL; only Apply executes the reviewed plan."
+        }
+    }
     private var canLoad: Bool {
         !model.isBusy && !model.closing && !model.invalidated && !model.targetWasDropped && model.target.valid &&
             !(model.outcome == nil && model.baseline != nil && model.hasDraft)
@@ -20,7 +37,7 @@ struct TableStructureEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(model.isDuckDBARTIndex ? "Create ART Index" : (model.create ? "Create Table" : "Edit Structure")).font(.title2)
+                Text(operationTitle).font(.title2)
                 Spacer()
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
@@ -59,10 +76,7 @@ struct TableStructureEditorView: View {
             } }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(model.isDuckDBARTIndex ? "Name the index, then preview and review the CREATE INDEX statement." :
-                        (model.isDuckDBCreate ? "Name the two columns, then preview and review the CREATE TABLE statement." :
-                            "Prepare local column, index and key changes. Preview reads metadata and shows the complete SQL; only Apply executes the reviewed plan."))
-                        .font(.caption).appSecondaryText()
+                    Text(operationHelp).font(.caption).appSecondaryText()
                     if let baseline = model.baseline {
                         DisclosureGroup("Current loaded structure") { TableStructureBaselineDetails(baseline: baseline) }
                     }

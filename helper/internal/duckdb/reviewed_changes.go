@@ -33,7 +33,7 @@ func (s *Session) ReviewedChanges(ctx context.Context, c protocol.Command) proto
 func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseAck func(reviewedTxCommand) bool) protocol.Response {
 	lease := s.changesReview
 	s.changesReview = nil
-	if !s.SupportsReviewedChanges() {
+	if s.SupportsRetainedStructureStatus() || !s.SupportsReviewedChanges() {
 		return s.failure(ctx, c, "capability", "This DuckDB owner does not support reviewed row changes.", false)
 	}
 	if !s.sameFile() {

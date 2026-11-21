@@ -14,6 +14,7 @@ import (
 )
 
 const duckDBARTIndexLimitation = "Create one nonunique ART index on the non-key BIGINT column. The original table and up to 1,000 rows are checked before and after creation."
+const duckDBARTIndexDropLimitation = "Remove one nonunique ART index from the non-key BIGINT column. The original table and up to 1,000 rows are checked before and after removal."
 
 const reviewedARTIndexShape = reviewedBigintTableColumns + `
 	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
@@ -23,7 +24,16 @@ const reviewedARTIndexShape = reviewedBigintTableColumns + `
 type duckDBARTIndexOwner struct{ *Session }
 
 func (s *Session) SupportsReviewedARTIndexCreate() bool {
-	return s.managedARTIndex && s.SupportsReviewedChanges()
+	return s.managedARTIndexPurpose == protocol.DuckDBARTIndexPurpose && s.SupportsReviewedChanges()
+}
+
+func (s *Session) SupportsReviewedARTIndexDrop() bool {
+	return s.managedARTIndexPurpose == protocol.DuckDBARTIndexDropPurpose && s.SupportsReviewedChanges()
+}
+
+func (s *Session) supportsARTIndexBaseline(base tableedit.Baseline) bool {
+	return base.DuckDBARTIndexCreate && s.SupportsReviewedARTIndexCreate() ||
+		base.DuckDBARTIndexDrop && s.SupportsReviewedARTIndexDrop()
 }
 
 func (s duckDBARTIndexOwner) StructureLoad(ctx context.Context, target tableedit.Target) (tableedit.Baseline, error) {
@@ -31,10 +41,11 @@ func (s duckDBARTIndexOwner) StructureLoad(ctx context.Context, target tableedit
 	if err != nil {
 		return tableedit.Baseline{}, err
 	}
-	if state.index != nil {
+	drop := s.SupportsReviewedARTIndexDrop()
+	if (state.index != nil) != drop {
 		return tableedit.Baseline{}, tableedit.ErrUnsupported
 	}
-	return state.baseline(target), nil
+	return state.baseline(target, drop), nil
 }
 
 func (s duckDBARTIndexOwner) StructureRender(base tableedit.Baseline, draft tableedit.Draft) ([]string, []string, error) {
@@ -84,7 +95,7 @@ func (s *Session) readDuckDBARTIndexObservation(ctx context.Context, target tabl
 
 func (s *Session) observeDuckDBARTIndex(ctx context.Context, target tableedit.Target) (duckDBARTIndexState, error) {
 	var empty duckDBARTIndexState
-	if !s.SupportsReviewedARTIndexCreate() || !s.sameFile() || !target.Valid() || target.Schema != "main" ||
+	if (!s.SupportsReviewedARTIndexCreate() && !s.SupportsReviewedARTIndexDrop()) || !s.sameFile() || !target.Valid() || target.Schema != "main" ||
 		target.Create || target.Reconcile || !duckDBSimpleARTIdentifier(target.Table) {
 		return empty, tableedit.ErrUnsupported
 	}
@@ -176,8 +187,12 @@ func duckDBObservedARTIndex(table reviewedChangeTable, fact []any) (duckDBNative
 	return duckDBNativeARTIndex{}, false
 }
 
-func (state duckDBARTIndexState) baseline(target tableedit.Target) tableedit.Baseline {
-	scope := tableedit.Fingerprint([]any{"duckdb-art-index-v1", state.table.identity})
+func (state duckDBARTIndexState) baseline(target tableedit.Target, drop bool) tableedit.Baseline {
+	domain, limitation := "duckdb-art-index-v1", duckDBARTIndexLimitation
+	if drop {
+		domain, limitation = "duckdb-art-index-drop-v1", duckDBARTIndexDropLimitation
+	}
+	scope := tableedit.Fingerprint([]any{domain, state.table.identity})
 	var indexFacts []any
 	indexes := []tableedit.Index{}
 	if state.index != nil {
@@ -187,27 +202,40 @@ func (state duckDBARTIndexState) baseline(target tableedit.Target) tableedit.Bas
 	}
 	return tableedit.Baseline{Target: target, Engine: "duckdb", Scope: scope,
 		Fingerprint:   tableedit.Fingerprint([]any{scope, target, state.rows, indexFacts}),
-		DuckDBCatalog: state.table.target.Catalog, DuckDBARTIndexCreate: true, NativeTargetID: state.table.identity,
+		DuckDBCatalog: state.table.target.Catalog, DuckDBARTIndexCreate: !drop, DuckDBARTIndexDrop: drop, NativeTargetID: state.table.identity,
 		Columns: []tableedit.ObservedColumn{{Name: state.table.columns[0], NativeType: "BIGINT"}, {Name: state.table.columns[1], NativeType: "BIGINT"}},
 		Keys:    []tableedit.Key{{Name: "PRIMARY", Kind: "primary", Columns: []string{state.table.target.Key}}},
-		Indexes: indexes, Limitations: []string{duckDBARTIndexLimitation}}
+		Indexes: indexes, Limitations: []string{limitation}}
 }
 
 func duckDBARTIndexPlan(base tableedit.Baseline, draft tableedit.Draft) (tableedit.Prepared, error) {
-	if !base.DuckDBARTIndexCreate || !tableedit.ValidBaseline(base) || len(base.Indexes) != 0 ||
+	drop := base.DuckDBARTIndexDrop
+	if (!base.DuckDBARTIndexCreate && !drop) || !tableedit.ValidBaseline(base) ||
 		len(draft.Columns) != 0 || len(draft.Indexes) != 1 || !draft.Valid() ||
-		!reflect.DeepEqual(draft, tableedit.Draft{Columns: draft.Columns, Indexes: draft.Indexes}) {
+		!reflect.DeepEqual(draft, tableedit.Draft{Columns: draft.Columns, Indexes: draft.Indexes, AllowDestructive: drop}) {
 		return tableedit.Prepared{}, tableedit.ErrUnsupported
 	}
 	edit := draft.Indexes[0]
+	if !duckDBSimpleARTIdentifier(edit.Name) {
+		return tableedit.Prepared{}, tableedit.ErrUnsupported
+	}
+	relation := catalogRelation{database: base.DuckDBCatalog}
+	if drop {
+		if len(base.Indexes) != 1 || !reflect.DeepEqual(edit, tableedit.IndexEdit{Action: "drop", Name: base.Indexes[0].Name}) {
+			return tableedit.Prepared{}, tableedit.ErrUnsupported
+		}
+		return tableedit.Prepared{SQL: []string{"DROP INDEX " + relation.name(base.Target.Schema, edit.Name, true) + ";"},
+			Risks:      []string{duckDBARTIndexDropLimitation},
+			Conditions: []tableedit.Condition{{NativeTargetID: base.NativeTargetID, Operation: tableedit.Operation{Kind: "dropIndex", Index: &edit}}}}, nil
+	}
 	value := base.Columns[0].Name
 	if value == base.Keys[0].Columns[0] {
 		value = base.Columns[1].Name
 	}
-	if !duckDBSimpleARTIdentifier(edit.Name) || !reflect.DeepEqual(edit, tableedit.IndexEdit{Action: "add", Name: edit.Name, Columns: []string{value}}) {
+	if len(base.Indexes) != 0 || !reflect.DeepEqual(edit, tableedit.IndexEdit{Action: "add", Name: edit.Name, Columns: []string{value}}) {
 		return tableedit.Prepared{}, tableedit.ErrUnsupported
 	}
-	target := catalogRelation{database: base.DuckDBCatalog}.name(base.Target.Schema, base.Target.Table, true)
+	target := relation.name(base.Target.Schema, base.Target.Table, true)
 	sql := "CREATE INDEX " + quoteCatalogIdentifier(edit.Name) + " ON " + target + " USING ART (" + quoteCatalogIdentifier(value) + ");"
 	edit.Columns = slices.Clone(edit.Columns)
 	return tableedit.Prepared{SQL: []string{sql}, Risks: []string{duckDBARTIndexLimitation},
@@ -215,12 +243,19 @@ func duckDBARTIndexPlan(base tableedit.Baseline, draft tableedit.Draft) (tableed
 }
 
 func (s *Session) prepareDuckDBARTIndex(ctx context.Context, base tableedit.Baseline, draft tableedit.Draft) (tableedit.Prepared, error) {
-	if !s.SupportsReviewedARTIndexCreate() || !s.sameFile() {
+	if !s.supportsARTIndexBaseline(base) || !s.sameFile() {
 		return tableedit.Prepared{}, tableedit.ErrUnsupported
 	}
 	prepared, err := duckDBARTIndexPlan(base, draft)
 	if err != nil {
 		return prepared, err
+	}
+	if base.DuckDBARTIndexDrop {
+		current, err := s.readDuckDBARTIndexObservation(ctx, base.Target)
+		if err != nil || current.baseline(base.Target, true).Fingerprint != base.Fingerprint {
+			return tableedit.Prepared{}, tableedit.ErrStale
+		}
+		return prepared, nil
 	}
 	name := draft.Indexes[0].Name
 	if free, err := s.duckDBARTIndexNameFree(ctx, base.Target.Schema, name); err != nil || !free {
@@ -239,50 +274,63 @@ func (s *Session) duckDBARTIndexNameFree(ctx context.Context, schema, name strin
 
 func (s *Session) applyDuckDBARTIndex(ctx context.Context, base tableedit.Baseline, plan tableedit.Plan, loseAck func(reviewedTxCommand) bool) tableedit.Execution {
 	refused := tableedit.Execution{State: "notStarted", Message: "The reviewed DuckDB table, index name or selected file changed. Load and review again."}
-	if !s.SupportsReviewedARTIndexCreate() || !s.sameFile() || plan.Target != base.Target ||
+	if !s.supportsARTIndexBaseline(base) || !s.sameFile() || plan.Target != base.Target ||
 		len(plan.SQL) != 1 || len(plan.Conditions) != 1 || plan.Conditions[0].Operation.Index == nil {
 		return refused
 	}
 	edit := *plan.Conditions[0].Operation.Index
-	prepared, err := duckDBARTIndexPlan(base, tableedit.Draft{Indexes: []tableedit.IndexEdit{edit}})
-	if err != nil || prepared.SQL[0] != plan.SQL[0] || !reflect.DeepEqual(prepared.Conditions, plan.Conditions) {
+	drop := base.DuckDBARTIndexDrop
+	prepared, err := duckDBARTIndexPlan(base, tableedit.Draft{Indexes: []tableedit.IndexEdit{edit}, AllowDestructive: drop})
+	if err != nil || prepared.SQL[0] != plan.SQL[0] || plan.Destructive != drop || !reflect.DeepEqual(prepared.Conditions, plan.Conditions) {
 		return refused
 	}
+	nativeKind, action, outcome := db.StatementTypeCreate, "CREATE INDEX", "creation"
+	if drop {
+		nativeKind, action, outcome = db.StatementTypeDrop, "DROP INDEX", "removal"
+	}
 	tx := &reviewedTransaction{owner: s.conn, catalog: base.DuckDBCatalog,
-		plan:    []reviewedStatement{{sql: prepared.SQL[0], kind: db.StatementTypeCreate}},
+		plan:    []reviewedStatement{{sql: prepared.SQL[0], kind: nativeKind}},
 		receipt: reviewedTxReceipt{State: reviewedTxArmed}, loseAck: loseAck}
 	if err := tx.Begin(ctx); err != nil {
 		return s.finishDuckDBStructureTransaction(ctx, tx, refused)
 	}
 	before, err := s.observeDuckDBARTIndex(ctx, base.Target)
-	if err != nil || before.index != nil || before.baseline(base.Target).Fingerprint != base.Fingerprint {
+	if err != nil || (before.index != nil) != drop || before.baseline(base.Target, drop).Fingerprint != base.Fingerprint {
 		return s.finishDuckDBStructureTransaction(ctx, tx, refused)
 	}
-	if free, err := s.duckDBARTIndexNameFree(ctx, base.Target.Schema, edit.Name); err != nil || !free || !s.sameFile() {
+	if !drop {
+		if free, err := s.duckDBARTIndexNameFree(ctx, base.Target.Schema, edit.Name); err != nil || !free {
+			return s.finishDuckDBStructureTransaction(ctx, tx, refused)
+		}
+	}
+	if !s.sameFile() {
 		return s.finishDuckDBStructureTransaction(ctx, tx, refused)
 	}
 	if err := tx.ApplyNext(ctx); err != nil {
-		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB refused the reviewed CREATE INDEX."})
+		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB refused the reviewed " + action + "."})
 	}
 	after, err := s.observeDuckDBARTIndex(ctx, base.Target)
-	if err != nil || after.index == nil || after.index.name != edit.Name || after.table != before.table ||
-		!slices.Equal(after.rows, before.rows) || !s.sameFile() {
-		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed",
-			Message: "The new index or the original table values could not be verified in the reviewed transaction."})
+	indexMatches := drop && after.index == nil || !drop && after.index != nil && after.index.name == edit.Name
+	if err != nil || !indexMatches || after.table != before.table || !slices.Equal(after.rows, before.rows) || !s.sameFile() {
+		message := "The new index or the original table values could not be verified in the reviewed transaction."
+		if drop {
+			message = "The index absence or original table values could not be verified in the reviewed transaction."
+		}
+		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: message})
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB could not confirm CREATE INDEX."})
+		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB could not confirm " + action + "."})
 	}
 	current, err := s.readDuckDBARTIndexObservation(ctx, base.Target)
 	if s.conn.Ptr != nil && !s.sameFile() {
 		s.Close()
-		return tableedit.Execution{State: "applied", Message: "DuckDB confirmed index creation on the original file. The selected path changed."}
+		return tableedit.Execution{State: "applied", Message: "DuckDB confirmed index " + outcome + " on the original file. The selected path changed."}
 	}
 	if err == nil && reflect.DeepEqual(current, after) {
-		observed := current.baseline(base.Target)
+		observed := current.baseline(base.Target, drop)
 		if tableedit.ValidBaseline(observed) {
 			return tableedit.Execution{State: "applied", Observation: &observed}
 		}
 	}
-	return tableedit.Execution{State: "applied", Message: "DuckDB confirmed index creation. The current table and rows require independent inspection."}
+	return tableedit.Execution{State: "applied", Message: "DuckDB confirmed index " + outcome + ". The current table and rows require independent inspection."}
 }

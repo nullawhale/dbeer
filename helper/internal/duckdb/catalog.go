@@ -225,7 +225,7 @@ func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Resp
 }
 
 func (s *Session) SupportsDuckDBIndexCatalog() bool {
-	return s.conn.Ptr != nil && !s.managedStructure && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch
+	return s.conn.Ptr != nil && !s.SupportsRetainedStructureStatus() && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch
 }
 
 func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protocol.Response {

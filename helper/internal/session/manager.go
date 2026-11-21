@@ -116,6 +116,8 @@ func (manager *Manager) forgetPending(command protocol.Command) {
 type duckDBStructureCreator interface {
 	SupportsReviewedStructureCreate() bool
 	SupportsReviewedARTIndexCreate() bool
+	SupportsReviewedARTIndexDrop() bool
+	SupportsReviewedPayloadWiden() bool
 	SupportsRetainedStructureStatus() bool
 }
 
@@ -126,6 +128,12 @@ func duckDBStructureCapability(physical adapter.Session) string {
 		}
 		if structure.SupportsReviewedARTIndexCreate() {
 			return protocol.DuckDBARTIndexCreateCapability
+		}
+		if structure.SupportsReviewedARTIndexDrop() {
+			return protocol.DuckDBARTIndexDropCapability
+		}
+		if structure.SupportsReviewedPayloadWiden() {
+			return protocol.DuckDBPayloadWidenCapability
 		}
 	}
 	return ""
@@ -139,7 +147,8 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 		case "structure.load", "structure.preview", "structure.apply":
 			return command.Structure != nil &&
 				(structure.SupportsReviewedStructureCreate() && command.Structure.ValidDuckDBCreate(command.Type) ||
-					structure.SupportsReviewedARTIndexCreate() && command.Structure.ValidDuckDBARTIndex(command.Type))
+					(structure.SupportsReviewedARTIndexCreate() || structure.SupportsReviewedARTIndexDrop()) && command.Structure.ValidDuckDBARTIndex(command.Type) ||
+					structure.SupportsReviewedPayloadWiden() && command.Structure.ValidDuckDBPayloadWiden(command.Type))
 		case "structure.status", "structure.close":
 			return command.Structure != nil && command.Structure.ValidDuckDBCreate(command.Type)
 		case "cancel", "disconnect":
@@ -363,7 +372,7 @@ func (manager *Manager) run() {
 					continue
 				}
 				id := hex.EncodeToString(randomID[:])
-				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure" || command.Connection.SessionPurpose == protocol.DuckDBARTIndexPurpose, importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
+				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure" || command.Connection.SessionPurpose == protocol.DuckDBARTIndexPurpose || command.Connection.SessionPurpose == protocol.DuckDBARTIndexDropPurpose || command.Connection.SessionPurpose == protocol.DuckDBPayloadWidenPurpose, importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
 				if command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose {
 					source := owners[command.Connection.DuckDBSchemaWatchSource]
 					identity := source.schemaWatchSourceIdentity(command.Connection.DuckDB.Path)
@@ -650,8 +659,13 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				}
 				if owner.structureOnly {
 					want := protocol.DuckDBStructureCreateCapability
-					if connection.SessionPurpose == protocol.DuckDBARTIndexPurpose {
+					switch connection.SessionPurpose {
+					case protocol.DuckDBARTIndexPurpose:
 						want = protocol.DuckDBARTIndexCreateCapability
+					case protocol.DuckDBARTIndexDropPurpose:
+						want = protocol.DuckDBARTIndexDropCapability
+					case protocol.DuckDBPayloadWidenPurpose:
+						want = protocol.DuckDBPayloadWidenCapability
 					}
 					if duckDBStructureCapability(physical) != want {
 						err = &adapter.ConnectionError{Category: "capability", Message: "The dedicated native DuckDB structure operation is unavailable."}
@@ -834,7 +848,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							})
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, "gridEditing")
 							if _, ok := physical.(duckDBStructureCreator); ok {
-								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability)
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBPayloadWidenCapability)
 							}
 						}
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {

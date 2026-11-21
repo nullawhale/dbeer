@@ -114,7 +114,16 @@ operation owner.
 Use **Create ART Index** on an eligible `main` table in an opted-in DuckDB
 file. The table has a BIGINT primary key, one other NOT NULL BIGINT column,
 and up to 1,000 rows. The action previews a nonunique index on the value
-column and verifies the original table and its rows after commit.
+column and verifies the original table and its rows after commit. Use
+**Remove ART Index** when the table has one eligible nonunique ART index.
+DBeer reviews the exact DROP INDEX and verifies that the index has gone
+from the original table after commit.
+
+Use **Widen BIGINT to DECIMAL** on an eligible table in an opted-in DuckDB
+file. The table has a BIGINT primary key, one nullable BIGINT value column,
+and up to 1,000 rows. Preview the conversion to DECIMAL(38,0) and review it
+before Apply. DBeer verifies the original table and exact row values after
+commit. The converted table opens read-only in the grid.
 
 Compare the schema of two ordinary read-only DuckDB profiles in **Schema
 Comparison**. Basic numeric and Boolean columns and their primary and unique

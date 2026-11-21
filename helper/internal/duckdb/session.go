@@ -53,7 +53,8 @@ type Session struct {
 	transferSourceVerified bool
 	managedWrites          bool
 	managedStructure       bool
-	managedARTIndex        bool
+	managedARTIndexPurpose string
+	managedPayloadWiden    bool
 	managedChangesIdentity string
 	readOnlyActive         bool
 	valueSearch            bool
@@ -250,7 +251,8 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 	}
 	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest,
 		transferSourceVerified: transferSource, managedWrites: managedWrites,
-		managedStructure: settings.SessionPurpose == "structure", managedARTIndex: settings.SessionPurpose == protocol.DuckDBARTIndexPurpose,
+		managedStructure:       settings.SessionPurpose == "structure",
+		managedPayloadWiden:    settings.SessionPurpose == protocol.DuckDBPayloadWidenPurpose,
 		managedChangesIdentity: instanceIdentity,
 		valueSearch:            settings.SessionPurpose == protocol.DuckDBValueSearchPurpose}
 	if !session.sameFile() {
@@ -261,8 +263,12 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
-	if session.managedARTIndex {
+	if settings.SessionPurpose == protocol.DuckDBARTIndexPurpose || settings.SessionPurpose == protocol.DuckDBARTIndexDropPurpose {
+		session.managedARTIndexPurpose = settings.SessionPurpose
 		return duckDBARTIndexOwner{session}, nil
+	}
+	if session.managedPayloadWiden {
+		return duckDBPayloadWidenOwner{session}, nil
 	}
 	return session, nil
 }

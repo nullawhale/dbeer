@@ -78,7 +78,8 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBARTIndexCreateCapability) {
+	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBARTIndexCreateCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBARTIndexDropCapability) {
 		t.Fatal("helper did not negotiate scoped ART creation")
 	}
 	settings := protocol.Connection{Engine: "duckdb", SSLMode: "disable", SessionPurpose: protocol.DuckDBARTIndexPurpose,
@@ -89,8 +90,10 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 		send(protocol.Command{Type: "connect", RequestID: id, Connection: &settings})
 		return read()
 	}
-	if denied := connect("readonly", protocol.DuckDBARTIndexPurpose); denied.Type != "error" || len(denied.Capabilities) != 0 {
-		t.Fatal("readonly profile obtained managed index authority")
+	for _, purpose := range []string{protocol.DuckDBARTIndexPurpose, protocol.DuckDBARTIndexDropPurpose} {
+		if denied := connect("readonly-"+purpose, purpose); denied.Type != "error" || len(denied.Capabilities) != 0 {
+			t.Fatal("readonly profile obtained managed index authority")
+		}
 	}
 	settings.DuckDB.ReviewedWrites = true
 	settings.Policy.ReadOnly = false
@@ -100,6 +103,7 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 	want := []string{"cancel", "executionPolicy", "operationAssessment", tableedit.Capability,
 		protocol.DuckDBReviewedWriteCapability, protocol.DuckDBARTIndexCreateCapability}
 	if ordinary.Type != "connect.result" || !slices.Contains(ordinary.Capabilities, protocol.DuckDBARTIndexCreateCapability) ||
+		!slices.Contains(ordinary.Capabilities, protocol.DuckDBARTIndexDropCapability) ||
 		!slices.Contains(ordinary.Capabilities, protocol.DuckDBStructureCreateCapability) || slices.Contains(ordinary.Capabilities, tableedit.Capability) ||
 		create.Type != "connect.result" || slices.Contains(create.Capabilities, protocol.DuckDBARTIndexCreateCapability) ||
 		owner.Type != "connect.result" || owner.TransactionStatus != "idle" || !slices.Equal(owner.Capabilities, want) {
@@ -163,6 +167,71 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 		status.Observed.DuckDBARTIndexTableIdentity != base.DuckDBARTIndexTableIdentity {
 		t.Fatal("retained ART status rebound to a different observation")
 	}
+	owner = connect("art-drop", protocol.DuckDBARTIndexDropPurpose)
+	want[slices.Index(want, protocol.DuckDBARTIndexCreateCapability)] = protocol.DuckDBARTIndexDropCapability
+	if owner.Type != "connect.result" || owner.TransactionStatus != "idle" || !slices.Equal(owner.Capabilities, want) {
+		t.Fatal("dedicated ART removal owner did not retain its exact narrow scope")
+	}
+	send(protocol.Command{Type: "execute", RequestID: "raw-drop", QueryID: "raw-drop-q", SessionID: owner.SessionID,
+		SQL: "DROP INDEX main.payload_idx"})
+	if denied := read(); denied.Type != "error" || denied.Category != "capability" || !denied.SQLNotExecuted {
+		t.Fatal("dedicated ART removal owner admitted raw DROP")
+	}
+	originalIndex := structure("structure.load", "load-drop", load, "").Baseline
+	if originalIndex == nil || originalIndex.DuckDBARTIndexTableIdentity != base.DuckDBARTIndexTableIdentity ||
+		len(originalIndex.Indexes) != 1 || originalIndex.Indexes[0].Name != "payload_idx" ||
+		originalIndex.Indexes[0].Unique || originalIndex.Indexes[0].Supported ||
+		!slices.Equal(originalIndex.Indexes[0].Columns, []string{"payload"}) {
+		t.Fatal("ART removal Load did not expose the one original index and table identity")
+	}
+	dropDraft := tableedit.Draft{Columns: []tableedit.Column{}, AllowDestructive: true,
+		Indexes: []tableedit.IndexEdit{{Action: "drop", Name: "payload_idx"}}}
+	dropPlan := structure("structure.preview", "preview-drop", tableedit.Request{BaselineID: originalIndex.ID, Draft: &dropDraft}, "").Plan
+	if dropPlan == nil || !dropPlan.Destructive || !slices.Equal(dropPlan.SQL, []string{"DROP INDEX \"native art\".\"main\".\"payload_idx\";"}) {
+		t.Fatal("ART removal Preview did not render one reviewed native statement")
+	}
+	dropApply := tableedit.Apply{PlanID: dropPlan.ID, Digest: dropPlan.Digest, ExecutionID: "native-art-drop"}
+	for _, phase := range []string{"unapproved", "approved", "replay"} {
+		if phase == "approved" {
+			send(protocol.Command{Type: "operation.assess", RequestID: "assess-drop", QueryID: "assess-drop-q", SessionID: owner.SessionID,
+				Operations: []protocol.OperationRequest{{Type: "structure.apply", Structure: &dropApply}}})
+			approval := read()
+			if approval.Assessment == nil || approval.Assessment.Decision != "confirm" || approval.Assessment.Authorization == "" ||
+				len(approval.Assessment.Operations) != 1 || approval.Assessment.Operations[0].Kind != "destructive" {
+				t.Fatal("ART removal did not require an exact destructive confirmation")
+			}
+			grant = approval.Assessment.Authorization
+			outcome := structure("structure.apply", "apply-drop", tableedit.Request{Apply: &dropApply}, grant).Outcome
+			if outcome == nil || outcome.State != "applied" || outcome.DroppedTarget || outcome.Observed == nil ||
+				outcome.Observed.DuckDBARTIndexTableIdentity != originalIndex.DuckDBARTIndexTableIdentity ||
+				outcome.Observed.Target != originalIndex.Target || len(outcome.Observed.Indexes) != 0 {
+				t.Fatal("removal receipt changed the original table or reported a surviving index")
+			}
+			status := structure("structure.status", "status-drop", tableedit.Request{}, "").Outcome
+			if status == nil || status.ExecutionID != outcome.ExecutionID || status.Observed == nil || status.Observed.ID != outcome.Observed.ID {
+				t.Fatal("retained ART removal refreshed a different observation")
+			}
+			continue
+		}
+		authorization := ""
+		if phase == "replay" {
+			authorization = grant
+		}
+		send(protocol.Command{Type: "structure.apply", RequestID: phase + "-drop", QueryID: phase + "-drop-q", SessionID: owner.SessionID,
+			Structure: &tableedit.Request{Apply: &dropApply}, Authorization: authorization})
+		if refusal := read(); refusal.Type != "error" || refusal.Category != "policy" || !refusal.SQLNotExecuted {
+			t.Fatal("unconfirmed or replayed ART removal acquired execution", phase)
+		}
+	}
+	send(protocol.Command{Type: "execute", RequestID: "witness-drop", QueryID: "witness-drop-q", SessionID: ordinary.SessionID,
+		SQL: "SELECT id,payload FROM main.witness ORDER BY id"})
+	started, witnessed := read(), read()
+	if started.Type != "query.started" || witnessed.Type != "query.result" || len(witnessed.Rows) != 3 ||
+		witnessed.Rows[0][0] == nil || *witnessed.Rows[0][0] != "-9223372036854775808" ||
+		witnessed.Rows[2][0] == nil || *witnessed.Rows[2][0] != "9223372036854775807" {
+		t.Fatal("ordinary managed owner lost the unchanged exact BIGINT witness after removal")
+	}
+
 	send(protocol.Command{Type: "shutdown", RequestID: "shutdown"})
 	if reply := read(); reply.Type != "shutdown.ack" {
 		t.Fatal("could not close disposable ART helper")

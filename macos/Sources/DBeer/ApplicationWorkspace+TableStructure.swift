@@ -42,6 +42,16 @@ extension ApplicationWorkspace {
             canStartDuckDBStructure(node, scope: .artIndex)
     }
 
+    func canRemoveDuckDBARTIndex(_ node: CatalogNode) -> Bool {
+        node.kind == .object && node.objectKind == "table" && DuckDBARTIndexAdmission.identifier(node.name) &&
+            canStartDuckDBStructure(node, scope: .artIndexDrop)
+    }
+
+    func canWidenDuckDBPayload(_ node: CatalogNode) -> Bool {
+        node.kind == .object && node.objectKind == "table" && DuckDBARTIndexAdmission.identifier(node.name) &&
+            canStartDuckDBStructure(node, scope: .payloadWiden)
+    }
+
     private func canStartDuckDBStructure(_ node: CatalogNode, scope: DuckDBStructureScope) -> Bool {
         guard let service = services[node.profileID], service.engine == .duckdb else { return false }
         return canManageWorkspace && structureEditor == nil && tableImporter == nil && migrationComposer == nil &&
@@ -50,13 +60,20 @@ extension ApplicationWorkspace {
             service.capabilities.contains(scope.capability)
     }
 
-    func openTableStructure(_ node: CatalogNode, create: Bool, artIndex: Bool = false, bindingIsCurrent: @escaping () -> Bool = { true },
+    func openTableStructure(_ node: CatalogNode, create: Bool, duckDBEdit: DuckDBStructureScope? = nil, bindingIsCurrent: @escaping () -> Bool = { true },
                             initialDraft: StructureDraft? = nil, changed: @escaping (TableStructureExecutionReview) -> Void = { _ in }) async {
-        let admitted = artIndex ? !create && canCreateDuckDBARTIndex(node) : (create ? canCreateTableStructure(node) : canEditTableStructure(node))
-        guard structureEditor == nil, admitted, !artIndex || initialDraft == nil,
+        let admitted: Bool
+        switch duckDBEdit {
+        case .artIndex: admitted = !create && canCreateDuckDBARTIndex(node)
+        case .artIndexDrop: admitted = !create && canRemoveDuckDBARTIndex(node)
+        case .payloadWiden: admitted = !create && canWidenDuckDBPayload(node)
+        case .table: admitted = false
+        case nil: admitted = create ? canCreateTableStructure(node) : canEditTableStructure(node)
+        }
+        guard structureEditor == nil, admitted, duckDBEdit == nil || initialDraft == nil,
               let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
               let service = services[profile.id], let originSession = service.sessionId else { return }
-        let duckDBScope: DuckDBStructureScope? = profile.engine == .duckdb ? (artIndex ? .artIndex : .table) : nil
+        let duckDBScope: DuckDBStructureScope? = profile.engine == .duckdb ? (duckDBEdit ?? .table) : nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var profileIdentity = profile; profileIdentity.name = ""
@@ -80,7 +97,7 @@ extension ApplicationWorkspace {
         guard current() else { return }
         let lease = TableStructureSessionLease()
         let targetName = create ? "" : node.name
-        let model = TableStructureEditorModel(profile: profile, schema: node.schema, table: targetName, create: create,
+        let model = TableStructureEditorModel(profile: profile, schema: node.schema, table: targetName, create: create, duckDBScope: duckDBScope,
             historyReviews: structureOutcomeReports.filter { $0.profileID == profile.id && $0.matchesTable(schema: node.schema, table: targetName) }.map(\.review),
             connect: { [weak self] in
                 guard let self, current(), let password = await self.library.passwordForConnection(profile.id), current() else {
@@ -103,9 +120,7 @@ extension ApplicationWorkspace {
                 if let duckDBScope {
                     guard response.capabilities?.contains(duckDBScope.capability) == true else {
                         _ = try? await client.request(.disconnect(sessionId: session))
-                        throw ExecutionPolicyError(message: duckDBScope == .artIndex ?
-                            "The helper does not support reviewed DuckDB ART index creation." :
-                            "The helper does not support reviewed DuckDB table creation.")
+                        throw ExecutionPolicyError(message: "The helper cannot open the selected reviewed DuckDB structure operation.")
                     }
                     lease.client = client
                     return session

@@ -28,7 +28,8 @@ enum DuckDBStructureCreateAdmission {
 
     static func validBaselineShape(_ baseline: StructureBaseline) -> Bool {
         guard let catalog = baseline.duckDBCatalog, (1...256).contains(catalog.utf8.count), !catalog.contains("\0"),
-              baseline.duckDBARTIndexTableIdentity == nil, baseline.target.schema == "main", baseline.target.reconcile == nil, baseline.advanced == nil, baseline.indexes == [],
+              baseline.duckDBARTIndexTableIdentity == nil, baseline.duckDBPayloadWidenTableIdentity == nil,
+              baseline.target.schema == "main", baseline.target.reconcile == nil, baseline.advanced == nil, baseline.indexes == [],
               baseline.dependencyProof == false, baseline.limitations == [limitation],
               baseline.mariaDBNumericRebuildAvailable == nil, baseline.mariaDBMixedRebuildAvailable == nil,
               baseline.mariaDBTimestampHistory == nil, baseline.mariaDBTimestampHistoryAppendAvailable == nil else { return false }
@@ -144,7 +145,12 @@ struct DuckDBStructureCreateOwner {
         switch command.type {
         case "operation.assess":
             guard let assessment = reply.assessment, assessment.operations.count == 1,
-                  assessment.operations[0].kind == "write", !assessment.policy.readOnly else { throw BackendTransportError(.invalidMessage) }
+                  !assessment.policy.readOnly else { throw BackendTransportError(.invalidMessage) }
+            if scope == .artIndexDrop {
+                guard assessment.operations[0].kind == "destructive", assessment.decision == "confirm" else {
+                    throw BackendTransportError(.invalidMessage)
+                }
+            } else if assessment.operations[0].kind != "write" { throw BackendTransportError(.invalidMessage) }
             grant = assessment.authorization
         case "structure.load":
             guard started, reply.connected == true, reply.transactionStatus == .idle, let value = reply.structure?.baseline,

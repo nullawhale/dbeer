@@ -28,6 +28,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     let profile: SavedConnection
     let schema: String
     private let originalCreate: Bool
+    let duckDBStructureScope: DuckDBStructureScope?
     @Published private(set) var closing = false
     @Published private(set) var create: Bool
     @Published var table: String { didSet { if !StructureTarget.sameIdentifier(table, oldValue) { baseline = nil; preview = nil; validation = nil } } }
@@ -105,12 +106,14 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private let sessionIsKnownClosed: () async -> Bool
     private let changed: (TableStructureExecutionReview) -> Void
 
-    init(profile: SavedConnection, schema: String, table: String, create: Bool, history: [StructureOutcome] = [], historyReviews: [TableStructureExecutionReview] = [],
+    init(profile: SavedConnection, schema: String, table: String, create: Bool, duckDBScope: DuckDBStructureScope? = nil,
+         history: [StructureOutcome] = [], historyReviews: [TableStructureExecutionReview] = [],
          connect: @escaping () async throws -> String,
          send: @escaping (BackendCommand) async throws -> BackendMessage,
          authorize: @escaping (StructureApply, StructurePlan, String) async throws -> String?,
          bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementEnableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedReorderSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, mariaDBCharsetSupported: @escaping () -> Bool = { false }, mariaDBVarcharWidenSupported: @escaping () -> Bool = { false }, mariaDBDecimalNarrowingSupported: @escaping () -> Bool = { false }, mariaDBVarcharNarrowingSupported: @escaping () -> Bool = { false }, mariaDBStoredAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistoryAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistorySupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
         self.profile = profile; self.schema = schema; self.table = table; self.create = create; self.originalCreate = create; self.history = history + historyReviews.map(\.outcome); self.historyReviews = historyReviews
+        self.duckDBStructureScope = profile.engine == .duckdb ? (duckDBScope ?? (create ? .table : .artIndex)) : nil
         self.connect = connect; self.send = send; self.authorize = authorize; self.authoringSupported = authoringSupported; self.indexAuthoringSupported = indexAuthoringSupported
         self.reconstructionSupported = reconstructionSupported; self.destructiveSupported = destructiveSupported; self.confirmPlan = confirmPlan; self.authorizeValidation = authorizeValidation
         self.mariaDBGeneratedColumnsSupported = mariaDBGeneratedColumnsSupported
@@ -140,11 +143,27 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.sessionIsKnownClosed = sessionIsKnownClosed; self.changed = changed
         if isDuckDBCreate { draft = initialDraft }
     }
-    var duckDBStructureScope: DuckDBStructureScope? {
-        profile.engine == .duckdb ? (originalCreate ? .table : .artIndex) : nil
-    }
     var isDuckDBCreate: Bool { duckDBStructureScope == .table }
     var isDuckDBARTIndex: Bool { duckDBStructureScope == .artIndex }
+    var isDuckDBARTIndexDrop: Bool { duckDBStructureScope == .artIndexDrop }
+    var duckDBARTIndexToRemove: String? {
+        guard isDuckDBARTIndexDrop, let baseline, DuckDBARTIndexAdmission.admitsDropLoad(baseline) else { return nil }
+        return baseline.indexes?.first?.name
+    }
+    func setDuckDBARTIndexRemoval(_ selected: Bool) {
+        guard let name = duckDBARTIndexToRemove, !isBusy, !closing, !invalidated, outcome == nil else { return }
+        draft = selected ? DuckDBARTIndexAdmission.dropDraft(name: name) : initialDraft
+    }
+    var isDuckDBPayloadWiden: Bool { duckDBStructureScope == .payloadWiden }
+    var duckDBPayloadColumn: String? {
+        guard isDuckDBPayloadWiden, let baseline, DuckDBPayloadWidenAdmission.admitsLoad(baseline) else { return nil }
+        return DuckDBPayloadWidenAdmission.valueColumn(baseline)
+    }
+
+    func setDuckDBPayloadWiden(_ selected: Bool) {
+        guard let column = duckDBPayloadColumn, !isBusy, !closing, !invalidated, outcome == nil else { return }
+        draft = selected ? DuckDBPayloadWidenAdmission.draft(column: column) : initialDraft
+    }
     var duckDBARTIndexColumn: String? {
         guard isDuckDBARTIndex, let baseline else { return nil }
         return DuckDBARTIndexAdmission.valueColumn(baseline)
@@ -668,7 +687,9 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         let apply = StructureApply(planId: plan.id, digest: plan.digest, executionId: UUID().uuidString)
         defer { isBusy = false; isApplying = false }
         do {
-            if duckDBStructureScope != nil || plan.requiresDestructiveAuthoring || reviewedDraft.requiresDestructiveAuthoring || reviewedDraft.hasReconstructionIntent {
+            let confirmsOnAssessment = duckDBStructureScope == .artIndexDrop
+            if !confirmsOnAssessment && (duckDBStructureScope != nil || plan.requiresDestructiveAuthoring ||
+                reviewedDraft.requiresDestructiveAuthoring || reviewedDraft.hasReconstructionIntent) {
                 guard await confirmPlan(plan, reviewedDraft) else { return }
                 try requireBinding()
                 guard preview == plan, draft == reviewedDraft, authoringPermitted else {

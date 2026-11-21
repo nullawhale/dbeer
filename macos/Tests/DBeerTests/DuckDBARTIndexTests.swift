@@ -61,6 +61,27 @@ struct DuckDBARTIndexTests {
         _ = await client.shutdown()
     }
 
+    @Test func removalFixtureBindsTheOriginalIndexAndTable() throws {
+        let url = repository.appendingPathComponent("protocol/fixtures/duckdb-reviewed-art-index-drop-v1.json")
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        let scope = DuckDBStructureScope.artIndexDrop
+        let draft = try #require(fixture.preview.structure?.draft)
+        let original = fixture.baseline
+        let observed = try #require(fixture.outcome.observed)
+        #expect(fixture.capability == scope.capability)
+        #expect(fixture.connection.connection?.sessionPurpose == scope.rawValue)
+        #expect(scope.admitsLoad(original) && !DuckDBStructureScope.artIndex.admitsLoad(original))
+        #expect(scope.matchesPlan(fixture.plan, draft, original))
+        #expect(scope.observes(observed, target: fixture.plan.target, draft: draft, original: original))
+        var differentIndex = draft
+        differentIndex.indexes?[0].name = "another"
+        #expect(!scope.validDraft(differentIndex, for: original))
+        var wrongOwner = observed
+        wrongOwner.duckDBARTIndexTableIdentity = String(repeating: "x", count: 64)
+        #expect(!scope.observes(wrongOwner, target: fixture.plan.target, draft: draft, original: original))
+        #expect(fixture.unknown.valid && fixture.unknown.observed == nil)
+    }
+
     @Test(arguments: ["wrong-apply", "wrong-status", "unknown"])
     func exactOriginalIndexReceiptSurvivesOnlyItsBoundOwner(scenario: String) async throws {
         let script = #"""
@@ -154,12 +175,13 @@ struct DuckDBARTIndexTests {
         let profile = SavedConnection(name: "ART fixture", settings: settings)
         var decisions = 0
         var confirmed = false
+        var latest: OperationConfirmation?
         let workspace = ApplicationWorkspace(connectionStore: MemoryConnectionLibraryStore(library: .init(
             connections: [profile], selectedConnectionId: profile.id)), credentialStore: MemoryConnectionCredentialStore(),
             documentStore: MemorySQLDocumentStore(),
             logicalRelationships: LogicalRelationshipStore(fileURL: directory.appendingPathComponent("relationships.json")),
             automaticallyWatchFiles: false, closeDecision: { _ in .discard },
-            executionDecision: { _ in decisions += 1; return confirmed },
+            executionDecision: { review in latest = review; decisions += 1; return confirmed },
             helperFactory: { BackendClient(executableURL: helper) })
         do {
             await workspace.start()
@@ -172,7 +194,7 @@ struct DuckDBARTIndexTests {
             await workspace.expand(group)
             let table = try #require(group.children?.first { $0.name == "witness" })
             #expect(workspace.canCreateDuckDBARTIndex(table) && !workspace.canEditTableStructure(table))
-            await workspace.openTableStructure(table, create: false, artIndex: true)
+            await workspace.openTableStructure(table, create: false, duckDBEdit: .artIndex)
             let editor = try #require(workspace.structureEditor)
             let baseline = try #require(editor.baseline, Comment(rawValue: editor.error ?? "No ART baseline"))
             #expect(editor.isDuckDBARTIndex && !editor.canOpenDraft && !editor.canPreview && editor.duckDBARTIndexColumn == "payload")
@@ -199,6 +221,35 @@ struct DuckDBARTIndexTests {
             #expect(workspace.services[profile.id]?.sessionId == session)
             let sql = "SELECT id, payload FROM main.witness ORDER BY id"
             let document = workspace.newDocument(profileID: profile.id, text: sql)
+            await workspace.run(document, sql: sql)
+            #expect(document.runtime?.result?.rows == [["-9223372036854775808", "7"], ["2", "7"], ["9223372036854775807", "-9"]])
+            await workspace.closeTableStructure()
+
+            #expect(workspace.canRemoveDuckDBARTIndex(table))
+            confirmed = false
+            await workspace.openTableStructure(table, create: false, duckDBEdit: .artIndexDrop)
+            let removal = try #require(workspace.structureEditor)
+            let indexed = try #require(removal.baseline, Comment(rawValue: removal.error ?? "No original index"))
+            #expect(removal.duckDBARTIndexToRemove == "payload_idx" && !removal.canPreview)
+            removal.setDuckDBARTIndexRemoval(true)
+            await removal.preparePreview()
+            let drop = try #require(removal.preview, Comment(rawValue: removal.error ?? "No removal preview"))
+            #expect(drop.sql == [#"DROP INDEX "owned art index"."main"."payload_idx";"#] && drop.destructive == true)
+            await removal.apply()
+            #expect(decisions == 3 && removal.outcome == nil && removal.preview == drop)
+            #expect(latest?.assessment.decision == "confirm" && latest?.assessment.operations.first?.kind == "destructive")
+            let stillIndexed = try await workspace.catalog(request, profileID: profile.id)
+            #expect(stillIndexed.catalogRecords.map { $0["name"] } == ["payload_idx"])
+
+            confirmed = true
+            await removal.apply()
+            let removed = try #require(removal.outcome, Comment(rawValue: removal.error ?? "No removal receipt"))
+            #expect(decisions == 4 && removed.state == "applied" && removed.observed?.indexes == [])
+            #expect(removed.observed?.duckDBARTIndexTableIdentity == indexed.duckDBARTIndexTableIdentity)
+            await removal.checkExecutionStatus()
+            #expect(removal.outcome == removed && removal.error == nil)
+            let remaining = try await workspace.catalog(request, profileID: profile.id)
+            #expect(remaining.catalogRecords.isEmpty && workspace.services[profile.id]?.sessionId == session)
             await workspace.run(document, sql: sql)
             #expect(document.runtime?.result?.rows == [["-9223372036854775808", "7"], ["2", "7"], ["9223372036854775807", "-9"]])
             await workspace.closeTableStructure()

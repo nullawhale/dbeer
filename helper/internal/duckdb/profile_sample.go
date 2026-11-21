@@ -19,7 +19,7 @@ type profileSampleLease struct {
 // SupportsDuckDBFreshSample admits only an ordinary local owner. A dedicated
 // owner has no authority to use a Browse presentation as a sampling source.
 func (s *Session) SupportsDuckDBFreshSample() bool {
-	return !s.managedStructure && !s.managedARTIndex && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch && s.schemaWatch == nil
+	return !s.SupportsRetainedStructureStatus() && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch && s.schemaWatch == nil
 }
 
 func (s *Session) readProfileSample(ctx context.Context, c protocol.Command) protocol.Response {

@@ -51,7 +51,7 @@ func attachDuckDBSchemaWatch(ctx context.Context, selected, resolved string, ide
 }
 
 func (s *Session) DuckDBManagedSchemaWatchIdentity() string {
-	if !s.managedWrites || s.managedStructure || s.conn.Ptr == nil || !s.sameFile() {
+	if !s.managedWrites || s.SupportsRetainedStructureStatus() || s.conn.Ptr == nil || !s.sameFile() {
 		return ""
 	}
 	return s.managedChangesIdentity

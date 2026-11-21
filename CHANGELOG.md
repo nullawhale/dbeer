@@ -62,8 +62,10 @@
 - Compare supported table data across two distinct read-only DuckDB files.
 - Review and import bounded CSV data or supported server-table values into
   a new table in an opted-in DuckDB file.
-- Review creation of a nonunique ART index on an eligible DuckDB table and
+- Review creation or removal of a nonunique ART index on an eligible DuckDB table and
   check the original table and its rows after commit.
+- Review a nullable DuckDB BIGINT conversion to DECIMAL(38,0) and verify
+  the original table and exact values after commit.
 - Bind typed parameters for DuckDB reads and review the exact bound query for
   Explain Analyze on its original connection.
 - Browse native DuckDB secondary-index definitions on stored tables.

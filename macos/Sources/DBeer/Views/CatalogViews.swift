@@ -212,10 +212,20 @@ struct CatalogBranchView: View {
             menu.addCatalogAction("Create Table…") { Task { await workspace.openTableStructure(node, create: true) } }
         } else if workspace.canCreateDuckDBARTIndex(node) {
             menu.addCatalogAction("Create ART Index…") {
-                Task { await workspace.openTableStructure(node, create: false, artIndex: true) }
+                Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .artIndex) }
             }
         } else if node.kind == .object, workspace.canEditTableStructure(node) {
             menu.addCatalogAction("Edit Structure…") { Task { await workspace.openTableStructure(node, create: false) } }
+        }
+        if workspace.canRemoveDuckDBARTIndex(node) {
+            menu.addCatalogAction("Remove ART Index…") {
+                Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .artIndexDrop) }
+            }
+        }
+        if workspace.canWidenDuckDBPayload(node) {
+            menu.addCatalogAction("Widen BIGINT to DECIMAL…") {
+                Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .payloadWiden) }
+            }
         }
         if workspace.canManagePhysicalStructure(node) {
             menu.addCatalogAction(PhysicalOperationLabels.title(for: workspace.services[node.profileID]?.engine) + "…") { workspace.openPhysicalStructure(node) }

@@ -15,7 +15,7 @@ func ValidBaseline(b Baseline) bool {
 		if !validDuckDBStructureBaseline(b) {
 			return false
 		}
-	} else if b.DuckDBCatalog != "" {
+	} else if b.DuckDBCatalog != "" || b.DuckDBPayloadWiden || b.DuckDBPayloadWidenTableIdentity != "" {
 		return false
 	}
 	raw, e := json.Marshal(b)
@@ -68,11 +68,17 @@ func validDuckDBStructureBaseline(b Baseline) bool {
 		b.Advanced != nil || b.DependencyProof {
 		return false
 	}
-	if b.Target.Create {
-		return !b.DuckDBARTIndexCreate && b.NativeTargetID == "" && len(b.Columns)+len(b.Keys)+len(b.Indexes) == 0
+	if b.DuckDBPayloadWiden {
+		return validDuckDBPayloadWidenBaseline(b)
 	}
-	if b.DuckDBARTIndexCreate {
-		return validDuckDBARTIndexBaseline(b)
+	if b.DuckDBPayloadWidenTableIdentity != "" {
+		return false
+	}
+	if b.Target.Create {
+		return !b.DuckDBARTIndexCreate && !b.DuckDBARTIndexDrop && b.NativeTargetID == "" && len(b.Columns)+len(b.Keys)+len(b.Indexes) == 0
+	}
+	if b.DuckDBARTIndexCreate || b.DuckDBARTIndexDrop {
+		return b.DuckDBARTIndexCreate != b.DuckDBARTIndexDrop && validDuckDBARTIndexBaseline(b)
 	}
 	if len(b.Indexes) != 0 {
 		return false

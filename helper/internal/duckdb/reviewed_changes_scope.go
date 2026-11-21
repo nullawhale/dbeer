@@ -66,6 +66,10 @@ func (s *Session) reviewedChangeTable(ctx context.Context, schema, table string)
 }
 
 func (s *Session) reviewedBigintTable(ctx context.Context, schema, table, shape string, nullableValue bool) (reviewedChangeTable, error) {
+	return s.reviewedPayloadTable(ctx, schema, table, shape, "BIGINT", nullableValue)
+}
+
+func (s *Session) reviewedPayloadTable(ctx context.Context, schema, table, shape, payloadType string, nullableValue bool) (reviewedChangeTable, error) {
 	var proof reviewedChangeTable
 	if !s.SupportsReviewedChanges() || !validReviewedChangeName(schema) || !validReviewedChangeName(table) {
 		return proof, errReviewedChangeShape
@@ -95,7 +99,11 @@ func (s *Session) reviewedBigintTable(ctx context.Context, schema, table, shape 
 	for i, row := range rows {
 		name, ok := row[7].(string)
 		isKey, keyKnown := row[11].(bool)
-		if !ok || !validReviewedChangeName(name) || row[8] != "BIGINT" || row[9] != (nullableValue && !isKey) || row[10] != true || !keyKnown {
+		expectedType := payloadType
+		if isKey {
+			expectedType = "BIGINT"
+		}
+		if !ok || !validReviewedChangeName(name) || row[8] != expectedType || row[9] != (nullableValue && !isKey) || row[10] != true || !keyKnown {
 			return proof, errReviewedChangeShape
 		}
 		proof.columns[i] = name

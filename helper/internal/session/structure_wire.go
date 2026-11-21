@@ -15,7 +15,12 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		if b == nil {
 			return nil
 		}
-		if b.Engine == "duckdb" && b.DuckDBARTIndexCreate {
+		if b.Engine == "duckdb" && b.DuckDBPayloadWiden {
+			projected := *b
+			projected.DuckDBPayloadWidenTableIdentity = b.NativeTargetID
+			return &projected
+		}
+		if b.Engine == "duckdb" && (b.DuckDBARTIndexCreate || b.DuckDBARTIndexDrop) {
 			projected := *b
 			projected.DuckDBARTIndexTableIdentity = b.NativeTargetID
 			return &projected

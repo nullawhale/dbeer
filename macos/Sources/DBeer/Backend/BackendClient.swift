@@ -108,6 +108,8 @@ actor BackendClient {
     private var duckDBReviewedWritesSupported = false
     private var duckDBStructureCreateSupported = false
     private var duckDBARTIndexSupported = false
+    private var duckDBARTIndexDropSupported = false
+    private var duckDBPayloadWidenSupported = false
     private var duckDBStructureCreateOwners: [String: DuckDBStructureCreateOwner] = [:]
     private var duckDBReviewedRowsSupported = false
     private var duckDBAgentFileIdentitySupported = false
@@ -1693,7 +1695,7 @@ actor BackendClient {
             let localStructure = command.connection?.engine == .duckdb && command.type == "connect" &&
                 command.connection?.duckdb?.reviewedWrites == true &&
                 (DuckDBStructureScope(rawValue: purpose).map(supportsDuckDBStructure) ?? false)
-            if purpose == DuckDBStructureScope.artIndex.rawValue {
+            if let scope = DuckDBStructureScope(rawValue: purpose), scope != .table {
                 guard localStructure, let connection = command.connection,
                       command == BackendCommand(type: "connect", requestId: command.requestId, connection: connection) else {
                     throw BackendRequestError.invalidCommand
@@ -1868,7 +1870,12 @@ actor BackendClient {
     }
 
     private func supportsDuckDBStructure(_ scope: DuckDBStructureScope) -> Bool {
-        scope == .table ? duckDBStructureCreateSupported : duckDBARTIndexSupported
+        switch scope {
+        case .table: duckDBStructureCreateSupported
+        case .artIndex: duckDBARTIndexSupported
+        case .artIndexDrop: duckDBARTIndexDropSupported
+        case .payloadWiden: duckDBPayloadWidenSupported
+        }
     }
 
     @inline(never)
@@ -1879,6 +1886,8 @@ actor BackendClient {
         let explains = capabilities.contains(DuckDBExplainAdmission.capability)
         let creates = capabilities.contains(DuckDBStructureCreateAdmission.capability)
         let indexCreate = capabilities.contains(DuckDBARTIndexAdmission.capability)
+        let indexDrop = capabilities.contains(DuckDBARTIndexAdmission.dropCapability)
+        let payloadWiden = capabilities.contains(DuckDBPayloadWidenAdmission.capability)
         if let purpose = connection?.sessionPurpose, let scope = DuckDBStructureScope(rawValue: purpose) {
             return supportsDuckDBStructure(scope) && duckDBReviewedWritesSupported && reviewedWrites && !expectsAgentIdentity &&
                 reply.capabilities?.count == scope.dedicatedCapabilities.count &&
@@ -1902,7 +1911,7 @@ actor BackendClient {
             connection?.policy.readOnly == true && reply.transactionStatus == .idle
         let workingCopy = capabilities.contains(DuckDBExplainAdmission.workingCopyCapability)
         let pagedCatalog = capabilities.contains(DuckDBCatalogAdmission.metadataCapability)
-        let allowsARTIndexEntry = !indexCreate || duckDBARTIndexSupported && reviewedWrites && !expectsAgentIdentity &&
+        let ordinaryManaged = reviewedWrites && !expectsAgentIdentity &&
             connection?.sessionPurpose == nil && connection?.policy.readOnly == false && reply.transactionStatus == .idle
         return !capabilities.contains(DuckDBSchemaWatchAdmission.capability) &&
             !capabilities.contains(DuckDBValueSearchAdmission.capability) &&
@@ -1918,7 +1927,9 @@ actor BackendClient {
                 connection?.sessionPurpose == nil && reply.transactionStatus == .idle && nativeResultValuesSupported &&
                 DuckDBCatalogAdmission.sampleCapabilities.isSubset(of: capabilities)) &&
             (!creates || duckDBStructureCreateSupported && reviewedWrites && !expectsAgentIdentity) &&
-            allowsARTIndexEntry &&
+            (!indexCreate || duckDBARTIndexSupported && ordinaryManaged) &&
+            (!indexDrop || duckDBARTIndexDropSupported && ordinaryManaged) &&
+            (!payloadWiden || duckDBPayloadWidenSupported && ordinaryManaged) &&
             capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
@@ -2244,6 +2255,8 @@ actor BackendClient {
             duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
             duckDBStructureCreateSupported = reply.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true
             duckDBARTIndexSupported = reply.capabilities?.contains(DuckDBARTIndexAdmission.capability) == true
+            duckDBARTIndexDropSupported = reply.capabilities?.contains(DuckDBARTIndexAdmission.dropCapability) == true
+            duckDBPayloadWidenSupported = reply.capabilities?.contains(DuckDBPayloadWidenAdmission.capability) == true
             duckDBReviewedRowsSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.negotiatedCapabilities)
