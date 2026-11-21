@@ -26,7 +26,7 @@ func (s *Session) ExplainSupport() protocol.ExplainSupport {
 }
 
 func (s *Session) canExplain() bool {
-	return s.conn.Ptr != nil && !s.managedWrites && !s.agentIdentityVerified && !s.readOnlyActive
+	return s.conn.Ptr != nil && !s.managedWrites && !s.agentIdentityVerified && !s.valueSearch && !s.readOnlyActive
 }
 
 func (s *Session) PrepareExplain(request protocol.ExplainRequest) (adapter.PreparedExplain, error) {

@@ -5,6 +5,17 @@ import Foundation
 enum LogicalRelationshipNavigation {
     static func filters(_ relationship: LogicalRelationship, sourceColumns: [ResultColumn], sourceDeclarations: [String], sourceTypeOIDs: [UInt32] = [], sourceBaseTypeOIDs: [UInt32] = [], values: [ChangeValue]) throws -> [CatalogFilter] {
         guard relationship.isValid else { throw LogicalRelationshipError.invalid }
+        if relationship.source.engine == .duckdb {
+            guard relationship.columns.allSatisfy({ pair in
+                guard let index = sourceColumns.firstIndex(where: { $0.name.utf8.elementsEqual(pair.source.utf8) }),
+                      sourceDeclarations.indices.contains(index), sourceColumns[index].engine == .duckdb else { return false }
+                return sourceColumns[index].nativeType.utf8.elementsEqual(pair.sourceType.utf8) &&
+                    sourceDeclarations[index].utf8.elementsEqual(pair.sourceType.utf8)
+            }) else {
+                throw LogicalRelationshipError.metadata("A mapped DuckDB column changed type. Reload the source table before following this link.")
+            }
+            return try relationship.key.filters(sourceColumns: sourceColumns, values: values)
+        }
         var result: [CatalogFilter] = []
         var bytes = 0
         for pair in relationship.columns {

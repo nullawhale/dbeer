@@ -157,7 +157,7 @@ final class GridDraft: ObservableObject {
         let duckDBProof = querySource == nil
             ? DuckDBReviewedWriteAdmission.sourceIdentity(result: result, table: reference, metadata: alignedMetadata) : nil
         duckDBChangeSourceID = duckDBProof
-        duckDBBrowseSessionID = duckDBProof == nil ? nil : result.sessionId
+        duckDBBrowseSessionID = querySource == nil && loadedColumns.first?.engine == .duckdb ? result.sessionId : nil
         let nativeRequested = result.nativeValues != nil
         capturedNative = nativeRequested
         let nativeValid = (result.rows ?? []).allSatisfy({ $0.count == loadedColumns.count }) && NativeValue.validMatrix(result.nativeValues, rows: result.rows?.count ?? 0, columns: loadedColumns.count) &&

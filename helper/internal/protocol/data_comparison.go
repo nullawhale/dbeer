@@ -11,6 +11,34 @@ import (
 )
 
 const DataComparisonCapability = "dataComparisonV1"
+const DuckDBDataComparisonCapability = "duckdbDataComparisonV1"
+
+func DuckDBComparisonSides(source, target *DataReadSide, describe bool, mappings []tc.Mapping) bool {
+	if source == nil || target == nil {
+		return false
+	}
+	for _, side := range []*DataReadSide{source, target} {
+		connection := side.Connection
+		if !connection.Valid() || connection.DatabaseEngine() != "duckdb" || connection.DuckDB.ReviewedWrites ||
+			connection.DuckDBFileIdentity != nil || connection.SessionPurpose != "" || connection.Policy == nil || !connection.Policy.ReadOnly ||
+			!side.Table.Valid() || !describe && (side.Filters == nil || len(*side.Filters) != 0) {
+			return false
+		}
+	}
+	if source.Connection.DuckDB.Path == target.Connection.DuckDB.Path {
+		return false
+	}
+	if describe {
+		return true
+	}
+	keys := 0
+	for _, mapping := range mappings {
+		if mapping.Key {
+			keys++
+		}
+	}
+	return keys == 1
+}
 
 type DataReadSide struct {
 	Connection       Connection   `json:"connection"`
@@ -125,7 +153,7 @@ func parseDataComparison(raw json.RawMessage, kind string) (DataComparisonReques
 				side = r.Target
 			}
 			connection, ok := parseConnection(nested["connection"])
-			if !ok || connection.DuckDB != nil || side == nil || !side.Table.Valid() {
+			if !ok || side == nil || !side.Table.Valid() {
 				return r, false
 			}
 			side.Connection = connection
@@ -151,7 +179,9 @@ func parseDataComparison(raw json.RawMessage, kind string) (DataComparisonReques
 				}
 			}
 		}
-		if r.Source.Connection.DatabaseEngine() != r.Target.Connection.DatabaseEngine() {
+		engine := r.Source.Connection.DatabaseEngine()
+		if engine != r.Target.Connection.DatabaseEngine() ||
+			engine == "duckdb" && !DuckDBComparisonSides(r.Source, r.Target, kind == "data.describe", r.Columns) {
 			return r, false
 		}
 		if kind == "data.describe" {

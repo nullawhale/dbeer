@@ -47,12 +47,14 @@ struct LogicalRelationshipEndpoint: Codable, Hashable, Sendable {
     var tableID: ERTableID { .init(profileID: profileID, schema: schema, name: name) }
     var label: String { schema + "." + name }
     var isValid: Bool {
-        [.postgresql, .mysql, .mariadb, .sqlite].contains(engine) && ["table", "view"].contains(kind) &&
+        [.postgresql, .mysql, .mariadb, .sqlite, .duckdb].contains(engine) && ["table", "view"].contains(kind) &&
+            (engine != .duckdb || kind == "table") &&
             ERTableID.validName(schema) && ERTableID.validName(name) &&
             profileFingerprint.utf8.count == 64 && profileFingerprint.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
     func matches(_ profile: SavedConnection) -> Bool {
-        profile.id == profileID && profile.engine == engine && profileFingerprint == Self.fingerprint(profile)
+        profile.id == profileID && profile.engine == engine && profileFingerprint == Self.fingerprint(profile) &&
+            (engine != .duckdb || DuckDBSchemaComparisonAdmission.ordinary(profile.settings(password: "")))
     }
     func matches(profileID: UUID, reference: TableReference) -> Bool {
         self.profileID == profileID && kind == reference.kind &&
@@ -145,10 +147,20 @@ struct LogicalRelationship: Identifiable, Codable, Equatable, Sendable {
     }
     var isValid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.utf8.count <= 1_024 && !name.contains("\0") &&
-            source.isValid && target.isValid && (1...LogicalRelationshipLimits.columns).contains(columns.count) &&
+            source.isValid && target.isValid && Self.allowsEndpoints(source, target) &&
+            (1...LogicalRelationshipLimits.columns).contains(columns.count) &&
             columns.allSatisfy(\.isValid) && Set(columns.map { Data($0.source.utf8) }).count == columns.count &&
             Set(columns.map { Data($0.target.utf8) }).count == columns.count &&
+            (source.engine != .duckdb || columns.allSatisfy {
+                $0.sourceType.utf8.elementsEqual($0.targetType.utf8) && $0.sqliteStorage == "preserve" &&
+                    DuckDBCatalogAdmission.filterOperators(for: $0.sourceType).contains("eq")
+            }) &&
             (source.engine == target.engine || source.engine != .sqlite && target.engine != .sqlite || columns.allSatisfy { $0.sqliteStorage != "preserve" })
+    }
+    static func allowsEndpoints(_ source: LogicalRelationshipEndpoint, _ target: LogicalRelationshipEndpoint) -> Bool {
+        guard source.engine == .duckdb || target.engine == .duckdb else { return true }
+        return source.engine == .duckdb && target.engine == .duckdb && source.profileID == target.profileID &&
+            source.profileFingerprint == target.profileFingerprint
     }
     var isCrossProfile: Bool { source.profileID != target.profileID }
     var key: TableForeignKey {

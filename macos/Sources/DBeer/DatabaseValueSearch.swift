@@ -183,13 +183,14 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
          deadlineSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.profile = profile; self.connect = connect; self.send = send; self.isCurrent = isCurrent
         self.canStart = canStart; self.cancelPreparation = cancelPreparation; self.open = open; self.deadlineSleep = deadlineSleep
-        schema = profile.engine == .sqlite ? "main" : profile.engine == .postgresql ? "public" : profile.database
+        schema = profile.engine.usesLocalDatabaseFile ? "main" : profile.engine == .postgresql ? "public" : profile.database
     }
 
     var unavailableReason: String? {
         switch profile.engine {
         case .postgresql, .mysql, .mariadb, .sqlite: nil
-        case .duckdb: "Database-wide search is unavailable for DuckDB."
+        case .duckdb: DuckDBValueSearchAdmission.allows(profile) ? nil :
+            "Choose an existing DuckDB file with a read-only connection profile."
         case .mongodb: "This client currently searches relational table values. MongoDB collection fields can be sampled; use its JSON query editor for collection searches."
         case .cassandra: "This client currently searches relational table values. Use Cassandra's key/index filters or CQL to choose valid partition predicates."
         }
@@ -201,6 +202,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     var pendingSettings: Bool { capturedQuery.map { $0 != query || capturedTables != selectedTables } ?? false }
     var completedColumns: Int { observations.filter { [.matched, .checked, .limited, .failed].contains($0.state) }.count }
     var canStartAction: Bool { !closed && !isClosing && !isBusy && unavailableReason == nil && isCurrent() && canStart() }
+    var canOpenMatches: Bool { profile.engine != .duckdb && canStartAction }
     var canSearch: Bool { canStartAction && !selectedTables.isEmpty && selectedTables.count <= Self.maximumTables }
 
     func loadSchemas() async {
@@ -219,7 +221,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         await perform { token in
             var found: [DatabaseSearchTable] = []
             var issues: [String] = []
-            for kind in ["table", "view"] {
+            for kind in self.profile.engine == .duckdb ? ["table"] : ["table", "view"] {
                 let reply = try await self.read(.init(kind: "objects", schema: selectedSchema, objectKind: kind), token: token)
                 if reply.truncated == true { issues.append("The loaded object list is incomplete. Only explicitly selected loaded objects will be searched.") }
                 if let issue = reply.displayNotice { issues.append(issue) }
@@ -286,6 +288,10 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
                         do {
                             predicate = try captured.predicate(column: name, nativeType: nativeType, engine: self.profile.engine,
                                 typedSQLite: self.capabilities.contains(TableCellFilters.sqliteCapability))
+                            if self.profile.engine == .duckdb,
+                               !DuckDBCatalogAdmission.filtersMatchColumns(predicate, columns: [record]) {
+                                throw DatabaseSearchFailure("This DuckDB column is generated or its native type cannot compare the selected value exactly.")
+                            }
                         } catch {
                             self.observations.append(.init(table: table, column: name, state: .skipped, returnedRows: 0,
                                 limited: false, notice: error.localizedDescription, predicate: nil))
@@ -294,7 +300,16 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
                         do {
                             let result = try await self.read(.init(kind: "browse", schema: table.schema, object: table.name,
                                 objectKind: table.kind, page: 0, filterExpression: predicate), token: token)
-                            let count = try self.matchCount(result, column: name, query: captured)
+                            let count: Int
+                            if self.profile.engine == .duckdb {
+                                guard let observed = DuckDBValueSearchAdmission.count(result, column: name, nativeType: nativeType,
+                                                                                      predicate: predicate) else {
+                                    throw BackendTransportError(.invalidMessage)
+                                }
+                                count = observed
+                            } else {
+                                count = try self.matchCount(result, column: name, query: captured)
+                            }
                             let limited = result.truncated == true || count >= 200
                             self.observations.append(.init(table: table, column: name, state: count > 0 ? .matched : limited ? .limited : .checked,
                                 returnedRows: count, limited: limited, notice: result.displayNotice, predicate: predicate))
@@ -313,12 +328,14 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
                     self.tableReports[tableIndex].notice = error.localizedDescription
                 }
             }
-            self.notice = "Selected object checks finished. Match counts describe at most the first 200 rows returned per column; they are not database-wide row counts."
+            self.notice = self.profile.engine == .duckdb ?
+                "Selected table checks finished. Each column reports up to 200 matching rows. Results at that limit are incomplete. DuckDB search reports observations for the selected file." :
+                "Selected object checks finished. Match counts describe at most the first 200 rows returned per column; they are not database-wide row counts."
         }
     }
 
     func openMatch(_ match: DatabaseSearchObservation) async {
-        guard canStartAction, match.hasMatches, observations.contains(where: { $0.id == match.id }) else { return }
+        guard canOpenMatches, match.hasMatches, observations.contains(where: { $0.id == match.id }) else { return }
         await open(match)
     }
 
@@ -371,6 +388,10 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         if sessionID == nil {
             let (opened, supported) = try await connect()
             do { try requireCurrent(token) } catch { _ = try? await send(.disconnect(sessionId: opened)); throw error }
+            if profile.engine == .duckdb, Set(supported) != DuckDBValueSearchAdmission.ownerCapabilities {
+                _ = try? await send(.disconnect(sessionId: opened))
+                throw DatabaseSearchFailure("The helper does not support a dedicated DuckDB search connection.")
+            }
             sessionID = opened; capabilities = Set(supported)
         }
         try requireCurrent(token)
@@ -384,7 +405,9 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         } else {
             let query = UUID().uuidString; queryID = query
             defer { queryID = nil }
-            reply = try await send(.catalog(sessionId: sessionID, queryId: query, request: selector))
+            var command = BackendCommand.catalog(sessionId: sessionID, queryId: query, request: selector)
+            if profile.engine == .duckdb, selector.kind == "browse" { command.resultValues = NativeValue.format }
+            reply = try await send(command)
             guard reply.sessionId == sessionID, reply.queryId == query, reply.type == "query.result" else { throw BackendTransportError(.invalidMessage) }
         }
         try requireCurrent(token)

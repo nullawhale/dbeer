@@ -117,13 +117,23 @@ final class DataComparisonModel: ObservableObject, Identifiable {
          factory: @escaping @MainActor () -> any DataComparisonBackend = { DataComparisonHelperBackend() },
          openPlan: @escaping @MainActor (String, SavedConnection) -> Bool = { _, _ in false },
          validatePlanTarget: @escaping @MainActor (SavedConnection) -> Bool = { _ in true }) {
-        self.profiles = profiles.filter { $0.engine != .mongodb }; self.resolve = resolve; self.factory = factory; self.openPlan = openPlan; self.validatePlanTarget = validatePlanTarget
+        self.profiles = profiles.filter { profile in
+            profile.engine != .mongodb && (profile.engine != .duckdb ||
+                DuckDBSchemaComparisonAdmission.ordinary(profile.settings(password: "")))
+        }
+        self.resolve = resolve; self.factory = factory; self.openPlan = openPlan; self.validatePlanTarget = validatePlanTarget
     }
     var isWorking: Bool { phase.isWorking }
+    var comparingDuckDB: Bool {
+        profiles.first { $0.id == sourceID }?.engine == .duckdb &&
+            profiles.first { $0.id == targetID }?.engine == .duckdb
+    }
     var canDescribe: Bool {
-        !isWorking && !isStopping && backend == nil && summary == nil && sourceTable.valid && targetTable.valid &&
-        profiles.contains { $0.id == sourceID } && profiles.contains { $0.id == targetID } &&
-        profiles.first { $0.id == sourceID }?.engine == profiles.first { $0.id == targetID }?.engine
+        guard !isWorking, !isStopping, backend == nil, summary == nil, sourceTable.valid, targetTable.valid,
+              let source = profiles.first(where: { $0.id == sourceID }), let target = profiles.first(where: { $0.id == targetID }),
+              source.engine == target.engine else { return false }
+        return source.engine != .duckdb ||
+            DuckDBDataComparisonAdmission.ordinary(source.settings(password: ""), target.settings(password: ""))
     }
     private var binding: Data? {
         struct Binding: Encodable { var source: UUID?; var target: UUID?; var sourceTable: DataComparisonTable; var targetTable: DataComparisonTable }
@@ -136,6 +146,12 @@ final class DataComparisonModel: ObservableObject, Identifiable {
         guard canDescribe, metadataMatches, let descriptors, (1...100_000).contains(sourceLimit), (1...100_000).contains(targetLimit),
               sourceFilters.count <= 32, targetFilters.count <= 32, sourceFilters.allSatisfy(\.valid), targetFilters.allSatisfy(\.valid) else { return false }
         let values = requestedMappings
+        if descriptors.source.engine == .duckdb {
+            let keys = values.filter(\.key)
+            guard sourceFilters.isEmpty, targetFilters.isEmpty, keys.count == 1, let key = keys.first,
+                  descriptors.source.columns.contains(where: { $0.primaryKey == 1 && $0.name.utf8.elementsEqual(key.source.utf8) }),
+                  descriptors.target.columns.contains(where: { $0.primaryKey == 1 && $0.name.utf8.elementsEqual(key.target.utf8) }) else { return false }
+        }
         return !values.isEmpty && (1...32).contains(values.filter(\.key).count) &&
             Set(values.map { Data($0.target.utf8) }).count == values.count &&
             values.allSatisfy { item in descriptors.target.columns.contains { $0.name.utf8.elementsEqual(item.target.utf8) } } &&
@@ -183,8 +199,15 @@ final class DataComparisonModel: ObservableObject, Identifiable {
                                 guard let value = reply.descriptors, self.sameTable(value.source.table, tableA), self.sameTable(value.target.table, tableB),
                                       value.source.engine == source.engine else { throw BackendTransportError(.invalidMessage) }
                                 self.descriptors = value; self.loadedBinding = identity
-                                self.mappings = value.source.columns.map { column in Mapping(source: column.name,
-                                    target: value.target.columns.first { $0.name.utf8.elementsEqual(column.name.utf8) }?.name) }
+                                self.mappings = value.source.columns.map { column in
+                                    if value.source.engine == .duckdb && column.primaryKey == 1 {
+                                        return Mapping(source: column.name, target: value.target.columns.first { $0.primaryKey == 1 }?.name, key: true)
+                                    }
+                                    return Mapping(source: column.name, target: value.target.columns.first {
+                                        ($0.primaryKey == 0 || value.source.engine != .duckdb) && $0.name.utf8.elementsEqual(column.name.utf8)
+                                    }?.name)
+                                }
+                                if value.source.engine == .duckdb { self.sourceFilters = []; self.targetFilters = [] }
                                 await self.retire(service, job: job)
                                 guard self.generation == token else { return }
                                 self.backend = nil; self.jobID = nil; self.phase = .completed
@@ -200,6 +223,9 @@ final class DataComparisonModel: ObservableObject, Identifiable {
                         }
                         self.phase = reply.state
                         if !reply.state.isWorking {
+                            if source.engine == .duckdb && (reply.code == "source.descriptorChanged" || reply.code == "target.descriptorChanged") {
+                                self.descriptors = nil; self.loadedBinding = nil; self.mappings = []
+                            }
                             self.error = reply.message ?? "Data comparison did not complete."
                             await self.retire(service, job: job)
                             guard self.generation == token else { return }

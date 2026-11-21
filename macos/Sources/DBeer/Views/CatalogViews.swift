@@ -129,7 +129,7 @@ struct ProfileCatalogRow: View {
         if workspace.supportsSchemaBundle(profile) {
             menu.addCatalogAction("Export Schema Bundle…", enabled: workspace.canManageWorkspace) { workspace.showSchemaBundle(profile) }
         }
-        if profile.engine != .duckdb {
+        if DuckDBValueSearchAdmission.allows(profile) {
             menu.addCatalogAction("Find Data…", enabled: workspace.canManageWorkspace) { workspace.showDatabaseValueSearch(profile) }
         }
         if [.postgresql, .mysql, .mariadb].contains(profile.engine) {
@@ -224,7 +224,11 @@ struct CatalogBranchView: View {
                 Task { await workspace.inspect(node) }
             }
             if ["table", "view"].contains(node.objectKind) {
-                if [.postgresql, .mysql, .mariadb, .sqlite].contains(node.engine) {
+                if [.postgresql, .mysql, .mariadb, .sqlite].contains(node.engine) ||
+                    node.engine == .duckdb && node.objectKind == "table" &&
+                    workspace.library.savedConnections.contains(where: {
+                        $0.id == node.profileID && DuckDBSchemaComparisonAdmission.ordinary($0.settings(password: ""))
+                    }) {
                     menu.addCatalogAction("New Local Relationship…") {
                         workspace.editLogicalRelationship(sourceProfileID: node.profileID,
                             reference: .init(schema: node.schema, name: node.name, kind: node.objectKind))

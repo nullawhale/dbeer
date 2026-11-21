@@ -56,14 +56,20 @@ final class LogicalRelationshipEditorModel: ObservableObject, Identifiable {
         origin = relationship?.origin ?? .manual
         self.profiles = profiles; self.reader = reader; self.isCurrent = isCurrent; self.mayStart = mayStart; self.cancel = cancel
     }
-    var availableProfiles: [SavedConnection] { profiles().filter { [.postgresql, .mysql, .mariadb, .sqlite].contains($0.engine) } }
+    var availableProfiles: [SavedConnection] {
+        profiles().filter {
+            [.postgresql, .mysql, .mariadb, .sqlite].contains($0.engine) ||
+                DuckDBSchemaComparisonAdmission.ordinary($0.settings(password: ""))
+        }
+    }
     var isBusy: Bool { isReading || isSaving }
     var endpoints: (LogicalRelationshipEndpoint, LogicalRelationshipEndpoint)? {
-        guard let sourceProfile = profiles().first(where: { $0.id == sourceProfileID }),
-              let targetProfile = profiles().first(where: { $0.id == targetProfileID }) else { return nil }
+        let available = availableProfiles
+        guard let sourceProfile = available.first(where: { $0.id == sourceProfileID }),
+              let targetProfile = available.first(where: { $0.id == targetProfileID }) else { return nil }
         let source = LogicalRelationshipEndpoint(profile: sourceProfile, reference: .init(schema: sourceSchema, name: sourceName, kind: sourceKind))
         let target = LogicalRelationshipEndpoint(profile: targetProfile, reference: .init(schema: targetSchema, name: targetName, kind: targetKind))
-        guard source.isValid, target.isValid else { return nil }
+        guard source.isValid, target.isValid, LogicalRelationship.allowsEndpoints(source, target) else { return nil }
         return (source, target)
     }
     var metadataMatches: Bool {
@@ -75,7 +81,10 @@ final class LogicalRelationshipEditorModel: ObservableObject, Identifiable {
         return candidate == verified
     }
     var scopeDescription: String {
-        "Local user-confirmed metadata only. This does not create a database constraint. Each target column uses its database equality, affinity and collation. Validation explicitly connects the selected profiles and reads column metadata. Cross-profile links navigate to independent tabs; they do not create cross-server JOIN SQL."
+        if availableProfiles.contains(where: { $0.engine == .duckdb && ($0.id == sourceProfileID || $0.id == targetProfileID) }) {
+            return "Choose two tables in the same read-only DuckDB profile and map columns with identical supported types. Following a link uses the current table tab and its existing connection."
+        }
+        return "Local user-confirmed metadata only. This does not create a database constraint. Each target column uses its database equality, affinity and collation. Validation explicitly connects the selected profiles and reads column metadata. Cross-profile links navigate to independent tabs; they do not create cross-server JOIN SQL."
     }
     func addColumn() {
         guard !isBusy, columns.count < LogicalRelationshipLimits.columns else { return }

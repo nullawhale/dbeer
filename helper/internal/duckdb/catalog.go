@@ -218,6 +218,9 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 		s.Close()
 		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed. Disconnect and explicitly reconnect before continuing.", false)
 	}
+	if s.valueSearch && !c.ValidDuckDBValueSearchCommand() {
+		return s.failure(ctx, c, "capability", "This DuckDB search owner accepts only bounded catalog reads.", false)
+	}
 	request := c.Catalog
 	if request == nil || !request.Valid() || request.Identity != "" || c.Export != nil || len(c.Parameters) != 0 ||
 		(request.ObjectKind != "" && request.ObjectKind != "table" && request.ObjectKind != "view") {
@@ -345,7 +348,11 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 	if request.Page != 0 && (relation.kind != "table" || !relation.primaryKey) {
 		return s.failure(ctx, c, "capability", "DuckDB views and tables without a primary key support only the first page.", false), nil
 	}
-	sql := "SELECT * FROM " + relation.name(request.Schema, request.Object, true)
+	projection := "*"
+	if s.valueSearch {
+		projection = quoteCatalogIdentifier(request.FilterExpression.Condition.Column)
+	}
+	sql := "SELECT " + projection + " FROM " + relation.name(request.Schema, request.Object, true)
 	expression, _ := request.EffectiveFilterExpression()
 	var args []any
 	if expression != nil {
@@ -362,7 +369,7 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		sql += " WHERE " + predicate
 		args = bound
 	}
-	if relation.primaryKey {
+	if relation.primaryKey && !s.valueSearch {
 		order, err := s.catalogPrimaryKeyOrder(ctx, relation)
 		if err != nil {
 			return protocol.Response{}, err

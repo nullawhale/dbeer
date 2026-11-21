@@ -89,7 +89,7 @@ func (endpoint TransferEndpoint) ValidSource() bool {
 	if c.DatabaseEngine() != "duckdb" {
 		return endpoint.Valid()
 	}
-	return c.Valid() && c.Policy != nil && c.Policy.ReadOnly && !c.DuckDB.ReviewedWrites && c.DuckDBFileIdentity == nil &&
+	return c.Valid() && c.Policy != nil && c.Policy.ReadOnly && !c.DuckDB.ReviewedWrites && c.DuckDBFileIdentity == nil && c.SessionPurpose == "" &&
 		changeNameValid(endpoint.Schema) && changeNameValid(endpoint.Table)
 }
 func transferDigest(value string) bool {

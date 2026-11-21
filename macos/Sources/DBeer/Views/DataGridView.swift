@@ -246,7 +246,7 @@ struct DataGridView: View {
                 .popover(isPresented: showingColumns.projectedValue) { columnDetails }
             if supportsForeignKeys {
                 relatedRowsMenu
-                if grid.columns.first?.engine != .duckdb { localRelationshipsMenu }
+                localRelationshipsMenu
             }
             Spacer(minLength: 4)
             if !usesCursors {
@@ -285,8 +285,10 @@ struct DataGridView: View {
                         Button("Open Related Rows") {
                             Task { await workspace.followForeignKey(key, rowID: rowID, in: document) }
                         }
-                        Button("Open Related Rows in New Tab") {
-                            Task { await workspace.followForeignKey(key, rowID: rowID, in: document, inNewTab: true) }
+                        if grid.columns.first?.engine != .duckdb {
+                            Button("Open Related Rows in New Tab") {
+                                Task { await workspace.followForeignKey(key, rowID: rowID, in: document, inNewTab: true) }
+                            }
                         }
                     }
                 }
@@ -310,7 +312,9 @@ struct DataGridView: View {
         }
         .fixedSize().controlHover()
         .disabled(!canFollowRelationship)
-        .help("Follow a selected row's foreign key in this view or an independent tab")
+        .help(grid.columns.first?.engine == .duckdb ?
+              "Follow a selected row's foreign key on this connection" :
+              "Follow a selected row's foreign key in this view or an independent tab")
         .accessibilityIdentifier("gridRelatedRows")
     }
 
@@ -329,7 +333,9 @@ struct DataGridView: View {
         }.fixedSize().controlHover()
             .disabled(!workspace.canStartOperation(document) || document.isRunning || document.isNavigatingTable ||
                 grid.isApplying || grid.isPreviewing || grid.isReloading || grid.isClosing || grid.resultIsStale || grid.outcomeUnknown || document.hasPendingBrowseChanges)
-            .help("User-confirmed local mappings open related rows in an independent tab after current metadata validation")
+            .help(grid.columns.first?.engine == .duckdb ?
+                  "Follow saved local links on the current connection after validating column metadata" :
+                  "User-confirmed local mappings open related rows in an independent tab after current metadata validation")
             .accessibilityIdentifier("gridLocalRelationships")
     }
 

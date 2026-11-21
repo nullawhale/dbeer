@@ -256,7 +256,8 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBLogicalBackupCapability,
 						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, protocol.DuckDBStructureCreateCapability,
 						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBSchemaBundleCapability,
-						protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability, protocol.DuckDBBrowseFiltersCapability)
+						protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability, protocol.DuckDBBrowseFiltersCapability,
+						protocol.DuckDBDataComparisonCapability, protocol.DuckDBValueSearchCapability)
 				}
 				if duckdb.ExplainAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability)
@@ -510,7 +511,12 @@ func runWithManagers(input io.Reader, output io.Writer, opener adapter.OpenFunc,
 	defer schemas.Close()
 	// The native owner supplies a private parent so it can clean captures after
 	// forced process termination. This path is never accepted over the protocol.
-	dataComparisons, err := datacomparisonjob.New(opener, datacomparisonjob.Options{Root: os.Getenv("DBEER_DATA_COMPARISON_ROOT"), RenderData: renderSynchronizationData})
+	dataComparisons, err := datacomparisonjob.New(func(ctx context.Context, connection protocol.Connection) (adapter.Session, error) {
+		if connection.DatabaseEngine() == "duckdb" {
+			return duckdb.OpenTransferSource(ctx, connection)
+		}
+		return opener(ctx, connection)
+	}, datacomparisonjob.Options{Root: os.Getenv("DBEER_DATA_COMPARISON_ROOT"), RenderData: renderSynchronizationData})
 	if err != nil {
 		return err
 	}

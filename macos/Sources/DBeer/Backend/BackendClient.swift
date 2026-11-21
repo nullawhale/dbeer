@@ -104,6 +104,7 @@ actor BackendClient {
     private var duckDBLogicalRestorePhase: DuckDBLogicalRestorePhase?
     private var isDuckDBLogicalRestoreWorker: Bool { arguments == [DuckDBLogicalRestoreProtocol.workerArgument] }
     private var duckDBReadOnlySupported = false
+    private var duckDBValueSearchSupported = false
     private var duckDBReviewedWritesSupported = false
     private var duckDBStructureCreateSupported = false
     private var duckDBStructureCreateOwners: [String: DuckDBStructureCreateOwner] = [:]
@@ -127,6 +128,8 @@ actor BackendClient {
     private var mariaDBDatabaseOptionsSupported = false
     private var schemaBundleSourceSupported = false
     private var dataComparisonSupported = false
+    private var duckDBDataComparisonSupported = false
+    private var duckDBDataComparisonJobs: Set<String> = []
     private var synchronizationPlanSupported = false
     private var explainDMLSupported = false
     private var sessionExplainDMLSupport: [String: ExplainSupport] = [:]
@@ -1506,6 +1509,10 @@ actor BackendClient {
                   command.protocolVersion == nil, command.stream == nil, command.export == nil, command.changes == nil,
                   command.operations == nil, command.authorization == nil, command.sequence == nil, command.sshTrust == nil,
                   command.insert == nil, command.comparison == nil, command.schemaComparison == nil else { throw BackendRequestError.invalidCommand }
+            if command.dataComparison?.usesDuckDB == true && !duckDBDataComparisonSupported ||
+                command.type == "data.plan" && command.dataComparison?.jobId.map(duckDBDataComparisonJobs.contains) == true {
+                throw BackendRequestError.invalidCommand
+            }
             for settings in [command.dataComparison?.source?.connection, command.dataComparison?.target?.connection].compactMap({ $0 }) {
                 if settings.passwordCommand != nil, !passwordCommandSupported { throw BackendRequestError.unsupportedPasswordCommand }
                 if settings.ssh?.authMethod == .openSSH, !sshConfigurationSupported { throw BackendRequestError.unsupportedSSHConfiguration }
@@ -1572,11 +1579,15 @@ actor BackendClient {
             throw BackendRequestError.invalidCommand
         }
         if let session = command.sessionId, sessionEngines[session] == .duckdb {
-            try validateDuckDBReviewedWriteCommand(command, capabilities: sessionCapabilities[session] ?? [])
+            let capabilities = sessionCapabilities[session] ?? []
+            if capabilities.contains(DuckDBValueSearchAdmission.capability), !DuckDBValueSearchAdmission.admits(command) {
+                throw BackendRequestError.invalidCommand
+            }
+            try validateDuckDBReviewedWriteCommand(command, capabilities: capabilities)
         }
         if command.type == "duckdb.create" {
             guard let connection = command.connection, connection.engine == .duckdb, connection.hasValidNativeFields,
-                  connection.duckdb?.reviewedWrites != true,
+                  connection.duckdb?.reviewedWrites != true, connection.sessionPurpose == nil,
                   command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
                 throw BackendRequestError.invalidCommand
             }
@@ -1592,7 +1603,13 @@ actor BackendClient {
                 guard duckDBReadOnlySupported else { throw BackendRequestError.unsupportedDuckDB }
             }
         }
-        if let purpose = command.connection?.sessionPurpose {
+        if command.connection?.sessionPurpose == DuckDBValueSearchAdmission.purpose {
+            guard command.type == "connect", let connection = command.connection, connection.engine == .duckdb,
+                  command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
+                throw BackendRequestError.invalidCommand
+            }
+            guard duckDBValueSearchSupported else { throw BackendRequestError.unsupportedDuckDB }
+        } else if let purpose = command.connection?.sessionPurpose {
             let localCreate = command.connection?.engine == .duckdb && purpose == "structure" && command.type == "connect" &&
                 command.connection?.duckdb?.reviewedWrites == true && duckDBStructureCreateSupported
             guard localCreate || ["structure", "import", "monitor"].contains(purpose) && ["connect", "ssh.probe", "ssh.trust"].contains(command.type) &&
@@ -1773,7 +1790,16 @@ actor BackendClient {
                 capabilities == DuckDBStructureCreateAdmission.dedicatedCapabilities && reply.transactionStatus == .idle &&
                 reply.explainSupport == nil
         }
-        return (!creates || duckDBStructureCreateSupported && reviewedWrites && !expectsAgentIdentity) && capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
+        if connection?.sessionPurpose == DuckDBValueSearchAdmission.purpose {
+            return duckDBValueSearchSupported && duckDBReadOnlySupported && nativeResultValuesSupported &&
+                !reviewedWrites && !expectsAgentIdentity && connection?.policy.readOnly == true &&
+                reply.capabilities?.count == DuckDBValueSearchAdmission.ownerCapabilities.count &&
+                capabilities == DuckDBValueSearchAdmission.ownerCapabilities && reply.transactionStatus == .idle &&
+                reply.explainSupport == nil && DuckDBCatalogAdmission.capabilities.isSubset(of: duckDBCatalogCapabilities)
+        }
+        return !capabilities.contains(DuckDBValueSearchAdmission.capability) &&
+            (!creates || duckDBStructureCreateSupported && reviewedWrites && !expectsAgentIdentity) &&
+            capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
             (!capabilities.contains(DuckDBReviewedWriteAdmission.rowsCapability) || (reviewedWrites && duckDBReviewedRowsSupported)) &&
@@ -2086,6 +2112,7 @@ actor BackendClient {
             duckDBBackupSupported = reply.capabilities?.contains(DuckDBBackupRequest.capability) == true
             duckDBLogicalBackupSupported = reply.capabilities?.contains(DuckDBBackupKind.logical.capability) == true
             duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
+            duckDBValueSearchSupported = reply.capabilities?.contains(DuckDBValueSearchAdmission.capability) == true
             duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
             duckDBStructureCreateSupported = reply.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true
             duckDBReviewedRowsSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) == true
@@ -2106,6 +2133,8 @@ actor BackendClient {
             mariaDBDatabaseOptionsSupported = reply.capabilities?.contains("schemaMariaDBDatabaseOptionsV1") == true
             schemaBundleSourceSupported = reply.capabilities?.contains("schemaBundleSourceV1") == true
             dataComparisonSupported = reply.capabilities?.contains("dataComparisonV1") == true
+            duckDBDataComparisonSupported = reply.capabilities?.contains(DuckDBDataComparisonAdmission.capability) == true
+            duckDBDataComparisonJobs.removeAll()
             synchronizationPlanSupported = reply.capabilities?.contains("synchronizationPlanV1") == true
             tuningSupported = reply.capabilities?.contains(TuningInspectRequest.capability) == true
             explainDMLSupported = reply.capabilities?.contains(ExplainDMLSupport.capability) == true
@@ -3471,6 +3500,14 @@ actor BackendClient {
         guard command.type.hasPrefix("data."), reply.type != "error" else { return }
         guard let request = command.dataComparison, let response = reply.dataComparison,
               request.jobId == nil || request.jobId == response.jobId else { throw BackendTransportError(.invalidMessage) }
+        let duckDB = request.usesDuckDB || duckDBDataComparisonJobs.contains(response.jobId)
+        if duckDB || response.descriptors?.source.engine == .duckdb || response.summary?.source.engine == .duckdb {
+            guard duckDB, duckDBDataComparisonSupported, response.plan == nil,
+                  response.descriptors.map({ $0.source.engine == .duckdb && $0.target.engine == .duckdb }) ?? true,
+                  response.summary.map({ $0.source.engine == .duckdb && $0.target.engine == .duckdb && $0.keyColumns == 1 }) ?? true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         if let plan = response.plan {
             guard plan.modelDigest == request.modelDigest else { throw BackendTransportError(.invalidMessage) }
         }
@@ -3486,6 +3523,8 @@ actor BackendClient {
             guard value.valueRef == request.valueRef, value.offset == (request.offset ?? 0),
                   (value.data?.count ?? Int.max) <= (request.maxBytes ?? 65_536) else { throw BackendTransportError(.invalidMessage) }
         }
+        if request.usesDuckDB { duckDBDataComparisonJobs.insert(response.jobId) }
+        if response.state == .closed { duckDBDataComparisonJobs.remove(response.jobId) }
     }
 
     private func projectMariaDBDatabaseOptions(_ command: inout BackendCommand) throws {

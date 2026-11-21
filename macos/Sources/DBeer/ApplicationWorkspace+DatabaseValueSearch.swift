@@ -4,7 +4,7 @@ import Foundation
 extension ApplicationWorkspace {
     func makeDatabaseValueSearch(_ profile: SavedConnection) -> DatabaseValueSearchModel? {
         guard canManageWorkspace, databaseSearchModel == nil || databaseSearchModel?.isClosing == true,
-              let binding = SessionMonitorProfileBinding(profile) else { return nil }
+              DuckDBValueSearchAdmission.allows(profile), let binding = SessionMonitorProfileBinding(profile) else { return nil }
         let lease = SessionMonitorClientLease()
         let attempt = UUID()
         let reviewID = "data-search:" + attempt.uuidString
@@ -17,7 +17,7 @@ extension ApplicationWorkspace {
             var settings = try await self.readonlyOperationSettings(profile, attempt: attempt)
             guard current() else { throw CancellationError() }
             settings.policy.readOnly = true
-            settings.sessionPurpose = nil
+            settings.sessionPurpose = profile.engine == .duckdb ? DuckDBValueSearchAdmission.purpose : nil
             let client = try await self.ensureHelper()
             lease.client = client
             try await SSHConnectionReview.prepare(settings, client: client, ownerID: attempt, reviewID: reviewID)
@@ -25,7 +25,8 @@ extension ApplicationWorkspace {
             let reply = try await client.request(.connect(settings))
             guard let session = reply.sessionId else { throw BackendTransportError(.invalidMessage) }
             guard current(), reply.capabilities?.contains("catalog") == true,
-                  reply.capabilities?.contains("serverReadOnly") == true else {
+                  reply.capabilities?.contains("serverReadOnly") == true,
+                  profile.engine != .duckdb || Set(reply.capabilities ?? []) == DuckDBValueSearchAdmission.ownerCapabilities else {
                 _ = try? await client.request(.disconnect(sessionId: session))
                 throw DatabaseSearchFailure("A dedicated server-readonly catalog connection is required for this search.")
             }
@@ -38,7 +39,8 @@ extension ApplicationWorkspace {
             SSHConnectionReview.cancel(profileId: reviewID)
             SSHConnectionReview.cancel(profileId: DataComparisonCredentials.promptID(profile.id, attempt))
         }, open: { [weak self] observation in
-            guard let self, self.canManageWorkspace, current(), observation.hasMatches, let predicate = observation.predicate else { return }
+            guard profile.engine != .duckdb, let self, self.canManageWorkspace, current(),
+                  observation.hasMatches, let predicate = observation.predicate else { return }
             let document = SQLDocument(title: observation.table.name, text: "Table data", profileID: profile.id)
             document.table = observation.table.reference
             document.tableFilterExpression = predicate
@@ -55,7 +57,7 @@ extension ApplicationWorkspace {
     }
 
     func showDatabaseValueSearch(_ profile: SavedConnection) {
-        guard profile.engine != .duckdb, canManageWorkspace else { return }
+        guard DuckDBValueSearchAdmission.allows(profile), canManageWorkspace else { return }
         let intent = databaseSearchPresentation.requestOpen()
         databaseSearchRequestedProfileID = profile.id
         Task { [weak self] in

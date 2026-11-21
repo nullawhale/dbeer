@@ -224,7 +224,13 @@ final class SQLDocument: ObservableObject, Identifiable {
     var isSQLDocument: Bool { table == nil && !isSnapshot && !isInvestigation && !isERDiagram }
     var canNavigateTable: Bool {
         table != nil && !isRunning && !isApplyingBrowse && !hasPendingBrowseChanges && !isNavigatingTable && grid?.isApplying != true &&
-            grid?.isReloading != true && grid?.isPreviewing != true && grid?.isClosing != true
+            grid?.isReloading != true && grid?.isPreviewing != true && grid?.isClosing != true &&
+            (runtime?.engine != .duckdb && grid?.columns.first?.engine != .duckdb || duckDBTableSession != nil)
+    }
+    var duckDBTableSession: String? {
+        guard let session = grid?.duckDBBrowseSessionID, runtime?.engine == .duckdb, runtime?.sessionId == session,
+              runtime?.connectionState == .connected, runtime?.transactionStatus == .idle else { return nil }
+        return session
     }
     var canNavigateTableBack: Bool { canNavigateTable && !tableBackHistory.isEmpty }
     var canNavigateTableForward: Bool { canNavigateTable && !tableForwardHistory.isEmpty }
@@ -1892,7 +1898,8 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     private func execute(_ document: SQLDocument, statements: [SQLStatement], export: ExportRequest? = nil,
-                         isScript: Bool = false, sourceSQL: String? = nil, forNavigating: Bool = false) async {
+                         isScript: Bool = false, sourceSQL: String? = nil, forNavigating: Bool = false,
+                         retainedTableSession: String? = nil, retainedTableColumns: [[String: String]]? = nil) async {
         guard canStartOperation(document, forNavigating: forNavigating), !document.isRunning else { return }
         guard pendingQueryParameterPrompt == nil, pendingExplainOptionsPrompt == nil else {
             document.localError = "Finish or cancel the current parameter entry before running another query."
@@ -1978,7 +1985,15 @@ final class ApplicationWorkspace: ObservableObject {
                   library.savedConnections.first(where: { $0.id == profileID }) == profile else {
                 throw ExecutionPolicyError(message: "The SQL or connection context changed before execution. Review it and run again.")
             }
-            if services[profileID]?.connectionState != .connected { await connectProfile(profileID) }
+            if let retainedTableSession {
+                guard document.table != nil, retainedTableColumns != nil,
+                      document.runtime?.sessionId == retainedTableSession, document.runtime?.connectionState == .connected,
+                      services[profileID]?.connectionState == .connected else {
+                    throw TableNavigationFailure("The original DuckDB session disconnected. Reload the table before following its relationships.")
+                }
+            } else if services[profileID]?.connectionState != .connected {
+                await connectProfile(profileID)
+            }
             guard canStartOperation(document, forNavigating: forNavigating), !document.stopRequested else { return }
             guard document.profileID == profileID, SQLFileDocument.sameBytes(document.text, boundText),
                   library.savedConnections.first(where: { $0.id == profileID }) == profile else {
@@ -2033,25 +2048,32 @@ final class ApplicationWorkspace: ObservableObject {
                     }
                 }
                 let metadata: [[String: String]]
-                do {
-                    let structure = try await catalog(CatalogRequest(kind: "columns", schema: table.schema,
-                        object: table.name, objectKind: table.kind), profileID: profileID)
-                    metadata = structure.catalogRecords
-                    if runtime.engine == .duckdb {
-                        guard !metadata.isEmpty, structure.truncated != true, (structure.displayNotice ?? "").isEmpty else {
-                            document.localError = "DuckDB column metadata is incomplete."
-                            return
+                if retainedTableSession != nil, let retainedTableColumns {
+                    metadata = retainedTableColumns
+                } else {
+                    do {
+                        let structure = try await catalog(CatalogRequest(kind: "columns", schema: table.schema,
+                            object: table.name, objectKind: table.kind), profileID: profileID)
+                        metadata = structure.catalogRecords
+                        if runtime.engine == .duckdb {
+                            guard !metadata.isEmpty, structure.truncated != true, (structure.displayNotice ?? "").isEmpty else {
+                                document.localError = "DuckDB column metadata is incomplete."
+                                return
+                            }
                         }
-                        guard document.page == 0 || DuckDBCatalogAdmission.hasStablePageOrder(table, columns: metadata) else {
-                            document.localError = "Only the first page is available for this DuckDB table or view."
-                            return
-                        }
+                    } catch {
+                        document.localError = error.localizedDescription
+                        return
                     }
-                } catch {
-                    document.localError = error.localizedDescription
+                }
+                if runtime.engine == .duckdb, document.page != 0, !DuckDBCatalogAdmission.hasStablePageOrder(table, columns: metadata) {
+                    document.localError = "Only the first page is available for this DuckDB table or view."
                     return
                 }
                 guard canStartOperation(document, forNavigating: forNavigating), !document.stopRequested else { return }
+                if let retainedTableSession, runtime.sessionId != retainedTableSession || runtime.connectionState != .connected {
+                    throw TableNavigationFailure("The original DuckDB session disconnected. Reload the table before following its relationships.")
+                }
                 let historyProfile = SQLHistoryProfile(profile, currentKeyspace: runtime.currentKeyspace)
                 let configuration = document.browseConfiguration
                 if runtime.engine == .duckdb {
@@ -2081,6 +2103,10 @@ final class ApplicationWorkspace: ObservableObject {
                     filters: supportsTree ? nil : configuration.filterExpression?.flattenedConjunction,
                     filterExpression: supportsTree ? configuration.filterExpression : nil, relationshipScope: configuration.relationshipScope))
                 if runtime.queryFailure == nil, let result = runtime.result {
+                    if runtime.engine == .duckdb, retainedTableSession == nil, previousGrid?.duckDBBrowseSessionID != result.sessionId {
+                        document.tableBackHistory = []
+                        document.tableForwardHistory = []
+                    }
                     document.tableFailure = nil
                     document.tableResult = result
                     document.tableLoadedConfiguration = configuration
@@ -2098,7 +2124,7 @@ final class ApplicationWorkspace: ObservableObject {
                     grid.supportsDuckDBReviewedRows = runtime.supportsDuckDBReviewedRows
                     document.attachGrid(grid)
                     document.tableNeedsExplicitLoad = false
-                    await loadForeignKeys(document, forNavigating: forNavigating)
+                    if retainedTableSession == nil { await loadForeignKeys(document, forNavigating: forNavigating) }
                 } else {
                     document.tableFailure = runtime.queryFailure
                     if runtime.queryFailure?.category == "cursor" { document.resetTablePaging() }
@@ -4159,7 +4185,7 @@ final class ApplicationWorkspace: ObservableObject {
             in: pane(containing: source.id))
     }
 
-    func loadForeignKeys(_ document: SQLDocument, forNavigating: Bool = false) async {
+    func loadForeignKeys(_ document: SQLDocument, forNavigating: Bool = false, connectedSessionID: String? = nil) async {
         guard canStartOperation(document, forNavigating: forNavigating), !document.isLoadingForeignKeys,
               let table = document.table, let profileID = document.profileID else { return }
         document.tableForeignKeys = []
@@ -4172,7 +4198,7 @@ final class ApplicationWorkspace: ObservableObject {
         defer { if document.foreignKeysRequestID == requestID { document.isLoadingForeignKeys = false } }
         do {
             let response = try await catalog(CatalogRequest(kind: "foreignKeys", schema: table.schema,
-                object: table.name, objectKind: table.kind), profileID: profileID)
+                object: table.name, objectKind: table.kind), profileID: profileID, connectedSessionID: connectedSessionID)
             guard canStartOperation(document, forNavigating: forNavigating), document.profileID == profileID,
                   document.table == table, document.foreignKeysRequestID == requestID else { return }
             document.tableForeignKeys = try TableForeignKey.parse(response)
@@ -4223,6 +4249,13 @@ final class ApplicationWorkspace: ObservableObject {
             document.tableNavigationError = "The source row or foreign-key metadata changed. Select the row again after reloading."
             return
         }
+        let duckDB = document.runtime?.engine == .duckdb
+        let sourceSession = duckDB ? document.duckDBTableSession : nil
+        let catalogSession = duckDB ? services[source.profileID]?.sessionId : nil
+        guard !duckDB || !inNewTab && sourceSession != nil && catalogSession != nil else {
+            document.tableNavigationError = "Follow this DuckDB relationship in the current table tab."
+            return
+        }
         document.isNavigatingTable = true
         let wasClosing = grid.isClosing
         grid.isClosing = true
@@ -4230,7 +4263,7 @@ final class ApplicationWorkspace: ObservableObject {
         document.tableNavigationError = nil
         do {
             let columns = try await navigationColumns(key.target, profileID: source.profileID,
-                required: Set(key.columns.map(\.target)))
+                required: Set(key.columns.map(\.target)), connectedSessionID: catalogSession)
             guard navigationIsCurrent(document, source: source) else { return }
             let filters: [CatalogFilter]
             if inNewTab {
@@ -4251,10 +4284,9 @@ final class ApplicationWorkspace: ObservableObject {
             let target = TableViewLocation(reference: key.target, profileID: source.profileID, filters: filters)
             if inNewTab {
                 await openRelatedTable(target, columns: columns, source: document, context: context)
-            } else if await moveTable(document, from: source, to: target, columns: columns) {
-                document.tableBackHistory.append(source)
-                if document.tableBackHistory.count > 100 { document.tableBackHistory.removeFirst() }
-                document.tableForwardHistory = []
+            } else {
+                await followTableLocation(document, from: source, to: target, columns: columns, retainedSession: sourceSession,
+                    retainedContext: { catalogSession == nil || self.services[source.profileID]?.sessionId == catalogSession })
             }
         } catch { if navigationIsCurrent(document, source: source) { document.tableNavigationError = error.localizedDescription } }
     }
@@ -4270,6 +4302,13 @@ final class ApplicationWorkspace: ObservableObject {
             document.tableNavigationError = "The connection changed. Reopen the target table with its original connection."
             return
         }
+        let duckDB = document.runtime?.engine == .duckdb
+        let sourceSession = duckDB ? document.duckDBTableSession : nil
+        let catalogSession = duckDB ? services[source.profileID]?.sessionId : nil
+        guard !duckDB || sourceSession != nil && catalogSession != nil else {
+            document.tableNavigationError = "Reload the current DuckDB table before moving through its relationship history."
+            return
+        }
         document.grid?.commitEditing?()
         let grid = document.grid
         document.isNavigatingTable = true
@@ -4279,10 +4318,12 @@ final class ApplicationWorkspace: ObservableObject {
         document.tableNavigationError = nil
         do {
             let columns = try await navigationColumns(target.reference, profileID: target.profileID,
-                required: (target.filterExpression?.columns ?? []).union(target.sort.map(\.column)).union(target.relationshipScope?.columns.map(\.source) ?? []))
+                required: (target.filterExpression?.columns ?? []).union(target.sort.map(\.column)).union(target.relationshipScope?.columns.map(\.source) ?? []),
+                connectedSessionID: catalogSession)
             guard navigationIsCurrent(document, source: source),
                   try await prepareNavigationDraft(document, grid: grid) else { return }
-            if await moveTable(document, from: source, to: target, columns: columns) {
+            if await moveTable(document, from: source, to: target, columns: columns, retainedSession: sourceSession,
+                retainedContext: { catalogSession == nil || self.services[source.profileID]?.sessionId == catalogSession }) {
                 if backwards {
                     document.tableBackHistory.removeLast()
                     document.tableForwardHistory.append(source)
@@ -4298,7 +4339,8 @@ final class ApplicationWorkspace: ObservableObject {
         let response = try await catalog(CatalogRequest(kind: "columns", schema: reference.schema,
             object: reference.name, objectKind: reference.kind), profileID: profileID, connectedSessionID: connectedSessionID)
         let columns = response.catalogRecords
-        guard response.truncated != true, !columns.isEmpty,
+        guard response.truncated != true, services[profileID]?.engine != .duckdb || (response.displayNotice ?? "").isEmpty,
+              !columns.isEmpty,
               required.isSubset(of: Set(columns.compactMap { $0["name"] })) else {
             throw TableNavigationFailure("The target table or its key columns are unavailable. Check the table name and SELECT permissions.")
         }
@@ -4376,9 +4418,21 @@ final class ApplicationWorkspace: ObservableObject {
         document.isLoadingForeignKeys = false
     }
 
+    func followTableLocation(_ document: SQLDocument, from source: TableViewLocation, to target: TableViewLocation,
+                             columns: [[String: String]], retainedSession: String?,
+                             retainedContext: (() -> Bool)? = nil) async {
+        if await moveTable(document, from: source, to: target, columns: columns, retainedSession: retainedSession,
+                           retainedContext: retainedContext) {
+            document.tableBackHistory.append(source)
+            if document.tableBackHistory.count > 100 { document.tableBackHistory.removeFirst() }
+            document.tableForwardHistory = []
+        }
+    }
+
     func moveTable(_ document: SQLDocument, from source: TableViewLocation, to target: TableViewLocation,
-                           columns: [[String: String]]) async -> Bool {
-        guard navigationIsCurrent(document, source: source) else { return false }
+                   columns: [[String: String]], retainedSession: String? = nil,
+                   retainedContext: (() -> Bool)? = nil) async -> Bool {
+        guard navigationIsCurrent(document, source: source), retainedContext?() != false else { return false }
         let oldGrid = document.grid
         let oldResult = document.tableResult
         let oldSnapshotSource = document.tableSnapshotSource
@@ -4392,6 +4446,7 @@ final class ApplicationWorkspace: ObservableObject {
         let oldError = document.localError
         let oldKeys = document.tableForeignKeys
         let oldKeysError = document.foreignKeysError
+        let catalogSession = retainedSession == nil ? nil : services[target.profileID]?.sessionId
         document.tableNavigationSourceState = document.storedState
         defer {
             document.tableNavigationSourceState = nil
@@ -4405,9 +4460,11 @@ final class ApplicationWorkspace: ObservableObject {
         document.tableColumns = columns
         document.tableNeedsExplicitLoad = true
         document.localError = nil
-        await execute(document, statements: [], forNavigating: true)
-        guard canStartOperation(document, forNavigating: true), TableViewLocation(document) == target else { return false }
-        guard document.grid != nil, document.localError == nil, document.runtime?.queryFailure == nil else {
+        await execute(document, statements: [], forNavigating: true, retainedTableSession: retainedSession, retainedTableColumns: columns)
+        guard ownedSQLContext(for: document) != nil, TableViewLocation(document) == target else { return false }
+        guard canStartOperation(document, forNavigating: true), document.grid != nil, document.localError == nil, document.runtime?.queryFailure == nil,
+              retainedSession == nil || document.duckDBTableSession == retainedSession && !document.stopRequested,
+              retainedContext?() != false else {
             let message = document.localError ?? document.runtime?.queryFailure?.message ?? document.runtime?.errorMessage ?? "The target table could not be loaded."
             installTableLocation(source, in: document)
             document.attachGrid(oldGrid)
@@ -4426,6 +4483,13 @@ final class ApplicationWorkspace: ObservableObject {
             document.tableNavigationError = "Could not load \(target.reference.schema).\(target.reference.name): \(message)"
             scheduleSave()
             return false
+        }
+        if let catalogSession, let retainedSession {
+            Task { @MainActor [weak self, weak document] in
+                guard let self, let document, TableViewLocation(document) == target,
+                      document.duckDBTableSession == retainedSession else { return }
+                await self.loadForeignKeys(document, connectedSessionID: catalogSession)
+            }
         }
         document.tableNavigationError = nil
         scheduleSave()

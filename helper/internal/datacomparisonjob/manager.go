@@ -133,6 +133,10 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 			m.mu.Unlock()
 			return protocol.ErrorResponse(c, "busy", "Close the current data comparison before starting another.")
 		}
+		if r.Source.Connection.DatabaseEngine() == "duckdb" && !protocol.DuckDBComparisonSides(r.Source, r.Target, c.Type == "data.describe", r.Columns) {
+			m.mu.Unlock()
+			return fail(c)
+		}
 		var b [16]byte
 		if _, e := rand.Read(b[:]); e != nil {
 			m.mu.Unlock()
@@ -473,13 +477,15 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 		}
 	}
 	summary := &protocol.DataComparisonSummary{FormatVersion: 1, Comparison: sum, Source: source.outcome, Target: target.outcome, MappedColumns: len(r.Columns), KeyColumns: keyCount, ModelDigest: hex.EncodeToString(digest[:])}
-	j.mu.Lock()
-	j.planning = &syncplan.DataInput{
-		Source:   syncplan.DataSide{Descriptor: source.descriptor, Outcome: source.outcome, Filters: *r.Source.Filters},
-		Target:   syncplan.DataSide{Descriptor: target.descriptor, Outcome: target.outcome, Filters: *r.Target.Filters},
-		Mappings: r.Columns, Originals: r.Originals,
+	if r.Source.Connection.DatabaseEngine() != "duckdb" {
+		j.mu.Lock()
+		j.planning = &syncplan.DataInput{
+			Source:   syncplan.DataSide{Descriptor: source.descriptor, Outcome: source.outcome, Filters: *r.Source.Filters},
+			Target:   syncplan.DataSide{Descriptor: target.descriptor, Outcome: target.outcome, Filters: *r.Target.Filters},
+			Mappings: r.Columns, Originals: r.Originals,
+		}
+		j.mu.Unlock()
 	}
-	j.mu.Unlock()
 	if !j.state.CompareAndSwap(running, &status{state: "completed", summary: summary}) {
 		j.cleanup()
 	}

@@ -538,6 +538,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 	connection := *connectCommand.Connection
 	engine := connection.DatabaseEngine()
 	managedDuckDBOwner := engine == "duckdb" && connection.DuckDB != nil && connection.DuckDB.ReviewedWrites
+	duckDBValueSearchOwner := engine == "duckdb" && connection.SessionPurpose == protocol.DuckDBValueSearchPurpose
 	ordinaryDuckDBOwner := engine == "duckdb" && !managedDuckDBOwner && connection.SessionPurpose == "" && connection.DuckDBFileIdentity == nil
 	policy := protocol.ExecutionPolicy{Environment: "unspecified"}
 	if connection.Policy != nil {
@@ -708,6 +709,19 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							outgoing = append(outgoing, response)
 							continue
 						}
+						if duckDBValueSearchOwner {
+							search, ok := physical.(interface{ SupportsDuckDBValueSearch() bool })
+							if !ok || !search.SupportsDuckDBValueSearch() || !policy.ReadOnly || txStatus != "idle" {
+								outgoing = append(outgoing, protocol.ErrorResponse(pending, "capability", "This helper cannot open a dedicated DuckDB search owner."))
+								stopping = true
+								continue
+							}
+							response.Capabilities = []string{"catalog", "cancel", "serverReadOnly", protocol.NativeResultValuesCapability,
+								protocol.DuckDBReadOnlyCapability, protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability,
+								protocol.BrowseFilterTreeCapability, protocol.DuckDBBrowseFiltersCapability, protocol.DuckDBValueSearchCapability}
+							outgoing = append(outgoing, response)
+							continue
+						}
 						if managedDuckDBOwner {
 							response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
 								return capability == protocol.DuckDBReadOnlyCapability || capability == "serverReadOnly"
@@ -835,7 +849,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				outgoing = append(outgoing, response)
 				continue
 			}
-			if engine == "duckdb" && (!duckDBAllowsCommand(physical, command) ||
+			if engine == "duckdb" && (duckDBValueSearchOwner && !command.ValidDuckDBValueSearchCommand() ||
+				!duckDBAllowsCommand(physical, command) ||
 				command.Type == "explain.run" && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
 				command.Type == "operation.assess" && len(command.Operations) == 1 && command.Operations[0].Export != nil &&
 					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle")) {

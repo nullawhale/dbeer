@@ -252,7 +252,10 @@ struct DuckDBProfileTests {
         let defaultsName = "DBeer.DuckDBCatalog." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName); try? FileManager.default.removeItem(at: directory) }
-        let profile = SavedConnection(name: "DuckDB catalog fixture", settings: settings(path))
+        let fixture = URL(fileURLWithPath: path)
+        let alias = directory.appendingPathComponent("selected.duckdb")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture)
+        let profile = SavedConnection(name: "DuckDB catalog fixture", settings: settings(alias.path))
         let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
         let workspace = makeWorkspace(directory: directory, defaults: defaults, executable: executable,
                                       connections: connections, credentials: MemoryConnectionCredentialStore(),
@@ -288,6 +291,17 @@ struct DuckDBProfileTests {
             try #require(grid.rows.count == 200 && !grid.canEdit)
             #expect(data.tableColumns.filter { $0["primaryKey"] != "0" }.compactMap { $0["primaryKey"] } == ["1", "2"])
             #expect(data.tableResult?.rows?.first?.first == "1")
+            let search = ResultGridSearch.find("200", rows: grid.presentation.rows, columns: IndexSet(integer: 0),
+                valueKinds: grid.presentation.valueKinds, matchingOnly: true)
+            #expect(search.sourceRows == [199] && search.matches == [.init(row: 199, column: 0)])
+            let loaded = try ResultCopy.selection(columns: grid.columns, rows: grid.presentation.rows,
+                valueKinds: grid.presentation.valueKinds, nativeValues: data.tableResult?.nativeValues,
+                rowIndices: Array(grid.rows.indices), columnIndices: [0])
+            let profileReport = try GridDataProfiler.profile(.init(payload: loaded,
+                scope: .init(title: "First DuckDB table page", notice: "Loaded values", partial: true)))
+            let countColumn = try #require(profileReport.columns.first)
+            #expect(loaded.nativeValues?.first?.first?.kind == "integer")
+            #expect(profileReport.rowCount == 200 && countColumn.sum == "20100" && countColumn.average == "100.5")
             let next = try #require(TableBrowseNavigation.nextPage(document: data, workspace: workspace))
             await next.value
             #expect(data.page == 1 && data.grid?.rows.count == 50 && data.tableResult?.rows?.first?.first == "201")
@@ -306,10 +320,39 @@ struct DuckDBProfileTests {
             let childKey = try #require(childData.tableForeignKeys.first)
             let childRow = try #require(childData.grid?.rows.first)
             let existing = Set(workspace.documents.map(\.id))
+            let originalOwner = try #require(childData.runtime?.sessionId)
             await workspace.followForeignKey(childKey, rowID: childRow.id, in: childData, inNewTab: true)
-            let relatedData = try #require(workspace.documents.first { !existing.contains($0.id) })
-            #expect(relatedData.table?.name == "g2 Parent" && relatedData.tableResult?.rows == [["10", "1", "seed"]])
-            #expect(relatedData.browseConfiguration.filterExpression?.conditionCount == 2 && childData.grid?.rows.count == 1)
+            #expect(Set(workspace.documents.map(\.id)) == existing && childData.table?.name == "g2 Child")
+            await workspace.followForeignKey(childKey, rowID: childRow.id, in: childData)
+            #expect(childData.table?.name == "g2 Parent" && childData.tableResult?.rows == [["10", "1", "seed"]])
+            #expect(childData.browseConfiguration.filterExpression?.conditionCount == 2 && childData.runtime?.sessionId == originalOwner)
+            await workspace.navigateTableBack(childData)
+            #expect(childData.table?.name == "g2 Child" && childData.grid?.rows.count == 1 && childData.runtime?.sessionId == originalOwner)
+
+            let source = try #require(childData.table)
+            await workspace.logicalRelationships.load()
+            workspace.editLogicalRelationship(sourceProfileID: profile.id, reference: source)
+            let relationship = try #require(workspace.logicalRelationshipEditor)
+            relationship.name = "Local child link"
+            relationship.targetName = "g2 Parent"
+            relationship.columns = [.init(source: "a", target: "a"), .init(source: "b", target: "b")]
+            await relationship.validate()
+            try #require(relationship.canConfirm, Comment(rawValue: relationship.error ?? "Link validation did not complete"))
+            await relationship.confirm(in: workspace.logicalRelationships)
+            try #require(relationship.saved)
+            workspace.dismissLogicalRelationships()
+            let childGrid = try #require(childData.grid)
+            let linkedRow = try #require(childGrid.rows.first)
+            let link = try #require(workspace.logicalRelationshipDirections(childData, grid: childGrid).first)
+            await workspace.followLogicalRelationship(link, rowID: linkedRow.id, in: childData)
+            #expect(childData.table?.name == "g2 Parent" && childData.tableResult?.rows == [["10", "1", "seed"]])
+            #expect(Set(workspace.documents.map(\.id)) == existing && childData.runtime?.sessionId == originalOwner)
+            let diagram = try #require(workspace.openERDiagram(schemaNode))
+            let graph = try #require(diagram.erDiagramModel)
+            graph.add(.init(profileID: profile.id, schema: schema, name: "g2 Child"))
+            graph.add(.init(profileID: profile.id, schema: schema, name: "g2 Parent"))
+            await workspace.buildERDiagram(diagram, profileID: profile.id)
+            #expect(graph.relationships.contains { $0.kind == .logical && $0.logicalID == link.relationship.id })
 
             let viewGroup = try #require(schemaNode.children?.first { $0.objectKind == "view" })
             await workspace.expand(viewGroup)
@@ -319,6 +362,20 @@ struct DuckDBProfileTests {
             #expect(!TableBrowseNavigation.supportsMorePages(document: viewData))
             #expect(TableBrowseNavigation.nextPage(document: viewData, workspace: workspace) == nil)
             #expect(!TableBrowseNavigation.supportsCustomConfiguration(document: viewData, workspace: workspace))
+
+            await workspace.navigateTableBack(childData)
+            let originalGrid = try #require(childData.grid)
+            let originalRow = try #require(originalGrid.rows.first)
+            let replacement = directory.appendingPathComponent("replacement.duckdb")
+            try FileManager.default.copyItem(at: fixture, to: replacement)
+            try FileManager.default.removeItem(at: alias)
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: replacement)
+            let beforeRetry = Set(workspace.documents.map(\.id))
+            await workspace.followLogicalRelationship(link, rowID: originalRow.id, in: childData)
+            #expect(Set(workspace.documents.map(\.id)) == beforeRetry && childData.table?.name == "g2 Child")
+            #expect(childData.grid === originalGrid && childData.tableNavigationError != nil)
+            await childData.runtime?.disconnect()
+            #expect(childData.grid === originalGrid && childData.duckDBTableSession == nil && !childData.canNavigateTable)
         } catch {
             await workspace.shutdown()
             throw error

@@ -53,6 +53,7 @@ type Session struct {
 	managedStructure       bool
 	managedChangesIdentity string
 	readOnlyActive         bool
+	valueSearch            bool
 	changesReview          *reviewedChangeLease
 }
 
@@ -206,7 +207,7 @@ func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, e
 
 func OpenTransferSource(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
 	if settings.DatabaseEngine() != "duckdb" || settings.DuckDB == nil || settings.DuckDB.ReviewedWrites ||
-		settings.DuckDBFileIdentity != nil || settings.Policy == nil || !settings.Policy.ReadOnly {
+		settings.DuckDBFileIdentity != nil || settings.SessionPurpose != "" || settings.Policy == nil || !settings.Policy.ReadOnly {
 		return nil, &adapter.ConnectionError{Category: "policy", Message: "DuckDB table transfer requires a dedicated read-only source."}
 	}
 	return openSelectedFile(ctx, settings, true)
@@ -238,7 +239,8 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 	}
 	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest,
 		transferSourceVerified: transferSource, managedWrites: managedWrites,
-		managedStructure: settings.SessionPurpose == "structure", managedChangesIdentity: instanceIdentity}
+		managedStructure: settings.SessionPurpose == "structure", managedChangesIdentity: instanceIdentity,
+		valueSearch: settings.SessionPurpose == protocol.DuckDBValueSearchPurpose}
 	if !session.sameFile() {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "conflict", Message: "The selected DuckDB file changed while opening it."}

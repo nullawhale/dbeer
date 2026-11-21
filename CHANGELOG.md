@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Find exact values and literal text in selected DuckDB tables on a dedicated
+  read-only connection. Report up to 200 matching rows per column.
+
 - Open existing DuckDB files in read-only profiles on Apple Silicon. SQL tabs
   use independent connections to the selected file and retain exact values
   for supported result types.
@@ -41,6 +44,9 @@
   unchanged export against a live read-only file.
 - Review creation of an eligible two-column BIGINT table in an opted-in
   DuckDB file and verify its exact definition before committing.
+- Follow confirmed DuckDB local links on the connection that loaded the row,
+  and see those links in the ER diagram.
+- Compare supported table data across two distinct read-only DuckDB files.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

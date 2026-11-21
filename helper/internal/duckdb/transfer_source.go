@@ -79,17 +79,35 @@ func validTransferName(name string) bool {
 }
 
 func (s *Session) transferSourceRead(ctx context.Context, schema, table, digest string, consume func([]protocol.CellValue) error) (description dt.Description, err error) {
-	if s.conn.Ptr == nil || !s.transferSourceVerified || s.readOnlyActive || !validTransferName(schema) || !validTransferName(table) {
+	if !validTransferName(schema) || !validTransferName(table) {
 		return description, dt.ErrInvalid
 	}
-	if err = ctx.Err(); err != nil {
-		return description, err
+	err = s.withTableReadSnapshot(ctx, func(main, wal transferFileRevision) error {
+		rows, observed, err := s.transferDescription(ctx, schema, table, main, wal)
+		description = observed
+		if err != nil || digest == "" {
+			return err
+		}
+		if description.Digest != digest {
+			return dt.ErrChanged
+		}
+		return s.captureTransferRows(ctx, schema, table, rows, description.Columns, consume)
+	})
+	return description, err
+}
+
+func (s *Session) withTableReadSnapshot(ctx context.Context, read func(main, wal transferFileRevision) error) (err error) {
+	if s.conn.Ptr == nil || !s.transferSourceVerified || s.readOnlyActive {
+		return dt.ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if !runReadTransactionCommand(ctx, s.conn, "BEGIN TRANSACTION READ ONLY") {
 		if ctx.Err() != nil {
-			return description, ctx.Err()
+			return ctx.Err()
 		}
-		return description, dt.ErrInvalid
+		return dt.ErrInvalid
 	}
 	s.readOnlyActive = true
 	defer func() {
@@ -105,28 +123,17 @@ func (s *Session) transferSourceRead(ctx context.Context, schema, table, digest 
 	}()
 	main, wal, err := s.transferRevision()
 	if err != nil {
-		return description, err
+		return err
 	}
-	rows, description, err := s.transferDescription(ctx, schema, table, main, wal)
-	if err != nil {
-		return description, err
+	err = read(main, wal)
+	afterMain, afterWAL, revised := s.transferRevision()
+	if revised != nil || main != afterMain || wal != afterWAL {
+		return dt.ErrChanged
 	}
-	if digest != "" {
-		if description.Digest != digest {
-			return description, dt.ErrChanged
-		}
-		if err = s.captureTransferRows(ctx, schema, table, rows, description.Columns, consume); err != nil {
-			return description, err
-		}
+	if err == nil {
+		return ctx.Err()
 	}
-	if err = ctx.Err(); err != nil {
-		return description, err
-	}
-	afterMain, afterWAL, err := s.transferRevision()
-	if err != nil || main != afterMain || wal != afterWAL {
-		return description, dt.ErrChanged
-	}
-	return description, nil
+	return err
 }
 
 func (s *Session) transferDescription(ctx context.Context, schema, table string, main, wal transferFileRevision) ([][]any, dt.Description, error) {
@@ -190,20 +197,46 @@ func transferDecimal(native string) (precision, scale int, ok bool) {
 	return precision, scale, found && first == nil && second == nil && precision >= 1 && precision <= 38 && scale >= 0 && scale <= precision
 }
 
+type tableReadColumn struct{ name, nativeType string }
+
 func (s *Session) captureTransferRows(ctx context.Context, schema, table string, metadata [][]any, columns []protocol.TransferColumn, consume func([]protocol.CellValue) error) error {
-	names := make([]string, len(columns))
+	shape := make([]tableReadColumn, len(columns))
 	for i, column := range columns {
-		names[i] = quoteCatalogIdentifier(column.Name)
+		shape[i] = tableReadColumn{column.Name, metadata[i][9].(string)}
 	}
 	relation := catalogRelation{database: metadata[0][0].(string)}
-	query := "SELECT " + strings.Join(names, ", ") + " FROM " + relation.name(schema, table, true)
+	query := tableReadSQL(relation, schema, table, shape)
+	return s.readTableRows(ctx, query, shape, func(row []protocol.NativeValue) error {
+		cells := make([]protocol.CellValue, len(row))
+		for j, value := range row {
+			kind := "text"
+			if value.Kind == "null" {
+				kind = "null"
+			} else if columns[j].Type == "binary" {
+				kind = "binary"
+			}
+			cells[j] = protocol.CellValue{Kind: kind, Value: value.Value}
+		}
+		return consume(cells)
+	})
+}
+
+func tableReadSQL(relation catalogRelation, schema, table string, shape []tableReadColumn) string {
+	names := make([]string, len(shape))
+	for i, column := range shape {
+		names[i] = quoteCatalogIdentifier(column.name)
+	}
+	return "SELECT " + strings.Join(names, ", ") + " FROM " + relation.name(schema, table, true)
+}
+
+func (s *Session) readTableRows(ctx context.Context, query string, shape []tableReadColumn, consume func([]protocol.NativeValue) error) error {
 	receipt, err := runRawSelect(ctx, s.conn, query, nil, rawReadCallbacks{
-		Begin: func(native []protocol.Column) error {
-			if len(native) != len(columns) {
+		Begin: func(columns []protocol.Column) error {
+			if len(columns) != len(shape) {
 				return dt.ErrChanged
 			}
-			for i, column := range native {
-				if column.Index != i || column.Engine != "duckdb" || column.Name != columns[i].Name || column.NativeType != metadata[i][9] {
+			for i, column := range columns {
+				if column.Index != i || column.Engine != "duckdb" || column.Name != shape[i].name || column.NativeType != shape[i].nativeType {
 					return dt.ErrChanged
 				}
 			}
@@ -218,17 +251,7 @@ func (s *Session) captureTransferRows(ctx context.Context, schema, table string,
 				if err != nil {
 					return err
 				}
-				cells := make([]protocol.CellValue, len(row))
-				for j, value := range row {
-					kind := "text"
-					if value.Kind == "null" {
-						kind = "null"
-					} else if columns[j].Type == "binary" {
-						kind = "binary"
-					}
-					cells[j] = protocol.CellValue{Kind: kind, Value: value.Value}
-				}
-				if err := consume(cells); err != nil {
+				if err := consume(row); err != nil {
 					return err
 				}
 			}

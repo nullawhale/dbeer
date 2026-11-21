@@ -43,6 +43,22 @@ extension ApplicationWorkspace {
             document.tableNavigationError = "The local relationship or its saved profiles changed. Edit and validate it before use."
             return
         }
+        let duckDBLocation: TableViewLocation?
+        let duckDBCatalogSession: String?
+        if relationship.source.engine == .duckdb {
+            guard document.duckDBTableSession == session, runtime.policy.readOnly,
+                  DuckDBCatalogAdmission.supportsFilters(runtime.capabilities),
+                  let catalogSession = services[profileID]?.sessionId,
+                  let location = TableViewLocation(document) else {
+                document.tableNavigationError = "Load the read-only DuckDB source table before following this local link."
+                return
+            }
+            duckDBLocation = location
+            duckDBCatalogSession = catalogSession
+        } else {
+            duckDBLocation = nil
+            duckDBCatalogSession = nil
+        }
         let source: LogicalRelationshipSource
         let filters: [CatalogFilter]
         do {
@@ -87,7 +103,7 @@ extension ApplicationWorkspace {
                     $0.typeOid == $1.typeOid && $0.typeIdentity.map({ Data($0.utf8) }) == $1.typeIdentity.map({ Data($0.utf8) }) && $0.encoding == $1.encoding
             }
         }
-        read.stopHandler = { [weak self, weak read] in
+        read.stopHandler = { [weak self, weak read, weak document, weak runtime] in
             guard let self, let read else { return }
             if let pending = read.pending, !pending.request.finished {
                 pending.request.cancelled = true
@@ -95,12 +111,16 @@ extension ApplicationWorkspace {
                     _ = try? await self.cancelPostgresTypeCatalogQuery(sessionID: pending.session, queryID: pending.request.queryID)
                 } else { pending.request.task?.cancel() }
             }
-            if let target = read.targetDocument, self.ownedSQLContext(for: target) != nil { await self.stop(target) }
+            if duckDBLocation != nil, let document, let runtime, document.runtime === runtime, runtime.sessionId == session {
+                document.stopRequested = true
+                await runtime.stop()
+            } else if let target = read.targetDocument, self.ownedSQLContext(for: target) != nil { await self.stop(target) }
         }
         func metadata(_ endpoint: LogicalRelationshipEndpoint) async throws -> (ERDiagramLoadContext, BackendMessage, [ERColumn]) {
             guard current(), ContinuousClock.now < deadline else { throw CancellationError() }
-            if services[endpoint.profileID]?.connectionState != .connected { await connectProfile(endpoint.profileID) }
-            guard current(), let context = logicalMetadataContext(endpoint) else {
+            if duckDBLocation == nil, services[endpoint.profileID]?.connectionState != .connected { await connectProfile(endpoint.profileID) }
+            guard current(), let context = logicalMetadataContext(endpoint),
+                  duckDBCatalogSession == nil || context.sessionID == duckDBCatalogSession else {
                 throw LogicalRelationshipError.metadata("The saved connection settings changed or the selected profile is unavailable. Reconnect explicitly and retry.")
             }
             let request = CatalogMetadataRequest(); read.pending = (context.sessionID, request)
@@ -135,7 +155,7 @@ extension ApplicationWorkspace {
                     throw LogicalRelationshipError.metadata("A mapped column or its native type changed. Edit and validate the local relationship before navigating.")
                 }
             }
-            guard services[relationship.target.profileID]?.capabilities.contains(NativeCellFilterValue.capability) == true else {
+            guard duckDBLocation != nil || services[relationship.target.profileID]?.capabilities.contains(NativeCellFilterValue.capability) == true else {
                 throw LogicalRelationshipError.metadata("Update the helper to support typed native relationship predicates. No legacy text fallback was used.")
             }
             // A close decision is a temporary admission gate, not evidence that
@@ -148,11 +168,25 @@ extension ApplicationWorkspace {
                   logicalMetadataContext(relationship.source) == sourceFacts.0,
                   logicalMetadataContext(relationship.target) == targetFacts.0,
                   canStartOperation(document, forNavigating: true) else { throw CancellationError() }
-            read.phase = "Opening related rows in an independent tab…"
             let location = TableViewLocation(reference: relationship.target.reference, profileID: relationship.target.profileID, filters: filters)
-            await openRelatedTable(location, columns: targetFacts.1.catalogRecords, source: document, context: selection,
-                isCurrent: current, onCreated: { [weak read] target in read?.targetDocument = target })
-            if !current() { document.tableNavigationError = "Related-row navigation stopped or its source context changed. The source row and its local draft were kept." }
+            if let duckDBLocation {
+                guard DuckDBCatalogAdmission.filtersMatchColumns(location.filterExpression, columns: targetFacts.1.catalogRecords) else {
+                    throw LogicalRelationshipError.metadata("The current DuckDB table cannot apply these linked values exactly.")
+                }
+                read.phase = "Opening related rows on the original DuckDB session…"
+                await followTableLocation(document, from: duckDBLocation, to: location, columns: targetFacts.1.catalogRecords,
+                    retainedSession: session, retainedContext: {
+                        !read.cancelled && !Task.isCancelled &&
+                            self.logicalRelationships.relationship(id: direction.relationship.id) == direction.relationship &&
+                            self.logicalRelationshipProfilesMatch(direction.relationship) &&
+                            self.logicalMetadataContext(relationship.target) == targetFacts.0
+                    })
+            } else {
+                read.phase = "Opening related rows in an independent tab…"
+                await openRelatedTable(location, columns: targetFacts.1.catalogRecords, source: document, context: selection,
+                    isCurrent: current, onCreated: { [weak read] target in read?.targetDocument = target })
+                if !current() { document.tableNavigationError = "Related-row navigation stopped or its source context changed. The source row and its local draft were kept." }
+            }
         } catch {
             if document.logicalRelationshipRead === read {
                 document.tableNavigationError = read.cancelled || error is CancellationError

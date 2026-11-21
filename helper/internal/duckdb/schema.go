@@ -13,7 +13,7 @@ import (
 
 // ReadSchema belongs to a dedicated, ordinary read-only comparison owner.
 func (s *Session) ReadSchema(ctx context.Context, spec sc.CaptureSpec, sink sc.Sink) (err error) {
-	if s.conn.Ptr == nil || s.managedWrites || s.AgentFileIdentityVerified() || !s.sameFile() ||
+	if s.conn.Ptr == nil || s.managedWrites || s.AgentFileIdentityVerified() || s.valueSearch || !s.sameFile() ||
 		len(spec.Schemas) == 0 || len(spec.Schemas) > 32 || spec.MariaDBDatabaseOptions {
 		return sc.ErrInvalid
 	}

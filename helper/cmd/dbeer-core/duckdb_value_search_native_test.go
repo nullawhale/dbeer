@@ -1,0 +1,199 @@
+//go:build cgo && darwin && arm64
+
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"dbeer/helper/internal/protocol"
+	_ "github.com/duckdb/duckdb-go/v2"
+)
+
+func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "value-search.duckdb")
+	database, err := sql.Open("duckdb", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.ExecContext(t.Context(), `CREATE TABLE choices(id BIGINT, v VARCHAR, b BLOB, amount DECIMAL(38,9), unsupported MAP(VARCHAR, BIGINT));
+		INSERT INTO choices VALUES
+			(-9223372036854775808, 'NULL', system.main.from_hex('00ff'), 12345678901234567890123456789.012345678, map {'k': 42}),
+			(2, NULL, NULL, NULL, NULL), (3,'null', system.main.from_hex('00fe'), 0.000000001, NULL),
+			(4, '', system.main.from_hex(''), NULL, NULL);
+		CREATE TABLE abundant(id BIGINT);
+		INSERT INTO abundant SELECT 7 FROM system.main.range(201);
+		CREATE VIEW choices_view AS SELECT id FROM choices;
+		CHECKPOINT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, writer := io.Pipe()
+	reader, output := io.Pipe()
+	defer input.Close()
+	defer writer.Close()
+	defer reader.Close()
+	defer output.Close()
+	ended := make(chan error, 1)
+	go func() { ended <- run(input, output) }()
+	replies := make(chan protocol.Response, 8)
+	go func() {
+		defer close(replies)
+		decoder := json.NewDecoder(reader)
+		for {
+			var response protocol.Response
+			if decoder.Decode(&response) != nil {
+				return
+			}
+			select {
+			case replies <- response:
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	encoder := json.NewEncoder(writer)
+	send := func(command protocol.Command) {
+		t.Helper()
+		if err := encoder.Encode(command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() protocol.Response {
+		t.Helper()
+		select {
+		case response := <-replies:
+			return response
+		case <-time.After(5 * time.Second):
+			t.Fatal("DuckDB value search helper did not settle")
+			return protocol.Response{}
+		}
+	}
+	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
+	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBValueSearchCapability) {
+		t.Fatal("native helper did not advertise value search")
+	}
+	connection := protocol.Connection{Engine: "duckdb", SSLMode: "disable",
+		DuckDB: &protocol.DuckDBSettings{Path: path}, Policy: &protocol.ExecutionPolicy{Environment: "unspecified", ReadOnly: true}}
+	send(protocol.Command{Type: "connect", RequestID: "ordinary", Connection: &connection})
+	ordinary := read()
+	if ordinary.Type != "connect.result" || slices.Contains(ordinary.Capabilities, protocol.DuckDBValueSearchCapability) {
+		t.Fatalf("ordinary DuckDB owner result: %s, %s, %s, %v", ordinary.Type, ordinary.Category, ordinary.Message, ordinary.Capabilities)
+	}
+	connection.SessionPurpose = protocol.DuckDBValueSearchPurpose
+	send(protocol.Command{Type: "connect", RequestID: "search", Connection: &connection})
+	owner := read()
+	wantCaps := []string{"catalog", "cancel", "serverReadOnly", protocol.NativeResultValuesCapability,
+		protocol.DuckDBReadOnlyCapability, protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability,
+		protocol.BrowseFilterTreeCapability, protocol.DuckDBBrowseFiltersCapability, protocol.DuckDBValueSearchCapability}
+	if owner.Type != "connect.result" || owner.SessionID == ordinary.SessionID || owner.TransactionStatus != "idle" ||
+		!reflect.DeepEqual(owner.Capabilities, wantCaps) {
+		t.Fatalf("DuckDB search owner scope drifted: %s, %v", owner.Type, owner.Capabilities)
+	}
+	send(protocol.Command{Type: "execute", RequestID: "raw", SessionID: owner.SessionID, QueryID: "raw", SQL: "SELECT 1"})
+	if refused := read(); refused.Type != "error" || refused.Category != "capability" || !refused.SQLNotExecuted {
+		t.Fatal("DuckDB search owner admitted raw SQL")
+	}
+	browse := func(id, table, column, operator string, value *string) protocol.Command {
+		return protocol.Command{Type: "catalog", RequestID: id, SessionID: owner.SessionID, QueryID: id, Stream: true,
+			ResultValues: protocol.NativeResultValuesFormat, Catalog: &protocol.CatalogRequest{
+				Kind: "browse", Schema: "main", Object: table, ObjectKind: "table",
+				FilterExpression: &protocol.CatalogFilterExpression{Kind: "condition",
+					Condition: &protocol.CatalogFilter{Column: column, Operator: operator, Value: value}},
+			}}
+	}
+	for id, command := range []protocol.Command{
+		browse("untyped", "choices", "v", "isNull", nil),
+		browse("paging", "choices", "v", "isNull", nil),
+		browse("view", "choices_view", "v", "isNull", nil),
+	} {
+		switch id {
+		case 0:
+			command.ResultValues = ""
+		case 1:
+			command.Catalog.Page = 1
+		case 2:
+			command.Catalog.ObjectKind = "view"
+		}
+		send(command)
+		if refused := read(); refused.Type != "error" || refused.Category != "capability" {
+			t.Fatalf("DuckDB search owner admitted an unrelated catalog shape: %s", command.RequestID)
+		}
+	}
+	objects := protocol.Command{Type: "catalog", RequestID: "objects", QueryID: "objects", SessionID: owner.SessionID,
+		Catalog: &protocol.CatalogRequest{Kind: "objects", Schema: "main", ObjectKind: "table"}}
+	send(objects)
+	if read().Type != "query.started" {
+		t.Fatal("DuckDB table inventory did not start")
+	}
+	if result := read(); result.Type != "query.result" || result.RowCount != 2 {
+		t.Fatal("DuckDB search table inventory included a non-table")
+	}
+	for index, test := range []struct {
+		name, column, op, input, kind, exact string
+	}{
+		{"literal null", "v", "eq", "NULL", "text", "NULL"},
+		{"empty text", "v", "eq", "", "text", ""},
+		{"contains", "v", "contains", "ULL", "text", "NULL"},
+		{"SQL null", "v", "isNull", "", "null", ""},
+		{"binary", "b", "eq", "AP8=", "binary", "AP8="},
+		{"empty binary", "b", "eq", "", "binary", ""},
+		{"BIGINT", "id", "eq", "-9223372036854775808", "integer", "-9223372036854775808"},
+		{"DECIMAL", "amount", "eq", "12345678901234567890123456789.012345678", "decimal", "12345678901234567890123456789.012345678"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var operand *string
+			if test.op != "isNull" {
+				operand = &test.input
+			}
+			id := "value" + strconv.Itoa(index)
+			send(browse(id, "choices", test.column, test.op, operand))
+			if read().Type != "query.started" {
+				t.Fatal("typed DuckDB search did not start")
+			}
+			result := read()
+			if result.Type != "query.result" || result.RequestID != id || result.QueryID != id || result.SessionID != owner.SessionID ||
+				result.SQL != "" || result.RowCount != 1 || len(result.Columns) != 1 || result.Columns[0].Name != test.column ||
+				len(result.NativeValues) != 1 || len(result.NativeValues[0]) != 1 {
+				t.Fatalf("typed search lost its exact projection or original query scope: %s, %v", result.Type, result.Category)
+			}
+			cell := result.NativeValues[0][0]
+			if cell.Kind != test.kind || (test.kind == "null" && cell.Value != nil) ||
+				(test.kind != "null" && (cell.Value == nil || *cell.Value != test.exact)) {
+				t.Fatalf("typed search did not retain the native scalar kind or exact value: %#v", cell)
+			}
+		})
+	}
+	seven := "7"
+	send(browse("bounded", "abundant", "id", "eq", &seven))
+	if read().Type != "query.started" {
+		t.Fatal("bounded DuckDB search did not start")
+	}
+	if result := read(); result.Type != "query.result" || result.RowCount != 200 || len(result.NativeValues) != 200 {
+		t.Fatal("DuckDB search did not enforce the 200-row observation limit")
+	}
+	send(protocol.Command{Type: "shutdown", RequestID: "shutdown"})
+	if read().Type != "shutdown.ack" || <-ended != nil {
+		t.Fatal("DuckDB search helper did not shut down")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("DuckDB value search changed the selected file")
+	}
+}

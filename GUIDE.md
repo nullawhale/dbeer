@@ -47,8 +47,10 @@ open additional pages. Views and keyless tables display their first page.
 Use the grid filters on an ordinary read-only table to combine supported
 conditions with AND or OR. The filters support null checks, exact BIGINT and
 DECIMAL comparisons, literal text matching, BLOB equality and UUID equality.
-Follow a declared foreign key from a loaded row to open matching rows in the
-referenced table in the same file.
+Follow a declared foreign key from a loaded row to open matching rows on the
+same table tab and connection. Use **New Local Relationship** to map supported
+columns of the same type on two tables in the same read-only profile. Follow a
+confirmed mapping from **Local Links** in the grid or see it in the ER diagram.
 
 Open **ER Diagram** from a connected DuckDB schema or table to build a diagram
 from declared foreign keys. The table picker searches the selected schema.
@@ -96,6 +98,12 @@ Use **Export Schema Bundle** on a read-only DuckDB profile to save supported
 table definitions and their typed metadata for version control. In **Schema
 Comparison**, select an unchanged export as the source and a read-only profile
 as the target to check for drift. The comparison is informational.
+
+Use **Compare Table Data** with two distinct read-only DuckDB files to compare
+tables with a single BIGINT primary key. The report supports BIGINT, DECIMAL,
+VARCHAR, BLOB and NULL. The files and their WAL must still match the metadata
+read before starting the comparison. A table with more rows than the read limit
+produces a partial capture. DuckDB data comparisons produce reports only.
 
 On a connected DuckDB profile, use **Backup Database** to save a standalone
 database file at a new path. Close other tabs or profiles connected to that
@@ -603,9 +611,10 @@ or starts a picker search.
 
 ## Finding data across tables
 
-Choose **Find Data…** in a connection's context menu to search PostgreSQL, MySQL
-or SQLite table and view values. Explicitly load schemas, select objects and
-choose column types; loading another schema adds its objects to the scope.
+Choose **Find Data…** in a connection's context menu to search PostgreSQL,
+MySQL, MariaDB or SQLite table and view values, or persistent table values in
+an existing read-only DuckDB file. Load schemas, select objects and choose
+column types. Loading another schema adds its objects to the scope.
 This workflow currently reports its client coverage limits for MongoDB and
 Cassandra instead of searching their fields or partitions.
 
@@ -617,6 +626,12 @@ INTEGER, REAL or BLOB storage. The separate **Contains text** mode searches
 declared textual columns. Unsupported types and denied reads remain visible in
 the column report.
 
+DuckDB searches stored signed integers, DECIMAL, VARCHAR, BLOB and UUID
+columns. Each numeric operand must fit the column's native precision and
+scale. Exact text and Contains match literal UTF-8 bytes. DuckDB reports
+per-column observations for the selected file, including tables without a
+primary key.
+
 Search shows object progress and per-column observations, with at most 200
 matching rows returned per column. A `200+` observation is a lower bound;
 these output limits do not bound how much data the server may scan. Select up
@@ -625,8 +640,9 @@ from 15 to 300 seconds. **Stop** cancels this search's current read. Completed
 observations remain available, and the report distinguishes checked, skipped,
 failed, stopped and unstarted scope.
 
-**Open Filtered Table** opens a new data tab using the captured column predicate
-and original profile, even after the search settings change. Search uses its own
+For PostgreSQL, MySQL, MariaDB and SQLite, **Open Filtered Table** opens a new
+data tab using the captured column predicate and original profile, even after
+the search settings change. Search uses its own
 read-only session, leaving SQL-tab transactions independent. Closing Find Data
 or accepting Disconnect for its profile closes that session. Cancelling a close
 decision or closing an unrelated profile preserves the search. Restoration does

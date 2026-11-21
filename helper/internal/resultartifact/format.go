@@ -237,7 +237,7 @@ func rowWidth(data []byte) int {
 }
 
 func validEngine(engine string) bool {
-	return oneOf(engine, "postgresql", "mysql", "cassandra", "mongodb", "sqlite")
+	return oneOf(engine, "postgresql", "mysql", "cassandra", "mongodb", "sqlite", "duckdb")
 }
 
 func oneOf(value string, choices ...string) bool {

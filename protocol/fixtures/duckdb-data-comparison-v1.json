@@ -1,0 +1,123 @@
+{
+  "version": 6,
+  "capability": "duckdbDataComparisonV1",
+  "describe": {
+    "type": "data.describe",
+    "requestId": "read-shapes",
+    "dataComparison": {
+      "source": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/left.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        }
+      },
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/right.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        }
+      }
+    }
+  },
+  "start": {
+    "type": "data.start",
+    "requestId": "compare",
+    "dataComparison": {
+      "source": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/left.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        },
+        "descriptorDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "filters": [],
+        "readLimit": 100
+      },
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/right.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        },
+        "descriptorDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "filters": [],
+        "readLimit": 200
+      },
+      "columns": [
+        {
+          "source": "id",
+          "target": "id",
+          "key": true
+        },
+        {
+          "source": "value",
+          "target": "value",
+          "key": false
+        }
+      ],
+      "originals": "allColumns"
+    }
+  }
+}

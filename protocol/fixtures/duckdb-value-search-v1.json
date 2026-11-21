@@ -1,0 +1,50 @@
+{
+  "version": 6,
+  "capability": "duckdbValueSearchV1",
+  "connect": {
+    "type": "connect",
+    "requestId": "connect",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "sessionPurpose": "valueSearch",
+      "policy": {"environment": "unspecified", "readOnly": true},
+      "duckdb": {"path": "/example/search.duckdb"}
+    }
+  },
+  "browse": {
+    "type": "catalog",
+    "requestId": "browse",
+    "sessionId": "owner",
+    "queryId": "find-bytes",
+    "stream": true,
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "rows",
+      "objectKind": "table",
+      "filterExpression": {"kind": "condition", "condition": {"column": "payload", "operator": "eq", "value": "AP8="}}
+    }
+  },
+  "result": {
+    "type": "query.result",
+    "requestId": "browse",
+    "sessionId": "owner",
+    "queryId": "find-bytes",
+    "transactionStatus": "idle",
+    "connected": true,
+    "commandTag": "SELECT",
+    "columns": [{"index": 0, "name": "payload", "engine": "duckdb", "nativeType": "BLOB"}],
+    "rows": [["AP8="]],
+    "nativeValues": [[{"kind": "binary", "value": "AP8="}]],
+    "rowCount": 1,
+    "displayedRowCount": 1,
+    "durationMs": 1
+  }
+}

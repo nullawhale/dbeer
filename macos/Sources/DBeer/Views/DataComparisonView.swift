@@ -123,6 +123,11 @@ struct DataComparisonView: View {
                     Text("\(profile.name) · \(profile.engine.displayName)").tag(Optional(profile.id))
                 }
             }.labelsHidden().accessibilityIdentifier("dataCompare\(title)")
+                .onChange(of: id.wrappedValue) { _, selection in
+                    if table.wrappedValue.schema == "public", model.profiles.first(where: { $0.id == selection })?.engine == .duckdb {
+                        table.wrappedValue.schema = "main"
+                    }
+                }
             HStack {
                 TextField("Schema / database", text: table.schema)
                 TextField("Table", text: table.name)
@@ -138,7 +143,7 @@ struct DataComparisonView: View {
         let column = descriptors.source.columns[i]
         return HStack(spacing: 12) {
             Toggle("Key for \(column.name)", isOn: $model.mappings[i].key).labelsHidden().toggleStyle(.checkbox)
-                .disabled(model.mappings[i].target == nil).frame(width: 44, alignment: .leading)
+                .disabled(model.comparingDuckDB || model.mappings[i].target == nil).frame(width: 44, alignment: .leading)
                 .accessibilityIdentifier("dataCompareKey-\(i)")
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -153,8 +158,11 @@ struct DataComparisonView: View {
                 }?.index
             }, set: { index in model.mappings[i].target = index.map { descriptors.target.columns[$0].name } })) {
                 Text("Exclude").tag(Int?.none)
-                ForEach(descriptors.target.columns, id: \.index) { Text($0.name).tag(Optional($0.index)) }
-            }.labelsHidden().frame(maxWidth: .infinity).accessibilityIdentifier("dataCompareMapping-\(i)")
+                ForEach(descriptors.target.columns.filter { !model.comparingDuckDB || ($0.primaryKey == 1) == (column.primaryKey == 1) }, id: \.index) {
+                    Text($0.name).tag(Optional($0.index))
+                }
+            }.labelsHidden().disabled(model.comparingDuckDB && column.primaryKey == 1)
+                .frame(maxWidth: .infinity).accessibilityIdentifier("dataCompareMapping-\(i)")
         }.padding(.horizontal, 10).padding(.vertical, 3)
     }
 
@@ -173,7 +181,7 @@ struct DataComparisonView: View {
                     readLimit("Source", value: $model.sourceLimit)
                     readLimit("Target", value: $model.targetLimit)
                 }
-                if let descriptors = model.descriptors, model.metadataMatches {
+                if !model.comparingDuckDB, let descriptors = model.descriptors, model.metadataMatches {
                     HStack(alignment: .top, spacing: 16) {
                         filters("Source filters", values: $model.sourceFilters, columns: descriptors.source.columns)
                         filters("Target filters", values: $model.targetFilters, columns: descriptors.target.columns)
@@ -183,10 +191,15 @@ struct DataComparisonView: View {
                     Text("All columns").tag("allColumns")
                     Text("Compared columns only").tag("selectedColumns")
                 }.accessibilityIdentifier("dataCompareOriginals")
-                Text(model.originals == "allColumns" ? "Retain all original columns in the temporary capture." : "Excluded columns are not captured; full-original planning is unavailable.")
-                    .font(.caption).appSecondaryText().accessibilityIdentifier("dataCompareOriginalsNotice")
-                Text("Captures use independent read-only sessions, with no common snapshot across servers. Cassandra reads have no snapshot and always remain partial. Keys are matched by exact type and value; duplicate keys are ambiguous. Samples may differ because server ordering and collations differ. Temporary files share a 256 MiB budget and are removed on close. Comparison and planning do not change either server. Generate synchronization SQL explicitly from the completed report.")
-                    .font(.caption).appSecondaryText().fixedSize(horizontal: false, vertical: true)
+                if model.comparingDuckDB {
+                    Text("Each file is read in its own snapshot. The row limit follows BIGINT primary key order.")
+                        .font(.caption).appSecondaryText().fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(model.originals == "allColumns" ? "Retain all original columns in the temporary capture." : "Excluded columns are not captured; full-original planning is unavailable.")
+                        .font(.caption).appSecondaryText().accessibilityIdentifier("dataCompareOriginalsNotice")
+                    Text("Captures use independent read-only sessions, with no common snapshot across servers. Cassandra reads have no snapshot and always remain partial. Keys are matched by exact type and value; duplicate keys are ambiguous. Samples may differ because server ordering and collations differ. Temporary files share a 256 MiB budget and are removed on close. Comparison and planning do not change either server. Generate synchronization SQL explicitly from the completed report.")
+                        .font(.caption).appSecondaryText().fixedSize(horizontal: false, vertical: true)
+                }
             }.padding(.top, 10)
             }
         }
