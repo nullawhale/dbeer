@@ -96,6 +96,8 @@ the selected file and its WAL to a private temporary copy. Analyze executes
 the statement there, then rolls back and removes the copy. The operation
 allows up to 256 MiB for the file and WAL and runs with a 30-second deadline.
 Saved plans identify the statement as working-copy evidence.
+The same commands accept a single parameterless INSERT CTE of the form
+`WITH name AS (INSERT INTO main.table_name VALUES (...) RETURNING *) SELECT * FROM name`.
 
 On an ordinary read-only DuckDB SQL tab, use **Run to File** to save every
 row from one query as CSV, JSON or Parquet. Choose a new local path with the
@@ -142,8 +144,8 @@ before Apply. DBeer verifies the original table and exact row values after
 commit. The converted table opens read-only in the grid.
 
 Compare the schema of two ordinary read-only DuckDB profiles in **Schema
-Comparison**. Basic numeric and Boolean columns and their primary and unique
-keys are compared in native ordinal order. The report shows incomplete evidence
+Comparison**. Supported numeric, Boolean, uncollated VARCHAR and BLOB columns
+and their primary and unique keys are compared in native ordinal order. The report shows incomplete evidence
 when definitions such as custom types or richer properties cannot be normalized.
 Use **Export Schema Bundle** on a read-only DuckDB profile to save supported
 table definitions and their typed metadata for version control. In **Schema

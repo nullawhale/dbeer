@@ -57,6 +57,8 @@ func TestDuckDBWorkingCopyExplainRetainsExactMainAndWAL(t *testing.T) {
 		{"insert", "INSERT INTO " + table + " VALUES (9,nextval('ticket'),from_hex(''))"},
 		{"update", "UPDATE " + table + " SET amount=-42.2500,payload=NULL WHERE id=2 RETURNING id"},
 		{"delete", "DELETE FROM " + table + " WHERE id=2"},
+		{"insertCTE", "WITH changed AS (INSERT INTO " + table + " (id,amount,payload) " +
+			"VALUES (9,nextval('ticket'),from_hex('')), (10,-42.2500,NULL) RETURNING *) SELECT * FROM changed"},
 	} {
 		for _, mode := range []string{"plan", "analyze"} {
 			response := run(t.Context(), item.sql, mode)
@@ -68,6 +70,39 @@ func TestDuckDBWorkingCopyExplainRetainsExactMainAndWAL(t *testing.T) {
 			}
 			witness()
 		}
+	}
+
+	cte := "WITH added AS (INSERT INTO " + table + " (id,amount,payload) " +
+		"VALUES (9,nextval('ticket'),from_hex('')), (10,-42.2500,NULL) RETURNING *) SELECT * FROM added"
+	for _, mode := range []string{"plan", "analyze"} {
+		if err := owner.withExplainWorkingCopy(t.Context(), func(conn db.Connection, verify func() error) error {
+			if !workingCopyNativeDML(conn, cte, "insertCTE") || workingCopyNativeDML(conn, cte, "insert") {
+				t.Fatal("the native outer SELECT was confused with direct INSERT")
+			}
+			prefix := "EXPLAIN (FORMAT JSON)\n"
+			var want [][]any
+			var sequence any
+			if mode == "analyze" {
+				prefix = "EXPLAIN (ANALYZE, FORMAT JSON)\n"
+				want = [][]any{{int64(9), "17.0000", ""}, {int64(10), "-42.2500", nil}}
+				sequence = int64(17)
+			}
+			result, ack, err := collectDuckDBExplain(t.Context(), conn, prefix+cte, mode, nil, verify)
+			if err != nil || !ack.completed || result.Limited {
+				t.Fatal("the disposable engine did not acknowledge the exact CTE", mode, err)
+			}
+			clone := &Session{conn: conn}
+			_, rows, err := clone.catalogQuery(t.Context(), "SELECT id::BIGINT,amount::VARCHAR,system.main.hex(payload) FROM main.items WHERE id>=9 ORDER BY id")
+			_, sequences, seqErr := clone.catalogQuery(t.Context(),
+				"SELECT last_value::BIGINT FROM system.main.duckdb_sequences() WHERE sequence_name='ticket'")
+			if err != nil || seqErr != nil || !reflect.DeepEqual(rows, want) || !reflect.DeepEqual(sequences, [][]any{{sequence}}) {
+				t.Fatal("working-copy CTE changed the wrong disposable rows or sequence", mode, rows, sequences, err, seqErr)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal("private CTE proof failed to roll back and clean up", err)
+		}
+		witness()
 	}
 
 	duplicate := run(t.Context(), "INSERT INTO "+table+" VALUES (2,nextval('ticket'),NULL)", "analyze")

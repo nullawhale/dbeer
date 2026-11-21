@@ -266,7 +266,7 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBParquetRunToFileCapability)
 				}
 				if duckdb.ExplainAvailable() {
-					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability, protocol.DuckDBWorkingCopyExplainCapability)
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability, protocol.DuckDBWorkingCopyExplainCapability, protocol.DuckDBWorkingCopyExplainCTECapability)
 				}
 			}
 			if !emit(response) {

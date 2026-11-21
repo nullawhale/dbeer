@@ -5,29 +5,91 @@ enum ExplainMode: String, Codable, Sendable { case plan, analyze
 }
 
 enum DuckDBWorkingCopyStatement: String, Codable, Sendable {
-    case insert, update, delete
+    case insert, update, delete, insertCTE
+
+    var label: String { self == .insertCTE ? "INSERT CTE" : rawValue.uppercased() }
 }
 
 enum DuckDBExplainAdmission {
     static let capability = "duckdbExplainV1"
     static let workingCopyCapability = "duckdbWorkingCopyExplainV1"
+    static let workingCopyCTECapability = "duckdbWorkingCopyExplainCTEV1"
+
+    static func canUseWorkingCopy(_ statement: DuckDBWorkingCopyStatement, capabilities: Set<String>) -> Bool {
+        capabilities.contains(workingCopyCapability) &&
+            (statement != .insertCTE || capabilities.contains(workingCopyCTECapability))
+    }
 
     static func workingCopyStatement(_ sql: String) -> DuckDBWorkingCopyStatement? {
         let parsed = SQLScriptParser.parse(sql, engine: .duckdb)
         let tokens = parsed.tokens.filter { $0.kind != .comment }
         guard let first = tokens.first, first.kind == .keyword else { return nil }
         let source = sql as NSString
-        guard let statement = DuckDBWorkingCopyStatement(rawValue: source.substring(with: first.range).lowercased()) else { return nil }
+        let verb = source.substring(with: first.range).lowercased()
         var prefix = source.substring(to: first.range.location)
         for comment in parsed.tokens.filter({ $0.kind == .comment && NSMaxRange($0.range) <= first.range.location }).reversed() {
             prefix = (prefix as NSString).replacingCharacters(in: comment.range, with: "")
         }
         guard prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if verb == "with" {
+            return isWorkingCopyInsertCTE(parsed, source: source, tokens: tokens) ? .insertCTE : nil
+        }
+        guard let statement = DuckDBWorkingCopyStatement(rawValue: verb), statement != .insertCTE else { return nil }
         if statement != .update {
             guard tokens.count > 1,
                   source.substring(with: tokens[1].range).uppercased() == (statement == .insert ? "INTO" : "FROM") else { return nil }
         }
         return statement
+    }
+
+    // Candidate detection for the editor. The helper checks the complete
+    // token grammar and the native prepared SELECT before any copy dispatch.
+    private static func isWorkingCopyInsertCTE(_ parsed: SQLParseResult, source: NSString, tokens: [SQLToken]) -> Bool {
+        guard parsed.statements.count == 1, parsed.diagnostics.isEmpty, tokens.count >= 11 else { return false }
+        let end = tokens.count - 4
+        func word(_ index: Int) -> String? {
+            let token = tokens[index]
+            guard token.kind == .keyword || token.kind == .identifier else { return nil }
+            let value = source.substring(with: token.range)
+            guard !value.isEmpty, value.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
+                (48...57).contains($0) || $0 == 95 }) else { return nil }
+            return value.uppercased()
+        }
+        func gap(after start: NSRange, before finish: Int) -> String {
+            let lower = NSMaxRange(start)
+            let range = NSRange(location: lower, length: finish - lower)
+            var text = source.substring(with: range)
+            for comment in parsed.tokens.reversed() where comment.kind == .comment &&
+                comment.range.location >= lower && NSMaxRange(comment.range) <= finish {
+                let local = NSRange(location: comment.range.location - lower, length: comment.range.length)
+                text = (text as NSString).replacingCharacters(in: local, with: "")
+            }
+            return text.filter { !$0.isWhitespace }
+        }
+        guard let name = word(1), name.utf8.count <= 63, name != "RECURSIVE",
+              name.utf8.first.map({ (65...90).contains($0) || $0 == 95 }) == true,
+              word(2) == "AS", word(3) == "INSERT", word(4) == "INTO",
+              word(end) == "RETURNING", word(end + 1) == "SELECT", word(end + 2) == "FROM", word(end + 3) == name,
+              gap(after: tokens[2].range, before: tokens[3].range.location) == "(",
+              gap(after: tokens[end].range, before: tokens[end + 1].range.location) == "*)",
+              gap(after: tokens[end + 1].range, before: tokens[end + 2].range.location) == "*",
+              gap(after: tokens[end + 2].range, before: tokens[end + 3].range.location).isEmpty,
+              ["", ";"].contains(gap(after: tokens[end + 3].range, before: source.length)) else { return false }
+        let words = (5..<end).compactMap(word)
+        let forbidden: Set<String> = ["WITH", "SELECT", "INSERT", "UPDATE", "DELETE", "RETURNING", "QUERY", "QUERY_TABLE"]
+        guard words.contains("VALUES"), forbidden.isDisjoint(with: words),
+              !tokens[5..<end].contains(where: {
+                  $0.kind == .identifier && ["\"QUERY\"", "\"QUERY_TABLE\""].contains(source.substring(with: $0.range).uppercased())
+              }) else { return false }
+        var offset = 0
+        for token in parsed.tokens {
+            guard token.range.location >= offset else { return false }
+            let range = NSRange(location: offset, length: token.range.location - offset)
+            let punctuation = source.substring(with: range).replacingOccurrences(of: "::", with: "")
+            if punctuation.contains("?") || punctuation.contains("$") || punctuation.contains(":") { return false }
+            offset = NSMaxRange(token.range)
+        }
+        return true
     }
 
     static func accepts(_ request: ExplainRequest, sessionID: String) -> Bool {

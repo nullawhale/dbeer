@@ -76,8 +76,7 @@ struct ExplainPlanView: View {
             }
             if stale { Label("Earlier query or connection — collect again to refresh", systemImage: "clock.arrow.circlepath").foregroundStyle(.orange) }
             if let workingCopy = plan.request.workingCopyStatement {
-                let operation = workingCopy.rawValue.uppercased()
-                Text("DuckDB working copy · \(operation)").font(.caption).foregroundStyle(.secondary)
+                Text("DuckDB working copy · \(workingCopy.label)").font(.caption).foregroundStyle(.secondary)
             }
             if let dml = plan.dmlOutcome ?? plan.result?.dml { ExplainDMLStatusView(outcome: dml) }
             if let failure = plan.failure { Text(failure.message).foregroundStyle(.red).textSelection(.enabled) }

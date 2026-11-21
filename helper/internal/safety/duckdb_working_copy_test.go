@@ -31,3 +31,52 @@ func TestDuckDBWorkingCopyDMLLexicalScope(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDBWorkingCopyInsertCTEAccountsForExactlyOneWrite(t *testing.T) {
+	const body = "INSERT INTO main.witness VALUES (251, 'WITH SELECT INSERT ?') RETURNING *"
+	const exact = "WITH changed AS (" + body + ") SELECT * FROM changed"
+	for _, sample := range []string{
+		exact,
+		"/*bounded*/ WITH changed AS (INSERT INTO \"database\".\"main\".\"table\"(n,label) VALUES (1, 'a'), (2,'b') RETURNING *) SELECT * FROM CHANGED; -- done",
+	} {
+		statement, marker, ok := DuckDBWorkingCopyDML(sample)
+		if !ok || marker != "insertCTE" || statement.Kind != Read || statement.Start < 0 || statement.End > len(sample) {
+			t.Fatal("the exact one-write CTE was refused", marker, ok)
+		}
+		if _, allowed := ClassifyExplainTarget("duckdb", sample); allowed {
+			t.Fatal("working-copy CTE acquired ordinary Explain authority")
+		}
+		if parts := Classify("duckdb", sample); len(parts) == 1 && parts[0].Kind == Read {
+			t.Fatal("working-copy CTE acquired ordinary read execution authority")
+		}
+	}
+	for _, rejected := range []string{
+		"WITH changed AS (SELECT 1) SELECT * FROM changed",
+		"WITH changed AS (" + body + ") SELECT * FROM another",
+		"WITH changed AS (" + body + ") SELECT 1",
+		"WITH changed AS (" + body + ") SELECT * FROM changed WHERE 1=0",
+		"WITH changed AS (" + body + "), second AS (" + body + ") SELECT * FROM changed",
+		"WITH input AS (SELECT 251), changed AS (" + body + ") SELECT * FROM changed",
+		"WITH RECURSIVE changed AS (" + body + ") SELECT * FROM changed",
+		"WITH changed AS MATERIALIZED (" + body + ") SELECT * FROM changed",
+		"WITH changed AS (WITH nested AS (SELECT 1) " + body + ") SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO item SELECT * FROM another RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO item VALUES ((SELECT 1), 'x') RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO item VALUES (query('SELECT 1'), 'x') RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO item VALUES (system.main.\"query_table\"('item'), 'x') RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO item VALUES (?, 'x') RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO item VALUES ($1, 'x') RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO item VALUES (:n, 'x') RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (UPDATE item SET value='x' RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (DELETE FROM item RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO main.witness VALUES (251,'x') RETURNING label) SELECT * FROM changed",
+		"WITH changed AS (" + body + ") SELECT * FROM changed JOIN extra ON TRUE",
+		"WITH changed AS (INSERT INTO item VALUES (1), RETURNING *) SELECT * FROM changed",
+		"WITH changed AS (INSERT INTO a.b.c RETURNING *) SELECT * FROM changed",
+		exact + "; UPDATE item SET value=1",
+	} {
+		if _, marker, ok := DuckDBWorkingCopyDML(rejected); ok || marker != "" {
+			t.Errorf("an outside-scope CTE acquired write admission: %q", rejected)
+		}
+	}
+}

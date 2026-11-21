@@ -70,7 +70,8 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
 	if hello := read(); hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBExplainCapability) ||
-		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) {
+		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) {
 		t.Fatal("compiled native Explain did not negotiate")
 	}
 	send(protocol.Command{Type: "duckdb.create", RequestID: "create", Connection: &settings})
@@ -97,6 +98,7 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	if owner.Type != "connect.result" || owner.Engine != "duckdb" || owner.ExplainSupport == nil || !owner.ExplainSupport.Valid() ||
 		!slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || !slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) ||
 		!slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || !slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) ||
 		owner.TransactionStatus != "idle" {
 		t.Fatal("only the exact native read-only mode should be offered")
@@ -222,6 +224,58 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		send(command)
 		if refusal := read(); refusal.Type != "error" || !refusal.SQLNotExecuted {
 			t.Fatal("a working-copy grant was replayed", scope)
+		}
+	}
+	const insertCTE = "WITH changed AS (INSERT INTO main.witness (id,payload) VALUES (2,42) RETURNING *) SELECT * FROM changed"
+	ordinaryCTE := makeRequest(insertCTE, "analyze")
+	if refusal := assess("ordinary-cte-explain", ordinaryCTE); refusal.Type != "error" || refusal.Assessment != nil {
+		t.Fatal("ordinary Explain accepted explicit writable CTE SQL")
+	}
+	send(protocol.Command{Type: "execute", RequestID: "ordinary-cte", QueryID: "ordinary-cte-query", SessionID: owner.SessionID, SQL: insertCTE})
+	if refusal := read(); refusal.Type != "error" || !refusal.SQLNotExecuted {
+		t.Fatal("ordinary read-only SQL accepted an outer SELECT with a writable CTE")
+	}
+	for i, sql := range []string{"WITH changed AS (SELECT 1) SELECT * FROM changed",
+		"WITH changed AS (WITH read_before AS (SELECT 1) INSERT INTO main.witness VALUES (2,42) RETURNING *) SELECT * FROM changed",
+		strings.Replace(insertCTE, ") SELECT *", "), another AS (INSERT INTO main.witness VALUES (3,7) RETURNING *) SELECT *", 1),
+		strings.Replace(insertCTE, "SELECT * FROM changed", "SELECT 1", 1),
+		strings.Replace(insertCTE, "(2,42)", "(2,?)", 1)} {
+		request := makeRequest(sql, "analyze")
+		request.DuckDBWorkingCopy = true
+		if refused := assess("copy-bad-cte-"+strconv.Itoa(i), request); refused.Type != "error" || refused.Assessment != nil {
+			t.Fatal("an unproven writable CTE acquired copy authorization", i)
+		}
+	}
+	for _, mode := range []string{"plan", "analyze"} {
+		request := makeRequest(insertCTE, mode)
+		request.DuckDBWorkingCopy = true
+		decision, prefix := "allow", "EXPLAIN (FORMAT JSON)\n"
+		if mode == "analyze" {
+			decision, prefix = "confirm", "EXPLAIN (ANALYZE, FORMAT JSON)\n"
+		}
+		review := assess("cte-"+mode, request)
+		if review.Assessment == nil || review.Assessment.Decision != decision || review.Assessment.Authorization == "" ||
+			len(review.Assessment.Operations) != 1 {
+			t.Fatal("the reviewed CTE did not retain the proposed mode", mode)
+		}
+		op := review.Assessment.Operations[0]
+		if op.Kind != "read" || op.Explain == nil || op.Explain.DML != nil ||
+			op.Explain.DuckDBWorkingCopy != "insertCTE" || op.Explain.SQL != prefix+insertCTE {
+			t.Fatal("the reviewed CTE did not retain its exact copy disposition and SQL", mode)
+		}
+		command := protocol.Command{Type: "explain.run", RequestID: "run-cte-" + mode,
+			QueryID: "run-cte-query-" + mode, SessionID: owner.SessionID, Explain: &request, Authorization: review.Assessment.Authorization}
+		send(command)
+		started, terminal := read(), read()
+		if started.Type != "query.started" || terminal.Type != "explain.result" || terminal.Explain == nil ||
+			terminal.Explain.DuckDBWorkingCopy != "insertCTE" || terminal.Explain.Mode != mode || !terminal.Explain.Valid() ||
+			terminal.SessionID != owner.SessionID || terminal.TransactionStatus != "idle" || !terminal.SQLCompleted || terminal.OutcomeUnknown {
+			t.Fatal("the exact CTE working-copy plan lost its retained source or native completion", mode, terminal.Category)
+		}
+		command.RequestID, command.QueryID = "replay-cte-"+mode, "replay-cte-query-"+mode
+		send(command)
+		if refused := read(); refused.Type != "error" || !refused.SQLNotExecuted {
+			t.Fatal("the one-use CTE review was replayed", mode)
 		}
 	}
 	send(protocol.Command{Type: "execute", RequestID: "copy-sibling-read", QueryID: "copy-sibling-query",
@@ -431,7 +485,8 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		owner = read()
 		if owner.Type != "connect.result" || owner.ExplainSupport != nil ||
 			slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
-			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) {
+			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
+			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) {
 			t.Fatal("a scoped owner could not connect or was offered Explain")
 		}
 		scopeCapability := protocol.DuckDBReviewedWriteCapability

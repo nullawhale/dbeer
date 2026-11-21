@@ -4,6 +4,8 @@
 
 - Estimate or analyze an eligible DuckDB INSERT, UPDATE or DELETE on a
   reviewed private working copy. Keep the original connection read-only.
+- Review a single DuckDB INSERT CTE with an exact RETURNING result on a
+  private working copy.
 - Profile one scalar column from a fresh bounded read-only DuckDB snapshot
   on the original table connection.
 
@@ -64,6 +66,8 @@
   columns with primary-key tie-breaks.
 - Export supported DuckDB schema definitions for version control. Compare an
   unchanged export against a live read-only file.
+- Preserve eligible uncollated VARCHAR and BLOB columns in DuckDB schema
+  exports and comparisons.
 - Review creation of an eligible two-column BIGINT table in an opted-in
   DuckDB file and verify its exact definition before committing.
 - Follow confirmed DuckDB local links on the connection that loaded the row,

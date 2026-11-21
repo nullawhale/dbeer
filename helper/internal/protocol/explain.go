@@ -237,7 +237,7 @@ func (s ExplainSupport) Valid() bool {
 	return len(s.Modes) > 0 && s.UnavailableReason == "" || len(s.Modes) == 0 && s.UnavailableReason != ""
 }
 func validDuckDBWorkingCopyStatement(statement string) bool {
-	return statement == "insert" || statement == "update" || statement == "delete"
+	return statement == "insert" || statement == "update" || statement == "delete" || statement == "insertCTE"
 }
 
 func (r ExplainResult) Valid() bool {

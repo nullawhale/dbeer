@@ -118,6 +118,7 @@ actor BackendClient {
     private var duckDBCatalogMetadataSupported = false
     private var duckDBExplainSupported = false
     private var duckDBWorkingCopyExplainSupported = false
+    private var duckDBWorkingCopyExplainCTESupported = false
     private var sessionDuckDBExplainSupport: [String: ExplainSupport] = [:]
     private var duckDBRunToFileSupported = false
     private var duckDBParquetRunToFileSupported = false
@@ -1000,9 +1001,12 @@ actor BackendClient {
     func supportsDuckDBExplain(sessionId: String) -> Bool {
         duckDBExplainSupported && sessionDuckDBExplainSupport[sessionId] != nil && sessionTuningTransaction[sessionId] == .idle
     }
-    func supportsDuckDBWorkingCopyExplain(sessionId: String) -> Bool {
-        duckDBWorkingCopyExplainSupported && supportsDuckDBExplain(sessionId: sessionId) &&
-            sessionCapabilities[sessionId]?.contains(DuckDBExplainAdmission.workingCopyCapability) == true
+    func supportsDuckDBWorkingCopyExplain(sessionId: String, statement: DuckDBWorkingCopyStatement? = nil) -> Bool {
+        guard duckDBWorkingCopyExplainSupported, supportsDuckDBExplain(sessionId: sessionId),
+              let capabilities = sessionCapabilities[sessionId],
+              capabilities.contains(DuckDBExplainAdmission.workingCopyCapability) else { return false }
+        return statement != .insertCTE || duckDBWorkingCopyExplainCTESupported &&
+            capabilities.contains(DuckDBExplainAdmission.workingCopyCTECapability)
     }
     func supportsDuckDBExplainParameters(sessionId: String) -> Bool {
         explainParametersSupported && supportsDuckDBQueryParameters(sessionId: sessionId) &&
@@ -1365,7 +1369,7 @@ actor BackendClient {
         for explain in explainRequests {
             guard let session = command.sessionId, explain.valid,
                   explain.context.map({ $0.sessionId == session }) ?? true else { throw BackendRequestError.invalidCommand }
-            if explain.duckDBWorkingCopy == true, !supportsDuckDBWorkingCopyExplain(sessionId: session) {
+            if explain.duckDBWorkingCopy == true, !supportsDuckDBWorkingCopyExplain(sessionId: session, statement: explain.workingCopyStatement) {
                 throw BackendRequestError.invalidCommand
             }
             if sessionEngines[session] == .duckdb {
@@ -1924,6 +1928,7 @@ actor BackendClient {
         let ordinaryReadOnly = !reviewedWrites && !expectsAgentIdentity && connection?.sessionPurpose == nil &&
             connection?.policy.readOnly == true && reply.transactionStatus == .idle
         let workingCopy = capabilities.contains(DuckDBExplainAdmission.workingCopyCapability)
+        let workingCopyCTE = capabilities.contains(DuckDBExplainAdmission.workingCopyCTECapability)
         let pagedCatalog = capabilities.contains(DuckDBCatalogAdmission.metadataCapability)
         let ordinaryManaged = reviewedWrites && !expectsAgentIdentity &&
             connection?.sessionPurpose == nil && connection?.policy.readOnly == false && reply.transactionStatus == .idle
@@ -1932,6 +1937,7 @@ actor BackendClient {
             (!boundQueries || queryParametersSupported && ordinaryReadOnly) &&
             (!boundPlans || boundQueries && explains && explainParametersSupported) &&
             (!workingCopy || ordinaryReadOnly && explains && duckDBWorkingCopyExplainSupported) &&
+            (!workingCopyCTE || workingCopy && duckDBWorkingCopyExplainCTESupported) &&
             (!capabilities.contains(DuckDBCatalogAdmission.sortCapability) ||
                 ordinaryReadOnly && DuckDBCatalogAdmission.supportsSorting(capabilities)) &&
             pagedCatalog == capabilities.contains("catalogMetadataV1") &&
@@ -2189,7 +2195,7 @@ actor BackendClient {
                       sessionDuckDBExplainSupport[session] == result.support, reply.transactionStatus == .idle,
                       reply.connected == true, result.format == "json", result.options == nil, result.dml == nil,
                       result.duckDBWorkingCopy == request.workingCopyStatement,
-                      request.duckDBWorkingCopy == nil || supportsDuckDBWorkingCopyExplain(sessionId: session) &&
+                      request.duckDBWorkingCopy == nil || supportsDuckDBWorkingCopyExplain(sessionId: session, statement: request.workingCopyStatement) &&
                         reply.sqlCompleted == true && reply.outcomeUnknown != true else {
                     throw BackendTransportError(.invalidMessage)
                 }
@@ -2223,7 +2229,7 @@ actor BackendClient {
                let request = operations.first?.explain {
                 guard operations.count == 1, supportsDuckDBExplain(sessionId: session),
                       request.parameters == nil || supportsDuckDBExplainParameters(sessionId: session),
-                      request.duckDBWorkingCopy == nil || supportsDuckDBWorkingCopyExplain(sessionId: session),
+                      request.duckDBWorkingCopy == nil || supportsDuckDBWorkingCopyExplain(sessionId: session, statement: request.workingCopyStatement),
                       let owner = sessionDuckDBExplainSupport[session], DuckDBExplainAdmission.accepts(assessment, request: request, owner: owner) else {
                     throw BackendTransportError(.invalidMessage)
                 }
@@ -2282,6 +2288,8 @@ actor BackendClient {
             duckDBCatalogMetadataSupported = reply.capabilities?.contains(DuckDBCatalogAdmission.metadataCapability) == true
             duckDBExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true
             duckDBWorkingCopyExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.workingCopyCapability) == true
+            duckDBWorkingCopyExplainCTESupported = duckDBWorkingCopyExplainSupported &&
+                reply.capabilities?.contains(DuckDBExplainAdmission.workingCopyCTECapability) == true
             duckDBRunToFileSupported = reply.capabilities?.contains(DuckDBRunToFileAdmission.capability) == true
             duckDBParquetRunToFileSupported = reply.capabilities?.contains(DuckDBRunToFileAdmission.parquetCapability) == true
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true

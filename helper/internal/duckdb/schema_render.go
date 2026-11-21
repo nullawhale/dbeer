@@ -10,7 +10,12 @@ import (
 	sc "dbeer/helper/internal/schemacompare"
 )
 
+func plainSchemaScalar(typ string) bool { return typ == "VARCHAR" || typ == "BLOB" }
+
 func normalizedSchemaType(native string) bool {
+	if plainSchemaScalar(native) {
+		return true
+	}
 	switch native {
 	case "BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT":
 		return true
@@ -60,7 +65,7 @@ func writeCapturedTable(w *sc.DefinitionWriter, table sc.Table) bool {
 		!table.Columns.Complete || !table.Options.Complete || !table.Constraints.Complete ||
 		!table.Indexes.Complete || len(table.Indexes.Items) != 0 || !table.Dependencies.Complete ||
 		table.Kind.Value == nil || *table.Kind.Value != "table" || table.Storage.Value == nil || *table.Storage.Value != "permanent" ||
-		table.Charset.Value != nil || table.Collation.Value != nil {
+		table.Charset.State != "known" || table.Charset.Value != nil || table.Collation.State != "known" || table.Collation.Value != nil {
 		return false
 	}
 	for _, dependency := range table.Dependencies.Items {
@@ -134,11 +139,17 @@ func writeCapturedTable(w *sc.DefinitionWriter, table sc.Table) bool {
 
 func validCapturedColumn(column sc.Column) bool {
 	typ := column.Type.Value
+	if plainSchemaScalar(typ.Ref.Name) && (column.Type.State != "known" || typ.Modifiers.State != "known" ||
+		typ.Modifiers.Value == nil || *typ.Modifiers.Value != (sc.TypeModifiers{}) || typ.LabelEncoding != "" ||
+		!typ.Labels.Complete || column.CollationProperties != nil) {
+		return false
+	}
 	return typ.Kind == "builtin" && typ.Ref.Kind == "type" && typ.Ref.Schema == "duckdb" && normalizedSchemaType(typ.Ref.Name) &&
 		typ.Element == nil && len(typ.Arguments) == 0 && len(typ.Labels.Items) == 0 &&
 		column.Visible.Value != nil && *column.Visible.Value && column.Default.Value != nil && column.Default.Value.Kind == "none" &&
 		column.Generated.Value != nil && column.Generated.Value.Kind == "none" && column.Identity.Value != nil && column.Identity.Value.Kind == "none" &&
-		column.OnUpdate.Value == nil && column.Charset.Value == nil && column.Collation.Value == nil
+		column.OnUpdate.Value == nil && column.Charset.State == "known" && column.Charset.Value == nil &&
+		column.Collation.State == "known" && column.Collation.Value == nil
 }
 
 func schemaCommentValid(value string) bool {

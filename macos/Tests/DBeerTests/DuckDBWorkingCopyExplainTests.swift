@@ -43,6 +43,52 @@ struct DuckDBWorkingCopyExplainTests {
         #expect(DuckDBExplainAdmission.workingCopyStatement("DELETE FROM t WHERE b=1") == .delete)
     }
 
+    @Test func sharedInsertCTEFencesCapabilityAndPortableEvidence() throws {
+        let file = repository.appendingPathComponent("protocol/fixtures/duckdb-working-copy-explain-cte-v1.json")
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: file))
+        let request = try #require(fixture.run.explain)
+        let context = try #require(request.context)
+        let syntax = try #require(request.workingCopyStatement)
+        let base = DuckDBExplainAdmission.workingCopyCapability
+        let cte = DuckDBExplainAdmission.workingCopyCTECapability
+        #expect(fixture.version == 1 && fixture.capability == cte && syntax == .insertCTE)
+        #expect(!DuckDBExplainAdmission.canUseWorkingCopy(syntax, capabilities: [base]))
+        #expect(!DuckDBExplainAdmission.canUseWorkingCopy(syntax, capabilities: [cte]))
+        #expect(DuckDBExplainAdmission.canUseWorkingCopy(syntax, capabilities: [base, cte]))
+        #expect(DuckDBExplainAdmission.canUseWorkingCopy(.insert, capabilities: [base]))
+        #expect(request == fixture.assessment.operations?.first?.explain)
+        #expect(DuckDBExplainAdmission.accepts(request, sessionID: context.sessionId))
+        #expect(!DuckDBExplainAdmission.accepts(request, sessionID: "another-owner"))
+        #expect(fixture.preview.valid && fixture.preview.duckDBWorkingCopy == syntax)
+        #expect(fixture.result.valid && fixture.result.duckDBWorkingCopy == syntax)
+        var assessment = OperationAssessment(decision: "confirm", policy: .init(readOnly: true),
+            operations: [.init(kind: "read", statements: [.init(start: 0, end: request.sql.utf8.count,
+                kind: "read", reason: "duckdb_working_copy_explain")], explain: fixture.preview)], authorization: "cte-review")
+        #expect(DuckDBExplainAdmission.accepts(assessment, request: request, owner: fixture.preview.support))
+        assessment.operations[0].explain?.duckDBWorkingCopy = .insert
+        #expect(!DuckDBExplainAdmission.accepts(assessment, request: request, owner: fixture.preview.support))
+
+        var artifact = PlanArtifact(id: UUID(), title: "Private CTE Explain", capturedAt: Date(), profileName: nil,
+            request: request.portable, result: fixture.result, baselineName: nil)
+        #expect(artifact.valid)
+        let portable = try PlanArtifact.decode(artifact.encoded())
+        #expect(portable.request.context == nil && portable.request.writeIntent == nil)
+        #expect(portable.request.workingCopyStatement == syntax && portable.result == fixture.result)
+        artifact.result.duckDBWorkingCopy = .insert
+        #expect(!artifact.valid)
+
+        for sql in [
+            "WITH changed AS (SELECT 1) SELECT * FROM changed",
+            request.sql.replacingOccurrences(of: "SELECT * FROM changed", with: "SELECT 1"),
+            request.sql.replacingOccurrences(of: "SELECT * FROM changed", with: "SELECT * FROM different"),
+            request.sql.replacingOccurrences(of: "(251,", with: "(?,"),
+            request.sql.replacingOccurrences(of: "AS (INSERT", with: "AS (WITH nested AS (SELECT 1) INSERT"),
+            request.sql.replacingOccurrences(of: ") SELECT *", with: "), extra AS (INSERT INTO main.witness VALUES (252,'extra') RETURNING *) SELECT *"),
+        ] {
+            #expect(DuckDBExplainAdmission.workingCopyStatement(sql) == nil)
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_WORKING_COPY_EXPLAIN"] == "1"))
     func workspaceActionsReviewBothModesAndKeepOriginalRows() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -123,6 +169,28 @@ struct DuckDBWorkingCopyExplainTests {
             #expect(reviews.count == 4 && document.explainPlan?.result == nil)
             #expect(document.explainPlan?.failure?.category == "sql" && document.explainPlan?.failure?.outcomeUnknown == false)
             #expect(document.runtime === runtime && runtime.sessionId == session && runtime.result == initial)
+
+            let cte = "WITH changed AS (INSERT INTO main.witness (id,label) VALUES (251,'copy cte') RETURNING *) SELECT * FROM changed"
+            document.text = cte
+            #expect(runtime.capabilities.contains(DuckDBExplainAdmission.workingCopyCTECapability))
+            let cteEstimate = try #require(workspace.commands.perform(.explainOnWorkingCopy, context: context))
+            await cteEstimate.value
+            let estimatedCTE = try #require(document.explainPlan?.result)
+            #expect(reviews.count == 5 && reviews.last?.assessment.decision == "allow")
+            #expect(estimatedCTE.duckDBWorkingCopy == .insertCTE && estimatedCTE.mode == .plan)
+
+            let cteAnalyze = try #require(workspace.commands.perform(.analyzeOnWorkingCopy, context: context))
+            await cteAnalyze.value
+            let analyzedCTE = try #require(document.explainPlan)
+            let nativeCTE = try #require(analyzedCTE.result, Comment(rawValue: document.localError ?? analyzedCTE.failure?.message ?? "CTE Analyze did not return a plan"))
+            #expect(reviews.count == 6 && reviews.last?.assessment.decision == "confirm")
+            #expect(reviews.last?.assessment.operations.first?.explain?.sql == "EXPLAIN (ANALYZE, FORMAT JSON)\n" + cte)
+            #expect(nativeCTE.duckDBWorkingCopy == .insertCTE && nativeCTE.mode == .analyze && nativeCTE.complete)
+            #expect(analyzedCTE.request.context?.sessionId == session && runtime.sessionId == session && runtime.transactionStatus == .idle)
+            #expect(document.runtime === runtime && runtime.result == initial)
+            let cteArtifact = try PlanArtifact.capture(analyzedCTE, title: "Working-copy INSERT CTE")
+            let persistedCTE = try PlanArtifact.decode(cteArtifact.encoded())
+            #expect(persistedCTE.request.context == nil && persistedCTE.request.workingCopyStatement == .insertCTE)
 
             await workspace.run(document, sql: read)
             #expect(document.runtime === runtime && runtime.sessionId == session && runtime.result?.rows == initial.rows)

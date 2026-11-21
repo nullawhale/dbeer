@@ -6,7 +6,9 @@ import Testing
 struct DuckDBSchemaBundleTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_SCHEMA_BUNDLE"] == "1"))
     func normalModelExportsVerifiedDuckDBSchemaFiles() async throws {
-        let path = try #require(ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_SCHEMA_SOURCE"])
+        let environment = ProcessInfo.processInfo.environment
+        let scalarFixture = environment["DBEER_TEST_DUCKDB_SCHEMA_SCALARS"]
+        let path = try #require(scalarFixture ?? environment["DBEER_TEST_DUCKDB_SCHEMA_SOURCE"])
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let source = URL(fileURLWithPath: path)
@@ -35,9 +37,12 @@ struct DuckDBSchemaBundleTests {
             let manifest = try SchemaBundleManifest.parse(manifestBytes, summary: summary)
             let tables = manifest.objects.filter { $0.ref.kind == "table" && $0.state == "included" }
             try #require(!tables.isEmpty)
-            for table in tables {
-                let sql = try String(contentsOf: destination.appendingPathComponent(table.file.path), encoding: .utf8)
-                #expect(sql.hasPrefix("CREATE TABLE \"main\"."))
+            let definitions = try tables.map { table in
+                try String(contentsOf: destination.appendingPathComponent(table.file.path), encoding: .utf8)
+            }
+            #expect(definitions.allSatisfy { $0.hasPrefix("CREATE TABLE \"main\".") })
+            if scalarFixture != nil {
+                #expect(definitions.contains { $0.contains("\"COLLATE\" VARCHAR NOT NULL") && $0.contains("\"payload,x\" BLOB") })
             }
             await comparison.inspectBundle(at: destination, target: false)
             try #require(comparison.sourceBundle?.source.databaseEngine == .duckdb,

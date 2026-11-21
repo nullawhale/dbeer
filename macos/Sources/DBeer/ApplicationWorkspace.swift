@@ -2298,7 +2298,8 @@ final class ApplicationWorkspace: ObservableObject {
               !editorState.hasMultipleSelections(for: document.id),
               (sqlLibraryExecutionBinding(document)?.parameters ?? []).isEmpty,
               fragment.diagnostic == nil, fragment.kind != .script, fragment.statements.count == 1 else { return false }
-        return DuckDBExplainAdmission.workingCopyStatement(fragment.statements[0].sql) != nil
+        guard let statement = DuckDBExplainAdmission.workingCopyStatement(fragment.statements[0].sql) else { return false }
+        return DuckDBExplainAdmission.canUseWorkingCopy(statement, capabilities: Set(runtime.capabilities))
     }
 
     func explainResolved(_ document: SQLDocument, fragment: SQLExecutionFragment, mode: ExplainMode,
@@ -2310,7 +2311,7 @@ final class ApplicationWorkspace: ObservableObject {
         do {
             if workingCopy {
                 guard canExplainOnDuckDBWorkingCopy(document, fragment: fragment) else {
-                    throw ExecutionPolicyError(message: "Working-copy Explain needs the original idle read-only DuckDB tab and one direct, parameterless INSERT, UPDATE or DELETE.")
+                    throw ExecutionPolicyError(message: "Working-copy Explain needs the original idle read-only DuckDB tab and one supported parameterless statement.")
                 }
             } else {
                 _ = try ExplainPlanModel.request(fragment: fragment, mode: mode, engine: profile.engine)
@@ -2456,7 +2457,8 @@ final class ApplicationWorkspace: ObservableObject {
                     throw ExecutionPolicyError(message: "DuckDB Explain is unavailable for this read-only owner.")
                 }
                 if workingCopy {
-                    guard await client.supportsDuckDBWorkingCopyExplain(sessionId: sessionID), targetValid() else {
+                    guard let sql = statements.first?.sql, let statement = DuckDBExplainAdmission.workingCopyStatement(sql),
+                          await client.supportsDuckDBWorkingCopyExplain(sessionId: sessionID, statement: statement), targetValid() else {
                         throw ExecutionPolicyError(message: "Working-copy Explain is unavailable for this DuckDB owner.")
                     }
                 }

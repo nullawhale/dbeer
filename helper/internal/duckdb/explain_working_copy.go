@@ -34,7 +34,7 @@ func (s *Session) prepareWorkingCopyExplain(request protocol.ExplainRequest) (ad
 	}
 	_, statement, ok := safety.DuckDBWorkingCopyDML(request.SQL)
 	if !ok {
-		return adapter.PreparedExplain{}, errors.New("Working-copy Explain requires one direct parameterless INSERT, UPDATE or DELETE without a CTE.")
+		return adapter.PreparedExplain{}, errors.New("Working-copy Explain requires direct parameterless DML or one INSERT VALUES RETURNING * CTE selected by name.")
 	}
 	prefix := "EXPLAIN (FORMAT JSON)\n"
 	if request.Mode == "analyze" {
@@ -96,6 +96,10 @@ func workingCopyNativeDML(conn db.Connection, sql, statement string) bool {
 		kind = db.StatementTypeUpdate
 	case "delete":
 		kind = db.StatementTypeDelete
+	case "insertCTE":
+		// The previously checked CTE has one INSERT body and a closed SELECT
+		// consumer. DuckDB exposes only the outer prepared statement type.
+		kind = db.StatementTypeSelect
 	default:
 		return false
 	}

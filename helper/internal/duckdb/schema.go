@@ -55,10 +55,15 @@ func (s *Session) captureSchema(ctx context.Context, spec sc.CaptureSpec, sink s
 	// The engine can flatten a named type from any schema to its builtin type.
 	_, externalDefinitions, err := s.catalogQuery(ctx, `SELECT
 		EXISTS(SELECT 1 FROM system.main.duckdb_types() WHERE database_name = system.main.current_database() AND NOT internal),
-		EXISTS(SELECT 1 FROM system.main.duckdb_sequences() WHERE database_name = system.main.current_database() AND NOT temporary)`)
+		EXISTS(SELECT 1 FROM system.main.duckdb_sequences() WHERE database_name = system.main.current_database() AND NOT temporary),
+		system.main.current_setting('default_collation')`)
 	if err != nil {
 		return err
 	}
+	if len(externalDefinitions) != 1 {
+		return sc.ErrInvalid
+	}
+	plainScalars := externalDefinitions[0][0] == false && externalDefinitions[0][2] == ""
 	for i, code := range []string{"duckdbNamedTypeScope", "duckdbSequenceScope"} {
 		if externalDefinitions[0][i] == true {
 			if err := sink.Issue(sc.Issue{Property: "catalogDefinitions", Code: code,
@@ -74,14 +79,14 @@ func (s *Session) captureSchema(ctx context.Context, spec sc.CaptureSpec, sink s
 			return sc.ErrInvalid
 		}
 		seen[schema] = true
-		if err := s.captureSchemaInventory(ctx, schema, sink); err != nil {
+		if err := s.captureSchemaInventory(ctx, schema, plainScalars, sink); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Session) captureSchemaInventory(ctx context.Context, schema string, sink sc.Sink) error {
+func (s *Session) captureSchemaInventory(ctx context.Context, schema string, plainScalars bool, sink sc.Sink) error {
 	_, schemas, err := s.catalogQuery(ctx, visibleCatalogSchemas+` SELECT v.oid,
 		EXISTS(SELECT 1 FROM system.main.duckdb_types() t WHERE t.database_oid = v.database_oid AND t.schema_oid = v.oid AND NOT t.internal)
 		FROM visible_schemas v WHERE v.schema_name = ?`, schema)
@@ -117,14 +122,14 @@ func (s *Session) captureSchemaInventory(ctx context.Context, schema string, sin
 		return err
 	}
 	for i, row := range tables {
-		if err := s.captureSchemaTable(ctx, inv.Tables.Items[i], row, sink); err != nil {
+		if err := s.captureSchemaTable(ctx, inv.Tables.Items[i], row, plainScalars, sink); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any, sink sc.Sink) error {
+func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any, plainScalars bool, sink sc.Sink) error {
 	t := sc.Table{Ref: ref, Kind: sc.Known("table"), Storage: sc.Known("permanent"), Charset: sc.Absent[string](),
 		Collation: sc.Absent[sc.Ref](), Options: sc.Complete[sc.Option](nil), Columns: sc.Complete[sc.Column](nil),
 		Constraints: sc.Complete[sc.Constraint](nil), Indexes: sc.Complete[sc.Index](nil), Dependencies: sc.Complete[sc.Dependency](nil)}
@@ -145,6 +150,8 @@ func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any,
 	if len(columns) == 0 {
 		return sc.ErrInvalid
 	}
+	definition, _ := row[5].(string)
+	plainScalars = plainScalars && duckDBPlainScalarDefinition(definition)
 	for i, column := range columns {
 		name, ok := column[0].(string)
 		typ, typed := column[2].(string)
@@ -161,7 +168,7 @@ func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any,
 		if comment, ok := column[4].(string); ok {
 			c.Comment = sc.Known(comment)
 		}
-		if !normalizedSchemaType(typ) {
+		if !normalizedSchemaType(typ) || plainSchemaScalar(typ) && !plainScalars {
 			c.Type, c.Collation = sc.Unknown[sc.TypeUse]("duckdbTypeScope"), sc.Unknown[sc.Ref]("duckdbCollationScope")
 			unsupported = true
 		}

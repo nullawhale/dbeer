@@ -909,7 +909,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							response.ExplainSupport = &support
 							response.Capabilities = append(response.Capabilities, protocol.VisualExplainCapability, protocol.DuckDBExplainCapability)
 							if copyOwner, ok := physical.(interface{ SupportsDuckDBWorkingCopyExplain() bool }); ok && copyOwner.SupportsDuckDBWorkingCopyExplain() {
-								response.Capabilities = append(response.Capabilities, protocol.DuckDBWorkingCopyExplainCapability)
+								response.Capabilities = append(response.Capabilities,
+									protocol.DuckDBWorkingCopyExplainCapability, protocol.DuckDBWorkingCopyExplainCTECapability)
 							}
 							if typedParameters {
 								response.Capabilities = append(response.Capabilities, protocol.ExplainParametersCapability)

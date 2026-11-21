@@ -57,3 +57,33 @@ func TestDuckDBWorkingCopyExplainSharedScope(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDBWorkingCopyInsertCTEWireSharesExactAuthorizationShape(t *testing.T) {
+	data, err := os.ReadFile("../../../protocol/fixtures/duckdb-working-copy-explain-cte-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Version    int
+		Capability string
+		Assessment json.RawMessage
+		Run        json.RawMessage
+		Preview    ExplainPreview
+		Result     ExplainResult
+	}
+	if json.Unmarshal(data, &fixture) != nil || fixture.Version != 1 ||
+		fixture.Capability != DuckDBWorkingCopyExplainCTECapability || !fixture.Result.Valid() {
+		t.Fatal("invalid working-copy CTE fixture")
+	}
+	run, err := ParseCommand(fixture.Run)
+	if err != nil || run.Explain == nil || !run.Explain.DuckDBWorkingCopy ||
+		run.Explain.WriteIntent != nil || run.Explain.Parameters != nil ||
+		fixture.Preview.SQL != "EXPLAIN (ANALYZE, FORMAT JSON)\n"+run.Explain.SQL ||
+		fixture.Preview.DuckDBWorkingCopy != "insertCTE" || fixture.Result.DuckDBWorkingCopy != "insertCTE" || fixture.Result.DML != nil {
+		t.Fatal("the scoped CTE does not retain its explicit reviewed copy disposition")
+	}
+	review, err := ParseCommand(fixture.Assessment)
+	if err != nil || len(review.Operations) != 1 || !reflect.DeepEqual(run.Explain, review.Operations[0].Explain) {
+		t.Fatal("the working-copy CTE approval does not match exact execution")
+	}
+}
