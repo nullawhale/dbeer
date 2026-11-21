@@ -244,7 +244,7 @@ final class WorkspaceModel: ObservableObject {
         await openConnection(savedProfileId: nil)
     }
 
-    private func openConnection(savedProfileId: UUID?) async {
+    private func openConnection(savedProfileId: UUID?, duckDBSearchMatch: String? = nil) async {
         let attempt = connectionAttempt
         guard canConnect else { return }
         guard let portNumber = Int(port), engine.usesLocalDatabaseFile || (1...65535).contains(portNumber) &&
@@ -256,10 +256,11 @@ final class WorkspaceModel: ObservableObject {
             errorMessage = "Choose a supported TLS mode."
             return
         }
-        let settings = ConnectionSettings(host: host, port: portNumber, database: database,
+        var settings = ConnectionSettings(host: host, port: portNumber, database: database,
             user: user, password: password, sslMode: sslMode,
             sslRootCert: sslRootCert.isEmpty ? nil : sslRootCert, engine: engine, policy: policy,
             contactPoints: contactPoints, localDatacenter: localDatacenter, consistency: consistency, ssh: ssh, passwordCommand: passwordCommand, mongodb: mongodb, sqlite: sqlite, duckdb: duckdb)
+        settings.duckdbSearchMatchOpen = duckDBSearchMatch
         guard settings.hasValidNativeFields else {
             errorMessage = "Enter valid connection settings for the selected database engine."
             return
@@ -386,7 +387,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func connectSavedConnection(_ id: UUID, sshSnapshot: SSHSettings? = nil) async {
+    func connectSavedConnection(_ id: UUID, sshSnapshot: SSHSettings? = nil, duckDBSearchMatch: String? = nil) async {
         guard canConnect else { return }
         await waitForConnectionMutation()
         guard canConnect,
@@ -420,7 +421,7 @@ final class WorkspaceModel: ObservableObject {
             guard !stopping, connectionAttempt == attempt, connectionState == .disconnected, selectedConnectionId == id else { return }
             applyConnection(settings)
             connectionPreparationId = nil
-            await openConnection(savedProfileId: id)
+            await openConnection(savedProfileId: id, duckDBSearchMatch: duckDBSearchMatch)
         } catch is CancellationError { return }
         catch { reportConnectionsError(ConnectionLibraryError.credentialRead.localizedDescription, profileID: id) }
     }

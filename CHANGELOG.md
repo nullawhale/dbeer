@@ -9,12 +9,15 @@
 
 - Observe selected ER table definitions on a connected managed DuckDB profile.
   Read-only polls report schema changes and leave rebuilding explicit.
+- Draft a JOIN from eligible declared keys or confirmed Local Links within
+  one read-only DuckDB file.
 
 - Page persistent DuckDB table names and ordered column metadata on the
   original read-only connection, with an explicit notice when capture is limited.
 
 - Find exact values and literal text in selected DuckDB tables on a dedicated
-  read-only connection. Report up to 200 matching rows per column.
+  read-only connection. Report up to 200 matching rows per column and open
+  an eligible exact BIGINT primary-key match in a read-only tab.
 
 - Open existing DuckDB files in read-only profiles on Apple Silicon. SQL tabs
   use independent connections to the selected file and retain exact values

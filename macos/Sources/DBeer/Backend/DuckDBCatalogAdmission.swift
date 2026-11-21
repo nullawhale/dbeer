@@ -177,7 +177,9 @@ enum DuckDBCatalogAdmission {
         return text
     }
 
-    private static func quote(_ name: String) -> String {
+    static func isExactJoinInteger(_ type: String) -> Bool { integerWidths[type] != nil }
+
+    static func quote(_ name: String) -> String {
         "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 }

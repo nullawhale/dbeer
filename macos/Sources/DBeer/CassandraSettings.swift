@@ -21,6 +21,14 @@ enum CassandraSettings {
 
 extension ConnectionSettings {
     var hasValidNativeFields: Bool {
+        if duckdbSearchMatches != nil || duckdbSearchMatchOpen != nil {
+            guard engine == .duckdb, duckdb?.reviewedWrites == false, policy.readOnly, duckdbFileIdentity == nil else { return false }
+            if let duckdbSearchMatches {
+                guard duckdbSearchMatches, sessionPurpose == DuckDBValueSearchAdmission.purpose, duckdbSearchMatchOpen == nil else { return false }
+            } else {
+                guard sessionPurpose == nil, duckdbSearchMatchOpen.map(DuckDBValueSearchAdmission.validMatchReceipt) == true else { return false }
+            }
+        }
         if sessionPurpose == DuckDBSchemaWatchAdmission.purpose {
             guard engine == .duckdb, duckdbSchemaWatchSource.map(BackendMessage.validID) == true else { return false }
         } else if duckdbSchemaWatchSource != nil {

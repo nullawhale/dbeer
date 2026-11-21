@@ -431,6 +431,9 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		})
 	}
 	if result.Type == "query.result" {
+		if s.captureSearchMatches {
+			s.captureSearchMatch(ctx, request, relation, &result)
+		}
 		if expression == nil {
 			result.SQL = sql
 		}

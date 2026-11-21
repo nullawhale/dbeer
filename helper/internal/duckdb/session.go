@@ -36,6 +36,8 @@ type localInstance struct {
 	backupFiles            backupSourceHandles
 	managedWrites          bool
 	managedChangesIdentity string
+	descriptorVerified     bool
+	searchMatches          map[string]searchMatchLease
 }
 
 var instances = struct {
@@ -58,6 +60,8 @@ type Session struct {
 	managedChangesIdentity string
 	readOnlyActive         bool
 	valueSearch            bool
+	captureSearchMatches   bool
+	searchMatchTokens      []string
 	schemaWatch            *duckDBSchemaWatchLease
 	changesReview          *reviewedChangeLease
 	profileSample          *profileSampleLease
@@ -163,10 +167,10 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 	}
 	verifyOpen := attest || managedWrites && instance == nil
 	var before map[int32]duckDBRegularDescriptor
-	if verifyOpen {
+	if instance == nil {
 		var err error
 		before, err = captureDuckDBRegularDescriptors()
-		if err != nil {
+		if err != nil && verifyOpen {
 			return conn, "", errors.New("Cannot verify the selected DuckDB file descriptor.")
 		}
 	}
@@ -193,13 +197,14 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 		}
 		return conn, "", errors.New("Cannot start a session on the selected DuckDB file.")
 	}
-	if verifyOpen {
+	if before != nil {
 		after, err := captureDuckDBRegularDescriptors()
-		if err != nil || !attestDuckDBDescriptorMode(before, after, identity, managedWrites) {
-			db.Disconnect(&conn)
-			db.Close(&instance.database)
-			return conn, "", errors.New("Cannot verify the selected DuckDB file descriptor.")
-		}
+		instance.descriptorVerified = err == nil && attestDuckDBDescriptorMode(before, after, identity, managedWrites)
+	}
+	if verifyOpen && !instance.descriptorVerified {
+		db.Disconnect(&conn)
+		db.Close(&instance.database)
+		return conn, "", errors.New("Cannot verify the selected DuckDB file descriptor.")
 	}
 	instance.owners++
 	if managedWrites {
@@ -216,7 +221,8 @@ func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, e
 
 func OpenTransferSource(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
 	if settings.DatabaseEngine() != "duckdb" || settings.DuckDB == nil || settings.DuckDB.ReviewedWrites ||
-		settings.DuckDBFileIdentity != nil || settings.SessionPurpose != "" || settings.Policy == nil || !settings.Policy.ReadOnly {
+		settings.DuckDBFileIdentity != nil || settings.SessionPurpose != "" || settings.Policy == nil || !settings.Policy.ReadOnly ||
+		settings.DuckDBSearchMatches || settings.DuckDBSearchMatchOpen != "" {
 		return nil, &adapter.ConnectionError{Category: "policy", Message: "DuckDB table transfer requires a dedicated read-only source."}
 	}
 	return openSelectedFile(ctx, settings, true)
@@ -233,6 +239,9 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 	}
 	if err := validateNativeFilePath(path); err != nil {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
+	}
+	if settings.DuckDBSearchMatchOpen != "" {
+		return openSelectedSearchMatch(ctx, selected, path, identity, settings.DuckDBSearchMatchOpen)
 	}
 	if settings.SessionPurpose == protocol.DuckDBSchemaWatchPurpose {
 		return attachDuckDBSchemaWatch(ctx, selected, path, identity, settings.DuckDBSchemaWatchIdentity)
@@ -254,7 +263,7 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 		managedStructure:       settings.SessionPurpose == "structure",
 		managedPayloadWiden:    settings.SessionPurpose == protocol.DuckDBPayloadWidenPurpose,
 		managedChangesIdentity: instanceIdentity,
-		valueSearch:            settings.SessionPurpose == protocol.DuckDBValueSearchPurpose}
+		valueSearch:            settings.SessionPurpose == protocol.DuckDBValueSearchPurpose, captureSearchMatches: settings.DuckDBSearchMatches}
 	if !session.sameFile() {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "conflict", Message: "The selected DuckDB file changed while opening it."}
@@ -328,6 +337,10 @@ func (s *Session) Close() {
 	instances.Lock()
 	defer instances.Unlock()
 	instance := instances.byFile[s.identity]
+	for _, token := range s.searchMatchTokens {
+		delete(instance.searchMatches, token)
+	}
+	s.searchMatchTokens = nil
 	instance.owners--
 	if s.managedWrites {
 		instance.managedOwners--

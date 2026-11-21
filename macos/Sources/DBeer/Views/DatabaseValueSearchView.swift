@@ -138,9 +138,9 @@ struct DatabaseValueSearchView: View {
                                 if let notice = item.notice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
                             }
                             Spacer()
-                            if item.hasMatches && model.profile.engine != .duckdb {
+                            if item.hasMatches && (model.profile.engine != .duckdb || item.duckDBMatch != nil) {
                                 Button("Open Filtered Table") { Task { await model.openMatch(item) } }
-                                    .disabled(!model.canStartAction).controlHover()
+                                    .disabled(!model.canOpenMatch(item)).controlHover()
                             }
                         }
                     }

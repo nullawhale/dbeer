@@ -833,6 +833,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							response.Capabilities = []string{"catalog", "cancel", "serverReadOnly", protocol.NativeResultValuesCapability,
 								protocol.DuckDBReadOnlyCapability, protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability,
 								protocol.BrowseFilterTreeCapability, protocol.DuckDBBrowseFiltersCapability, protocol.DuckDBValueSearchCapability}
+							if paired, ok := physical.(interface{ SupportsDuckDBSearchMatchOpen() bool }); ok &&
+								connection.DuckDBSearchMatches && paired.SupportsDuckDBSearchMatchOpen() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBSearchMatchOpenCapability)
+							}
 							outgoing = append(outgoing, response)
 							continue
 						}

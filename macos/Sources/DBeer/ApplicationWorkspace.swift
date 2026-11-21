@@ -4245,6 +4245,67 @@ final class ApplicationWorkspace: ObservableObject {
         return documents.contains(where: { $0 === document }) ? document : nil
     }
 
+    func openDuckDBSearchMatch(_ observation: DatabaseSearchObservation, profile: SavedConnection,
+                               binding: SessionMonitorProfileBinding, client: BackendClient) async throws {
+        let reference = observation.table.reference
+        guard let receipt = observation.duckDBMatch, let predicate = observation.predicate, let filter = predicate.condition else {
+            throw DatabaseSearchFailure("Run Find Data again to reopen the original DuckDB match.")
+        }
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard canManageWorkspace, databaseSearchBindingIsCurrent(binding), helper === client, !helperFailed else {
+                throw DatabaseSearchFailure("The original DuckDB search context changed.")
+            }
+        }
+        try requireCurrent()
+        let context = capturePaneSelection()
+        let runtime = WorkspaceModel(connectionStore: connectionStore, credentialStore: credentialStore)
+        do {
+            try await withTaskCancellationHandler {
+                await runtime.start(sharedHelper: client)
+                try requireCurrent()
+                await runtime.connectSavedConnection(profile.id, duckDBSearchMatch: receipt)
+                try requireCurrent()
+                guard runtime.activeConnectionId == profile.id, runtime.policy.readOnly, runtime.engine == .duckdb,
+                      runtime.transactionStatus == .idle, let owner = runtime.sessionId else {
+                    throw DatabaseSearchFailure(runtime.errorMessage ?? "The original DuckDB match expired. Run Find Data again.")
+                }
+                let metadata = try await client.request(.catalog(sessionId: owner, request: .init(kind: "columns",
+                    schema: reference.schema, object: reference.name, objectKind: "table")))
+                try requireCurrent()
+                let columns = metadata.catalogRecords
+                guard metadata.transactionStatus == .idle, metadata.truncated != true, !columns.isEmpty,
+                      DuckDBCatalogAdmission.filtersMatchColumns(predicate, columns: columns) else {
+                    throw DatabaseSearchFailure("The original DuckDB key metadata changed. Run Find Data again.")
+                }
+                let completion = await runtime.run(catalog: .init(kind: "browse", schema: reference.schema,
+                    object: reference.name, objectKind: "table", page: 0, filterExpression: predicate))
+                try requireCurrent()
+                guard runtime.sessionId == owner, let result = completion?.reply, result.sessionId == owner,
+                      DuckDBValueSearchAdmission.retainsMatch(result, filter: filter) else {
+                    throw DatabaseSearchFailure(runtime.errorMessage ?? "The original DuckDB row could not be reopened.")
+                }
+                let document = SQLDocument(title: reference.name, text: "Table data", profileID: profile.id)
+                document.table = reference
+                document.tableFilterExpression = predicate
+                document.attach(runtime, preserveTablePage: true)
+                document.tableResult = result
+                document.tableColumns = columns
+                document.tableLoadedConfiguration = document.browseConfiguration
+                let grid = GridDraft(reference: reference, result: result, metadata: columns)
+                grid.policyReadOnly = true
+                document.attachGrid(grid)
+                document.tableNeedsExplicitLoad = false
+                addDocument(document, context: context)
+            } onCancel: {
+                Task { @MainActor in await runtime.shutdown() }
+            }
+        } catch {
+            await runtime.shutdown()
+            throw error
+        }
+    }
+
     @discardableResult
     func openTableInNewTab(_ source: SQLDocument) async -> SQLDocument? {
         guard canStartOperation(source), let table = source.table, let profileID = source.profileID else { return nil }

@@ -20,24 +20,26 @@ const MaxFrameBytes = 16 * 1024 * 1024
 const MaxIDBytes = 128
 
 type Connection struct {
-	SQLite          *SQLiteSettings  `json:"sqlite,omitempty"`
-	DuckDB          *DuckDBSettings  `json:"duckdb,omitempty"`
-	SessionPurpose  string           `json:"sessionPurpose,omitempty"`
-	MongoDB         *MongoDBSettings `json:"mongodb,omitempty"`
-	PasswordCommand *PasswordCommand `json:"passwordCommand,omitempty"`
-	SSH             *SSHSettings     `json:"ssh,omitempty"`
-	Engine          string           `json:"engine,omitempty"`
-	Host            string           `json:"host"`
-	Port            int              `json:"port"`
-	Database        string           `json:"database"`
-	User            string           `json:"user"`
-	Password        string           `json:"password"`
-	SSLMode         string           `json:"sslMode"`
-	ContactPoints   []string         `json:"contactPoints,omitempty"`
-	LocalDatacenter string           `json:"localDatacenter,omitempty"`
-	Consistency     string           `json:"consistency,omitempty"`
-	SSLRootCert     string           `json:"sslRootCert,omitempty"`
-	Policy          *ExecutionPolicy `json:"policy,omitempty"`
+	DuckDBSearchMatches   bool             `json:"duckdbSearchMatches,omitempty"`
+	DuckDBSearchMatchOpen string           `json:"duckdbSearchMatchOpen,omitempty"`
+	SQLite                *SQLiteSettings  `json:"sqlite,omitempty"`
+	DuckDB                *DuckDBSettings  `json:"duckdb,omitempty"`
+	SessionPurpose        string           `json:"sessionPurpose,omitempty"`
+	MongoDB               *MongoDBSettings `json:"mongodb,omitempty"`
+	PasswordCommand       *PasswordCommand `json:"passwordCommand,omitempty"`
+	SSH                   *SSHSettings     `json:"ssh,omitempty"`
+	Engine                string           `json:"engine,omitempty"`
+	Host                  string           `json:"host"`
+	Port                  int              `json:"port"`
+	Database              string           `json:"database"`
+	User                  string           `json:"user"`
+	Password              string           `json:"password"`
+	SSLMode               string           `json:"sslMode"`
+	ContactPoints         []string         `json:"contactPoints,omitempty"`
+	LocalDatacenter       string           `json:"localDatacenter,omitempty"`
+	Consistency           string           `json:"consistency,omitempty"`
+	SSLRootCert           string           `json:"sslRootCert,omitempty"`
+	Policy                *ExecutionPolicy `json:"policy,omitempty"`
 
 	DuckDBFileIdentity        *DuckDBAgentFileIdentity `json:"duckdbFileIdentity,omitempty"`
 	DuckDBSchemaWatchSource   string                   `json:"duckdbSchemaWatchSource,omitempty"`
@@ -911,12 +913,23 @@ func parseConnectionFields(raw json.RawMessage, allowDuckDBSessionOptions bool) 
 			!ValidID(connection.DuckDBSchemaWatchSource)) {
 		return connection, false
 	}
+	if raw, exists := fields["duckdbSearchMatches"]; exists {
+		if !allowDuckDBSessionOptions || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+			return connection, false
+		}
+		connection.DuckDBSearchMatches = true
+	}
+	if _, exists := fields["duckdbSearchMatchOpen"]; exists &&
+		(!allowDuckDBSessionOptions || !stringField(fields, "duckdbSearchMatchOpen", &connection.DuckDBSearchMatchOpen) ||
+			!ValidDuckDBSearchMatchReceipt(connection.DuckDBSearchMatchOpen)) {
+		return connection, false
+	}
 	if !connection.Valid() {
 		return connection, false
 	}
 	for name := range fields {
 		switch name {
-		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite", "duckdb", "duckdbFileIdentity", "duckdbSchemaWatchSource":
+		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite", "duckdb", "duckdbFileIdentity", "duckdbSchemaWatchSource", "duckdbSearchMatches", "duckdbSearchMatchOpen":
 		default:
 			return connection, false
 		}
@@ -986,6 +999,7 @@ func (result ResultSet) MarshalJSON() ([]byte, error) {
 }
 
 type Response struct {
+	DuckDBSearchMatch           string
 	DuckDBParquetPreview        *DuckDBParquetPreviewResult
 	TuningSettingObservation    *TuningSettingObservation
 	TuningInspection            *TuningInspection
@@ -1083,6 +1097,14 @@ func (response Response) MarshalJSON() ([]byte, error) {
 	}
 	if response.SQLiteValues != nil && (response.Type == "query.result" || response.Type == "query.chunk") {
 		fields["sqliteValues"] = response.SQLiteValues
+	}
+	if response.DuckDBSearchMatch != "" {
+		if response.Type != "query.result" || !ValidDuckDBSearchMatchReceipt(response.DuckDBSearchMatch) ||
+			response.Truncated || response.RowCount != 1 || response.DisplayedRowCount != 1 ||
+			len(response.Columns) != 1 || response.Columns[0].Engine != "duckdb" || response.Columns[0].NativeType != "BIGINT" {
+			return nil, errors.New("invalid DuckDB search match receipt")
+		}
+		fields["duckdbSearchMatch"] = response.DuckDBSearchMatch
 	}
 	if response.NativeValues != nil {
 		columns := len(response.Columns)

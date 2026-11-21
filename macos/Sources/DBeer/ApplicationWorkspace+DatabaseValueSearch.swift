@@ -20,13 +20,15 @@ extension ApplicationWorkspace {
             settings.sessionPurpose = profile.engine == .duckdb ? DuckDBValueSearchAdmission.purpose : nil
             let client = try await self.ensureHelper()
             lease.client = client
+            if profile.engine == .duckdb, await client.supportsDuckDBSearchMatchOpen() { settings.duckdbSearchMatches = true }
             try await SSHConnectionReview.prepare(settings, client: client, ownerID: attempt, reviewID: reviewID)
             guard current() else { throw CancellationError() }
             let reply = try await client.request(.connect(settings))
             guard let session = reply.sessionId else { throw BackendTransportError(.invalidMessage) }
             guard current(), reply.capabilities?.contains("catalog") == true,
                   reply.capabilities?.contains("serverReadOnly") == true,
-                  profile.engine != .duckdb || Set(reply.capabilities ?? []) == DuckDBValueSearchAdmission.ownerCapabilities else {
+                  profile.engine != .duckdb || [DuckDBValueSearchAdmission.ownerCapabilities,
+                    DuckDBValueSearchAdmission.reopenOwnerCapabilities].contains(Set(reply.capabilities ?? [])) else {
                 _ = try? await client.request(.disconnect(sessionId: session))
                 throw DatabaseSearchFailure("A dedicated server-readonly catalog connection is required for this search.")
             }
@@ -39,8 +41,13 @@ extension ApplicationWorkspace {
             SSHConnectionReview.cancel(profileId: reviewID)
             SSHConnectionReview.cancel(profileId: DataComparisonCredentials.promptID(profile.id, attempt))
         }, open: { [weak self] observation in
-            guard profile.engine != .duckdb, let self, self.canManageWorkspace, current(),
+            guard let self, self.canManageWorkspace, current(),
                   observation.hasMatches, let predicate = observation.predicate else { return }
+            if profile.engine == .duckdb {
+                guard let client = lease.client else { throw BackendTransportError(.notReady) }
+                try await self.openDuckDBSearchMatch(observation, profile: profile, binding: binding, client: client)
+                return
+            }
             let document = SQLDocument(title: observation.table.name, text: "Table data", profileID: profile.id)
             document.table = observation.table.reference
             document.tableFilterExpression = predicate

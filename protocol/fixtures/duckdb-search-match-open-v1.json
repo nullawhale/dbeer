@@ -1,0 +1,103 @@
+{
+  "version": 6,
+  "capability": "duckdbSearchMatchOpenV1",
+  "search": {
+    "type": "connect",
+    "requestId": "search",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/find-match.duckdb"
+      },
+      "sessionPurpose": "valueSearch",
+      "duckdbSearchMatches": true
+    }
+  },
+  "reopen": {
+    "type": "connect",
+    "requestId": "reopen",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/find-match.duckdb"
+      },
+      "duckdbSearchMatchOpen": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "browse": {
+    "type": "catalog",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "keyed",
+      "objectKind": "table",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "id",
+          "operator": "eq",
+          "value": "-9223372036854775808"
+        }
+      }
+    }
+  },
+  "observation": {
+    "type": "query.result",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "transactionStatus": "idle",
+    "columns": [
+      {
+        "index": 0,
+        "name": "id",
+        "engine": "duckdb",
+        "nativeType": "BIGINT"
+      }
+    ],
+    "rows": [
+      [
+        "-9223372036854775808"
+      ]
+    ],
+    "nativeValues": [
+      [
+        {
+          "kind": "integer",
+          "value": "-9223372036854775808"
+        }
+      ]
+    ],
+    "commandTag": "SELECT",
+    "durationMs": 0,
+    "rowCount": 1,
+    "displayedRowCount": 1,
+    "truncated": false,
+    "duckdbSearchMatch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

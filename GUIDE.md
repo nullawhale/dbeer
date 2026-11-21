@@ -66,6 +66,12 @@ observation checks the selected tables through read-only snapshots on the
 original file. When a selected table changes, the diagram marks its metadata
 stale. Use **Build** to read the new definition.
 
+In a read-only DuckDB diagram, select an eligible declared key or confirmed
+Local Link between tables in the same file. Choose **Open JOIN SQL** to draft
+a SELECT with the exact table, column and catalog names. DBeer checks the
+current key columns on the original connection. The new SQL tab waits for
+you to run the draft.
+
 Use **Explain** on an ordinary read-only DuckDB query to see its estimated
 plan, including queries with supported typed parameters. **Analyze** asks for
 confirmation before running the query with the reviewed values on that same
@@ -673,7 +679,10 @@ DuckDB searches stored signed integers, DECIMAL, VARCHAR, BLOB and UUID
 columns. Each numeric operand must fit the column's native precision and
 scale. Exact text and Contains match literal UTF-8 bytes. DuckDB reports
 per-column observations for the selected file, including tables without a
-primary key.
+primary key. **Open Filtered Table** opens a single exact match on a stored
+table's sole BIGINT primary key. It uses a new read-only connection to the
+same native file instance. Run Find Data again for a fresh match after
+closing the search or changing the selected file.
 
 Search shows object progress and per-column observations, with at most 200
 matching rows returned per column. A `200+` observation is a lower bound;

@@ -2,6 +2,19 @@ package protocol
 
 const DuckDBValueSearchCapability = "duckdbValueSearchV1"
 const DuckDBValueSearchPurpose = "valueSearch"
+const DuckDBSearchMatchOpenCapability = "duckdbSearchMatchOpenV1"
+
+func ValidDuckDBSearchMatchReceipt(receipt string) bool {
+	if len(receipt) != 64 {
+		return false
+	}
+	for _, ch := range receipt {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // ValidDuckDBValueSearchCommand admits only table inventory and a first-page
 // observation of one bound column on the dedicated native search connection.

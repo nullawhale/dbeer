@@ -122,6 +122,7 @@ struct DatabaseSearchObservation: Identifiable, Sendable {
     let limited: Bool
     let notice: String?
     let predicate: CatalogFilterExpression?
+    var duckDBMatch: String? = nil
     var hasMatches: Bool { returnedRows > 0 && predicate != nil }
 }
 
@@ -162,7 +163,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     private let isCurrent: @MainActor () -> Bool
     private let canStart: @MainActor () -> Bool
     private let cancelPreparation: @MainActor () -> Void
-    private let open: @MainActor (DatabaseSearchObservation) async -> Void
+    private let open: @MainActor (DatabaseSearchObservation) async throws -> Void
     private let deadlineSleep: @Sendable (Duration) async throws -> Void
     private var sessionID: String?
     private var capabilities: Set<String> = []
@@ -173,13 +174,14 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     private var deadline: Task<Void, Never>?
     private var generation: UInt64 = 0
     private var closed = false
+    private var openedMatches: Set<UUID> = []
 
     init(profile: SavedConnection, connect: @escaping @MainActor () async throws -> (String, [String]),
          send: @escaping @MainActor (BackendCommand) async throws -> BackendMessage,
          isCurrent: @escaping @MainActor () -> Bool,
          canStart: @escaping @MainActor () -> Bool = { true },
          cancelPreparation: @escaping @MainActor () -> Void = {},
-         open: @escaping @MainActor (DatabaseSearchObservation) async -> Void = { _ in },
+         open: @escaping @MainActor (DatabaseSearchObservation) async throws -> Void = { _ in },
          deadlineSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.profile = profile; self.connect = connect; self.send = send; self.isCurrent = isCurrent
         self.canStart = canStart; self.cancelPreparation = cancelPreparation; self.open = open; self.deadlineSleep = deadlineSleep
@@ -202,7 +204,15 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     var pendingSettings: Bool { capturedQuery.map { $0 != query || capturedTables != selectedTables } ?? false }
     var completedColumns: Int { observations.filter { [.matched, .checked, .limited, .failed].contains($0.state) }.count }
     var canStartAction: Bool { !closed && !isClosing && !isBusy && unavailableReason == nil && isCurrent() && canStart() }
-    var canOpenMatches: Bool { profile.engine != .duckdb && canStartAction }
+    var canOpenMatches: Bool {
+        canStartAction && (profile.engine != .duckdb || observations.contains(where: canOpenMatch))
+    }
+
+    func canOpenMatch(_ match: DatabaseSearchObservation) -> Bool {
+        canStartAction && match.hasMatches && (profile.engine != .duckdb ||
+            sessionID != nil && capabilities.contains(DuckDBValueSearchAdmission.reopenCapability) &&
+            match.duckDBMatch != nil && !openedMatches.contains(match.id))
+    }
     var canSearch: Bool { canStartAction && !selectedTables.isEmpty && selectedTables.count <= Self.maximumTables }
 
     func loadSchemas() async {
@@ -252,7 +262,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         do { try captured.validate(engine: profile.engine) } catch { self.error = error.localizedDescription; return }
         let tables = objects.filter { selectedTables.contains($0.id) }
         guard tables.count == selectedTables.count else { error = "The selected objects changed. Load and select them again."; return }
-        observations = []; tableReports = tables.map { .init(table: $0) }; startedAt = Date()
+        observations = []; openedMatches = []; tableReports = tables.map { .init(table: $0) }; startedAt = Date()
         capturedQuery = captured; capturedTables = selectedTables
         await perform { [self] token in
             self.deadline = Task { @MainActor [weak self] in
@@ -312,7 +322,8 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
                             }
                             let limited = result.truncated == true || count >= 200
                             self.observations.append(.init(table: table, column: name, state: count > 0 ? .matched : limited ? .limited : .checked,
-                                returnedRows: count, limited: limited, notice: result.displayNotice, predicate: predicate))
+                                returnedRows: count, limited: limited, notice: result.displayNotice, predicate: predicate,
+                                duckDBMatch: result.duckdbSearchMatch))
                             self.tableReports[tableIndex].checkedColumns += 1
                         } catch {
                             try self.requireCurrent(token)
@@ -335,8 +346,17 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     }
 
     func openMatch(_ match: DatabaseSearchObservation) async {
-        guard canOpenMatches, match.hasMatches, observations.contains(where: { $0.id == match.id }) else { return }
-        await open(match)
+        guard let original = observations.first(where: { $0.id == match.id }), canOpenMatch(original) else { return }
+        if profile.engine == .duckdb {
+            await perform { token in
+                try self.requireCurrent(token)
+                self.openedMatches.insert(original.id)
+                try await self.open(original)
+            }
+        } else {
+            do { try await open(original) }
+            catch { self.error = error.localizedDescription }
+        }
     }
 
     private func matchCount(_ result: BackendMessage, column: String, query: DatabaseSearchQuery) throws -> Int {
@@ -388,7 +408,8 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         if sessionID == nil {
             let (opened, supported) = try await connect()
             do { try requireCurrent(token) } catch { _ = try? await send(.disconnect(sessionId: opened)); throw error }
-            if profile.engine == .duckdb, Set(supported) != DuckDBValueSearchAdmission.ownerCapabilities {
+            if profile.engine == .duckdb, ![DuckDBValueSearchAdmission.ownerCapabilities,
+                DuckDBValueSearchAdmission.reopenOwnerCapabilities].contains(Set(supported)) {
                 _ = try? await send(.disconnect(sessionId: opened))
                 throw DatabaseSearchFailure("The helper does not support a dedicated DuckDB search connection.")
             }
@@ -431,6 +452,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     func helperDidFail() {
         guard !closed else { return }
         generation &+= 1; operation?.cancel(); deadline?.cancel(); cancelPreparation(); sessionID = nil
+        openedMatches.formUnion(observations.map(\.id))
         for index in tableReports.indices where ["Reading columns", "Searching"].contains(tableReports[index].state) {
             tableReports[index].state = "Connection lost"
         }

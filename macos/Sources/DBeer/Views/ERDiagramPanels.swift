@@ -446,6 +446,13 @@ struct ERDiagramInspector: View {
                     workspace.editLogicalRelationship(relationship)
                 }.controlHover().controlSize(.small)
             }
+            if selected, model.source(edge.source.profileID)?.engine == .duckdb {
+                Button("Open JOIN SQL") {
+                    Task { await workspace.openDuckDBERJoin(document, edge: edge) }
+                }.controlHover().controlSize(.small)
+                    .disabled(!workspace.canOpenDuckDBERJoin(document, edge: edge))
+                    .help("Open a SQL draft using the current DuckDB tables and verified integer columns.")
+            }
             if edge.kind == .declared {
                 Button("Edit Structure…") { Task { await workspace.openERStructure(document, action: .edit(edge.source)) } }
                     .controlHover().controlSize(.small)

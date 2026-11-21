@@ -258,7 +258,7 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBSchemaBundleCapability,
 						protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability, protocol.DuckDBTransferTargetCapability,
 						protocol.DuckDBBrowseFiltersCapability,
-						protocol.DuckDBDataComparisonCapability, protocol.DuckDBValueSearchCapability,
+						protocol.DuckDBDataComparisonCapability, protocol.DuckDBValueSearchCapability, protocol.DuckDBSearchMatchOpenCapability,
 						protocol.DuckDBCatalogMetadataCapability, protocol.DuckDBIndexCatalogCapability, protocol.DuckDBSchemaWatchCapability,
 						protocol.DuckDBFreshSampleCapability)
 				}

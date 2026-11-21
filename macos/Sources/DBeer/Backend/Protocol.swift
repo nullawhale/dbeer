@@ -61,6 +61,8 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     var duckdb: DuckDBSettings?
     var duckdbFileIdentity: DuckDBAgentFileIdentity?
     var duckdbSchemaWatchSource: String?
+    var duckdbSearchMatches: Bool?
+    var duckdbSearchMatchOpen: String?
 
     init(host: String, port: Int, database: String, user: String, password: String,
          sslMode: String, sslRootCert: String? = nil, engine: DatabaseEngine = .postgresql,
@@ -87,7 +89,7 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite, duckdb, duckdbFileIdentity, duckdbSchemaWatchSource
+        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite, duckdb, duckdbFileIdentity, duckdbSchemaWatchSource, duckdbSearchMatches, duckdbSearchMatchOpen
     }
 
     init(from decoder: Decoder) throws {
@@ -97,6 +99,8 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
         duckdb = try values.decodeIfPresent(DuckDBSettings.self, forKey: .duckdb)
         duckdbFileIdentity = try values.decodeIfPresent(DuckDBAgentFileIdentity.self, forKey: .duckdbFileIdentity)
         duckdbSchemaWatchSource = try values.decodeIfPresent(String.self, forKey: .duckdbSchemaWatchSource)
+        duckdbSearchMatches = try values.decodeIfPresent(Bool.self, forKey: .duckdbSearchMatches)
+        duckdbSearchMatchOpen = try values.decodeIfPresent(String.self, forKey: .duckdbSearchMatchOpen)
         mongodb = try values.decodeIfPresent(MongoDBSettings.self, forKey: .mongodb)
         ssh = try values.decodeIfPresent(SSHSettings.self, forKey: .ssh)
         engine = try values.decodeIfPresent(DatabaseEngine.self, forKey: .engine) ?? .postgresql
@@ -652,6 +656,7 @@ struct ResultColumn: Codable, Sendable, Equatable {
 /// A single wire reply; optional fields belong to the corresponding message type.
 /// `validate` enforces that a decoded reply has the required fields before use.
 struct BackendMessage: Codable, Sendable, Equatable {
+    var duckdbSearchMatch: String? = nil
     let type: String
     let requestId: String
     var protocolVersion: Int?
@@ -719,6 +724,11 @@ struct BackendMessage: Codable, Sendable, Equatable {
     @OptionalTransportPayload var tuningSetting: TuningSettingResult? = nil
 
     func validate() throws {
+        if let duckdbSearchMatch {
+            guard type == "query.result", DuckDBValueSearchAdmission.validMatchReceipt(duckdbSearchMatch) else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         // Keep phase frames separate from receive/hydrate on the worker stack.
         try validateTransportValues()
         try validateOperationSupport()

@@ -3,9 +3,36 @@ import Foundation
 enum DuckDBValueSearchAdmission {
     static let capability = "duckdbValueSearchV1"
     static let purpose = "valueSearch"
+    static let reopenCapability = "duckdbSearchMatchOpenV1"
     static let ownerCapabilities = DuckDBCatalogAdmission.capabilities.union([
         "catalog", "cancel", "serverReadOnly", "duckdbReadOnlyV1", "browseFilterTreeV1", NativeValue.capability, capability
     ])
+
+    static let reopenOwnerCapabilities = ownerCapabilities.union([reopenCapability])
+
+    static func validMatchReceipt(_ receipt: String) -> Bool {
+        receipt.utf8.count == 64 && receipt.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    static func authorizesMatch(_ reply: BackendMessage, request: CatalogRequest) -> Bool {
+        guard let expression = request.filterExpression, let condition = expression.condition, let chosen = condition.value,
+              let key = Int64(chosen), String(key) == chosen, condition.operator == "eq",
+              let receipt = reply.duckdbSearchMatch, validMatchReceipt(receipt), reply.truncated != true, reply.rowCount == 1,
+              reply.displayedRowCount == 1 else { return false }
+        return count(reply, column: condition.column, nativeType: "BIGINT", predicate: expression) == 1
+    }
+
+    static func retainsMatch(_ reply: BackendMessage, filter: CatalogFilter) -> Bool {
+        guard let expected = filter.value, let columns = reply.columns,
+              let index = columns.firstIndex(where: { $0.name.utf8.elementsEqual(filter.column.utf8) }),
+              columns[index].nativeType == "BIGINT", columns[index].engine == .duckdb,
+              reply.type == "query.result", reply.transactionStatus == .idle, reply.connected != false,
+              reply.source == nil, reply.duckdbSearchMatch == nil, reply.nextCursor == nil,
+              reply.truncated != true, reply.rowCount == 1, reply.displayedRowCount == 1,
+              let rows = reply.rows, rows.count == 1, rows[0].count == columns.count, rows[0][index] == expected,
+              let typed = reply.nativeValues, typed.count == 1, typed[0].count == columns.count else { return false }
+        return typed[0][index].kind == "integer" && typed[0][index].value == expected
+    }
 
     static func allows(_ profile: SavedConnection) -> Bool {
         profile.engine != .duckdb || profile.settings(password: "").hasValidNativeFields && profile.duckdb?.reviewedWrites == false

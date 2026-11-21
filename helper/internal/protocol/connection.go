@@ -15,6 +15,19 @@ func (connection Connection) CassandraConsistency() string {
 }
 
 func (connection Connection) Valid() bool {
+	if connection.DuckDBSearchMatches || connection.DuckDBSearchMatchOpen != "" {
+		if connection.DatabaseEngine() != "duckdb" || connection.DuckDB == nil || connection.DuckDB.ReviewedWrites ||
+			connection.DuckDBFileIdentity != nil || connection.Policy == nil || !connection.Policy.ReadOnly {
+			return false
+		}
+		if connection.DuckDBSearchMatches {
+			if connection.SessionPurpose != DuckDBValueSearchPurpose || connection.DuckDBSearchMatchOpen != "" {
+				return false
+			}
+		} else if connection.SessionPurpose != "" || !ValidDuckDBSearchMatchReceipt(connection.DuckDBSearchMatchOpen) {
+			return false
+		}
+	}
 	if connection.SessionPurpose == DuckDBSchemaWatchPurpose {
 		if connection.DatabaseEngine() != "duckdb" || !ValidID(connection.DuckDBSchemaWatchSource) {
 			return false

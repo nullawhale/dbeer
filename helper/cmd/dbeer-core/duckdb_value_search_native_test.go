@@ -33,6 +33,10 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 			(4, '', system.main.from_hex(''), NULL, NULL);
 		CREATE TABLE abundant(id BIGINT);
 		INSERT INTO abundant SELECT 7 FROM system.main.range(201);
+		CREATE TABLE keyed(id BIGINT PRIMARY KEY, shadow BIGINT, payload VARCHAR);
+		INSERT INTO keyed VALUES (-9223372036854775808,-9223372036854775808,'original'),(7,8,'other');
+		CREATE TABLE compound(id BIGINT, pair BIGINT, PRIMARY KEY(id,pair));
+		INSERT INTO compound VALUES (-9223372036854775808,7);
 		CREATE VIEW choices_view AS SELECT id FROM choices;
 		CHECKPOINT`); err != nil {
 		t.Fatal(err)
@@ -198,7 +202,8 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	if read().Type != "query.started" {
 		t.Fatal("DuckDB table inventory did not start")
 	}
-	if result := read(); result.Type != "query.result" || result.RowCount != 2 {
+	if result := read(); result.Type != "query.result" || result.RowCount != 4 || len(result.Rows) != 4 ||
+		slices.ContainsFunc(result.Rows, func(row []*string) bool { return len(row) != 5 || row[1] == nil || *row[1] != "table" }) {
 		t.Fatal("DuckDB search table inventory included a non-table")
 	}
 	for index, test := range []struct {
@@ -243,6 +248,57 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	}
 	if result := read(); result.Type != "query.result" || result.RowCount != 200 || len(result.NativeValues) != 200 {
 		t.Fatal("DuckDB search did not enforce the 200-row observation limit")
+	}
+	connection.DuckDBSearchMatches = true
+	send(protocol.Command{Type: "connect", RequestID: "search-match-owner", Connection: &connection})
+	matchOwner := read()
+	if matchOwner.Type != "connect.result" || !slices.Contains(matchOwner.Capabilities, protocol.DuckDBSearchMatchOpenCapability) {
+		t.Fatal("same native read-only instance did not offer reviewed re-open", matchOwner.Message)
+	}
+	findExact := func(id, table, column string) protocol.Response {
+		t.Helper()
+		key := "-9223372036854775808"
+		command := browse(id, table, column, "eq", &key)
+		command.SessionID = matchOwner.SessionID
+		send(command)
+		if read().Type != "query.started" {
+			t.Fatal("original search did not start")
+		}
+		result := read()
+		if result.Type != "query.result" || result.RowCount != 1 || result.SessionID != matchOwner.SessionID {
+			t.Fatal("the exact current observation did not settle", result.Message)
+		}
+		return result
+	}
+	original := findExact("key-match", "keyed", "id")
+	if !protocol.ValidDuckDBSearchMatchReceipt(original.DuckDBSearchMatch) ||
+		findExact("not-pk", "keyed", "shadow").DuckDBSearchMatch != "" ||
+		findExact("composite", "compound", "id").DuckDBSearchMatch != "" ||
+		findExact("keyless", "choices", "id").DuckDBSearchMatch != "" {
+		t.Fatal("exact match authority was issued outside the native singleton primary-key scope")
+	}
+	reopen := connection
+	reopen.SessionPurpose, reopen.DuckDBSearchMatches, reopen.DuckDBSearchMatchOpen = "", false, original.DuckDBSearchMatch
+	send(protocol.Command{Type: "connect", RequestID: "open-original-match", Connection: &reopen})
+	target := read()
+	if target.Type != "connect.result" || target.SessionID == matchOwner.SessionID ||
+		!slices.Contains(target.Capabilities, protocol.DuckDBBrowseCapability) ||
+		slices.Contains(target.Capabilities, protocol.DuckDBValueSearchCapability) ||
+		slices.Contains(target.Capabilities, protocol.DuckDBReviewedWriteCapability) {
+		t.Fatal("reopen did not create an independent ordinary read-only connection", target.Message)
+	}
+	key := "-9223372036854775808"
+	guarded := browse("original-result", "keyed", "id", "eq", &key)
+	guarded.SessionID = target.SessionID
+	send(guarded)
+	if started, result := read(), read(); started.Type != "query.started" || result.Type != "query.result" ||
+		result.SessionID != target.SessionID || len(result.NativeValues) != 1 || len(result.Columns) != 3 ||
+		*result.NativeValues[0][2].Value != "original" || result.DuckDBSearchMatch != "" {
+		t.Fatal("ordinary result lost original read-only match")
+	}
+	send(protocol.Command{Type: "connect", RequestID: "replay", Connection: &reopen})
+	if result := read(); result.Type != "error" || result.Category != "conflict" {
+		t.Fatal("a consumed original receipt was replayed")
 	}
 	send(protocol.Command{Type: "shutdown", RequestID: "shutdown"})
 	if read().Type != "shutdown.ack" || <-ended != nil {

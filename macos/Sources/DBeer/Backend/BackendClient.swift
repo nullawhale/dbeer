@@ -105,6 +105,7 @@ actor BackendClient {
     private var isDuckDBLogicalRestoreWorker: Bool { arguments == [DuckDBLogicalRestoreProtocol.workerArgument] }
     private var duckDBReadOnlySupported = false
     private var duckDBValueSearchSupported = false
+    private var duckDBSearchMatchOpenSupported = false
     private var duckDBReviewedWritesSupported = false
     private var duckDBStructureCreateSupported = false
     private var duckDBARTIndexSupported = false
@@ -1018,6 +1019,8 @@ actor BackendClient {
     func supportsTableImport() -> Bool { tableImportSupported }
     func supportsSessionMonitor() -> Bool { sessionMonitorSupported }
     func supportsSchemaObservation() -> Bool { schemaObservationSupported }
+    func supportsDuckDBSearchMatchOpen() -> Bool { duckDBValueSearchSupported && duckDBSearchMatchOpenSupported }
+
     func supportsDuckDBSchemaWatch() -> Bool { schemaObservationSupported && duckDBSchemaWatchSupported }
     func supportsDatabaseTools() -> Bool { databaseToolsSupported }
     func supportsDataTransfer() -> Bool { dataTransferSupported }
@@ -1625,6 +1628,12 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
+        if let connection = command.connection, connection.duckdbSearchMatches != nil || connection.duckdbSearchMatchOpen != nil {
+            guard supportsDuckDBSearchMatchOpen(), connection.hasValidNativeFields,
+                  command == BackendCommand(type: "connect", requestId: command.requestId, connection: connection) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
         if let connection = command.connection, connection.duckdbFileIdentity != nil {
             guard command.type == "connect", connection.engine == .duckdb, connection.hasValidNativeFields,
                   command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
@@ -1894,10 +1903,12 @@ actor BackendClient {
                 capabilities == scope.dedicatedCapabilities && reply.transactionStatus == .idle && reply.explainSupport == nil
         }
         if connection?.sessionPurpose == DuckDBValueSearchAdmission.purpose {
+            let offersReopen = capabilities.contains(DuckDBValueSearchAdmission.reopenCapability)
+            let expected = offersReopen ? DuckDBValueSearchAdmission.reopenOwnerCapabilities : DuckDBValueSearchAdmission.ownerCapabilities
             return duckDBValueSearchSupported && duckDBReadOnlySupported && nativeResultValuesSupported &&
                 !reviewedWrites && !expectsAgentIdentity && connection?.policy.readOnly == true &&
-                reply.capabilities?.count == DuckDBValueSearchAdmission.ownerCapabilities.count &&
-                capabilities == DuckDBValueSearchAdmission.ownerCapabilities && reply.transactionStatus == .idle &&
+                (!offersReopen || supportsDuckDBSearchMatchOpen() && connection?.duckdbSearchMatches == true) &&
+                reply.capabilities?.count == expected.count && capabilities == expected && reply.transactionStatus == .idle &&
                 reply.explainSupport == nil && DuckDBCatalogAdmission.capabilities.isSubset(of: duckDBCatalogCapabilities)
         }
         if connection?.sessionPurpose == DuckDBSchemaWatchAdmission.purpose {
@@ -1914,7 +1925,7 @@ actor BackendClient {
         let ordinaryManaged = reviewedWrites && !expectsAgentIdentity &&
             connection?.sessionPurpose == nil && connection?.policy.readOnly == false && reply.transactionStatus == .idle
         return !capabilities.contains(DuckDBSchemaWatchAdmission.capability) &&
-            !capabilities.contains(DuckDBValueSearchAdmission.capability) &&
+            !capabilities.contains(DuckDBValueSearchAdmission.capability) && !capabilities.contains(DuckDBValueSearchAdmission.reopenCapability) &&
             (!boundQueries || queryParametersSupported && ordinaryReadOnly) &&
             (!boundPlans || boundQueries && explains && explainParametersSupported) &&
             (!workingCopy || ordinaryReadOnly && explains && duckDBWorkingCopyExplainSupported) &&
@@ -2252,6 +2263,7 @@ actor BackendClient {
             duckDBLogicalBackupSupported = reply.capabilities?.contains(DuckDBBackupKind.logical.capability) == true
             duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
             duckDBValueSearchSupported = reply.capabilities?.contains(DuckDBValueSearchAdmission.capability) == true
+            duckDBSearchMatchOpenSupported = reply.capabilities?.contains(DuckDBValueSearchAdmission.reopenCapability) == true
             duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
             duckDBStructureCreateSupported = reply.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true
             duckDBARTIndexSupported = reply.capabilities?.contains(DuckDBARTIndexAdmission.capability) == true
@@ -2581,6 +2593,14 @@ actor BackendClient {
                   let values = reply.nativeValues, values.count == rows.count,
                   values.allSatisfy({ $0.count == 1 && ($0[0].kind == "null" || $0[0].kind == valueKind) }),
                   reply.resultSets == nil, reply.source == nil, reply.nextCursor == nil, reply.sql == nil else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if reply.duckdbSearchMatch != nil {
+            guard request.started, let session = command.sessionId,
+                  sessionCapabilities[session]?.contains(DuckDBValueSearchAdmission.reopenCapability) == true,
+                  let request = command.catalog, request.kind == "browse",
+                  DuckDBValueSearchAdmission.authorizesMatch(reply, request: request) else {
                 throw BackendTransportError(.invalidMessage)
             }
         }
