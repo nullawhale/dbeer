@@ -1,8 +1,8 @@
 import Combine
 import Foundation
 
-/// A fresh, bounded first-N browse sample. This owner never borrows a SQL-tab
-/// connection and never turns a sample into a claim about the entire table.
+/// A fresh, bounded first-N sample. DuckDB uses the original table owner
+/// and other adapters read through a separate readonly connection.
 @MainActor
 final class GridProfileServerModel: ObservableObject, Identifiable {
     let id = UUID()
@@ -15,6 +15,7 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
     @Published private(set) var notice: String?
     @Published private(set) var isBusy = false
     @Published private(set) var rowsCaptured = 0
+    private let duckDBSourceQueryID: String?
     private let connect: @MainActor () async throws -> String
     private let send: @MainActor (BackendCommand) async throws -> BackendMessage
     private let isCurrent: @MainActor () -> Bool
@@ -33,7 +34,7 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
     private var stopped = false
     private var deadlineReached = false
 
-    init(table: TableReference, column: ResultColumn, engine: DatabaseEngine,
+    init(table: TableReference, column: ResultColumn, engine: DatabaseEngine, duckDBSourceQueryID: String? = nil,
          connect: @escaping @MainActor () async throws -> String,
          send: @escaping @MainActor (BackendCommand) async throws -> BackendMessage,
          isCurrent: @escaping @MainActor () -> Bool,
@@ -42,7 +43,7 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
          cancelPreparation: @escaping @MainActor () -> Void = {},
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          calculate: @escaping @Sendable (GridProfileInput) throws -> GridProfileReport = { try GridDataProfiler.profile($0) }) {
-        self.table = table; self.column = column; self.engine = engine
+        self.table = table; self.column = column; self.engine = engine; self.duckDBSourceQueryID = duckDBSourceQueryID
         self.connect = connect; self.send = send; self.isCurrent = isCurrent
         self.canStart = canStart; self.didClose = didClose
         self.cancelPreparation = cancelPreparation; self.sleep = sleep; self.calculate = calculate
@@ -52,13 +53,25 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
     var isClosed: Bool { closed }
     var canStartAction: Bool { !closed && !isBusy && canStart() && isCurrent() }
 
+    var rowChoices: [Int] { duckDBSourceQueryID != nil ? [200, 1_000] : [200, 1_000, 5_000, 10_000] }
+    var timeoutChoices: [Int] { duckDBSourceQueryID != nil ? [15, 30] : [15, 30, 60, 300] }
+    var captureDescription: String {
+        if duckDBSourceQueryID != nil {
+            return "The original DuckDB connection reads one column in a bounded read-only snapshot. The capture uses primary-key order when available and scan order otherwise, without this tab’s filters or sorting. Typed values are capped at 4 MiB."
+        }
+        return "A new readonly connection reads committed table rows independently from SQL-tab transactions. Capture is capped at 8 MiB of selected values in pages of at most 200 rows. Rows use the adapter’s default browser ordering without this tab’s filters, relationship restrictions or custom sorting, and may change between pages."
+    }
+
     func capture() async {
         guard !closed, !isBusy else { return }
         guard canStart() else { notice = "Finish the pending workspace action before starting another sample."; return }
         guard isCurrent() else { notice = "The source context changed. Open a fresh profile from its table view."; return }
-        guard [.postgresql, .mysql, .mariadb, .sqlite].contains(engine), (1...GridProfileLimits.maximumSampleRows).contains(rowLimit),
-              (15...300).contains(timeoutSeconds) else {
-            notice = "Choose 1–10,000 sample rows and a deadline from 15 to 300 seconds on PostgreSQL, MySQL, MariaDB or SQLite."
+        let duckDB = engine == .duckdb && duckDBSourceQueryID != nil
+        let rowCeiling = duckDB ? DuckDBCatalogAdmission.sampleRowLimit : GridProfileLimits.maximumSampleRows
+        let maxSeconds = duckDB ? 30 : 300
+        guard duckDB || [.postgresql, .mysql, .mariadb, .sqlite].contains(engine),
+              (1...rowCeiling).contains(rowLimit), (15...maxSeconds).contains(timeoutSeconds) else {
+            notice = "Choose 1–\(rowCeiling.formatted()) sample rows and a deadline from 15 to \(maxSeconds) seconds on a supported table."
             return
         }
         generation &+= 1
@@ -105,9 +118,18 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
                 try requireCurrent(token)
                 let query = UUID().uuidString
                 queryID = query
-                let response = try await send(.catalog(sessionId: opened, queryId: query,
-                    request: .init(kind: "browse", schema: table.schema, object: table.name, objectKind: table.kind,
-                        page: cursor == nil ? page : nil, cursor: cursor)))
+                let command: BackendCommand
+                if let duckDBSourceQueryID {
+                    command = .duckDBProfileSample(sessionId: opened, queryId: query,
+                        request: .init(kind: DuckDBCatalogAdmission.sampleKind, schema: table.schema, object: table.name,
+                            objectKind: table.kind, duckDBProfileSample: .init(sourceQueryId: duckDBSourceQueryID,
+                                column: column.name, rowLimit: maximumRows)))
+                } else {
+                    command = .catalog(sessionId: opened, queryId: query,
+                        request: .init(kind: "browse", schema: table.schema, object: table.name, objectKind: table.kind,
+                            page: cursor == nil ? page : nil, cursor: cursor))
+                }
+                let response = try await send(command)
                 queryID = nil
                 try requireCurrent(token)
                 guard response.type == "query.result", response.sessionId == opened, response.queryId == query,
@@ -122,7 +144,8 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
                     throw GridProfileFailure("The sample returned invalid native-value evidence.")
                 }
                 let isNative = response.nativeValues != nil
-                guard nativeMode == nil || nativeMode == isNative else {
+                guard duckDBSourceQueryID == nil || isNative && columns.count == 1 && rows.count <= maximumRows && response.nextCursor == nil,
+                      nativeMode == nil || nativeMode == isNative else {
                     throw GridProfileFailure("The sample changed its captured native-value format between pages.")
                 }
                 nativeMode = isNative
@@ -130,14 +153,14 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
                 let encoded = try headerEncoder.encode(columns)
                 if let headers, headers != encoded { throw GridProfileFailure("Column metadata changed between sample pages.") }
                 headers = encoded
-                if sampledColumn == nil { sampledColumn = columns[ordinal]; sampledOrdinal = ordinal }
+                if sampledColumn == nil { sampledColumn = columns[ordinal]; sampledOrdinal = duckDBSourceQueryID == nil ? ordinal : column.index }
                 let remaining = maximumRows - rowsCaptured
                 let take = min(remaining, rows.count)
                 if take > 0 {
                     let selected = try ResultCopy.selection(columns: columns, rows: rows, sqliteValues: response.sqliteValues, nativeValues: response.nativeValues,
                         rowIndices: Array(0..<take), columnIndices: [ordinal])
                     if capturedValues.isEmpty {
-                        sampledColumn = selected.columns[0]; sampledOrdinal = selected.sourceColumnIndices[0]
+                        sampledColumn = selected.columns[0]; sampledOrdinal = duckDBSourceQueryID == nil ? selected.sourceColumnIndices[0] : column.index
                     }
                     var nextBytes = 0
                     var nextNativeBudget = nativeBudget
@@ -161,6 +184,7 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
                 }
                 if let warning = response.displayNotice, !warning.isEmpty { notes.append(warning); partial = true }
                 if response.truncated == true { partial = true; break }
+                if duckDBSourceQueryID != nil { break }
                 if rowsCaptured >= maximumRows {
                     partial = rows.count >= take
                     break
@@ -176,11 +200,13 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
         } catch {
             partial = true
             if deadlineReached { notes.append("The sample deadline was reached.") }
-            else if stopped || error is CancellationError { notes.append("Capture stopped; only completed pages are included.") }
+            else if stopped || error is CancellationError {
+                notes.append(duckDBSourceQueryID != nil ? "Capture stopped before a complete snapshot was received." : "Capture stopped; only completed pages are included.")
+            }
             else { notes.append(error.localizedDescription) }
         }
         deadline?.cancel(); deadline = nil; queryID = nil
-        if let sessionID { _ = try? await send(.disconnect(sessionId: sessionID)) }
+        if duckDBSourceQueryID == nil, let sessionID { _ = try? await send(.disconnect(sessionId: sessionID)) }
         sessionID = nil
         guard generation == token, !closed else { isBusy = false; return }
         if !isCurrent() { partial = true; notes.append("The source binding changed. This report describes the earlier captured context.") }
@@ -188,8 +214,11 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
             let accumulated = ResultClipboardPayload(version: capturedNative == nil ? 1 : 2, columns: [sampledColumn],
                 sourceRows: Array(capturedValues.indices), sourceColumnIndices: [sampledOrdinal], values: capturedValues,
                 sqliteValues: capturedSQLite, nativeValues: capturedNative)
+            let observation = duckDBSourceQueryID != nil
+                ? "\(rowsCaptured) rows observed. " + captureDescription
+                : "\(rowsCaptured) rows observed on a separate readonly connection. Capture is capped at 8 MiB of selected values (4 MiB for typed native evidence) and uses pages of at most 200 rows. Rows use the adapter's default table-browser ordering, without this tab's filters, relationship restrictions or custom sorting. The sample is best effort across pages and reads visible committed data independently from SQL-tab transactions."
             let scope = GridProfileScope(title: "First \(maximumRows) rows · \(table.schema).\(table.name) · \(column.name)",
-                notice: "\(rowsCaptured) rows observed on a separate readonly connection. Capture is capped at 8 MiB of selected values (4 MiB for typed native evidence) and uses pages of at most 200 rows. Rows use the adapter's default table-browser ordering, without this tab's filters, relationship restrictions or custom sorting. The sample is best effort across pages and reads visible committed data independently from SQL-tab transactions. " + notes.joined(separator: " "),
+                notice: ([observation] + notes).joined(separator: " "),
                 partial: partial, capturedAt: started, completedAt: .now)
             do {
                 let input = GridProfileInput(payload: accumulated, scope: scope)
@@ -229,7 +258,7 @@ final class GridProfileServerModel: ObservableObject, Identifiable {
         closed = true; generation &+= 1
         await stop()
         await operation?.value; operation = nil
-        if let sessionID { _ = try? await send(.disconnect(sessionId: sessionID)) }
+        if duckDBSourceQueryID == nil, let sessionID { _ = try? await send(.disconnect(sessionId: sessionID)) }
         sessionID = nil; report = nil
         didClose(id)
     }

@@ -252,6 +252,10 @@ struct AppCommandInvocation {
         guard workspace.sqlLibraryExecutionNotice(for: document) == nil else { return false }
         // Invalid SQL remains launchable so the normal parser diagnostic appears.
         let fragment = workspace.executionFragment(document, script: command == .runScript)
+        if command.workingCopyExplainMode != nil {
+            guard let fragment, !document.queryResultSelectionLocked else { return false }
+            return workspace.canExplainOnDuckDBWorkingCopy(document, fragment: fragment)
+        }
         return fragment.map { !$0.sourceSQL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
     }
 
@@ -336,7 +340,9 @@ struct AppCommandInvocation {
             }
         }
         let capturedProfile = workspace.library.savedConnections.first { $0.id == document.profileID }
-        let capturedExplainBinding = [.explain, .explainAnalyze].contains(command) ? capturedProfile.flatMap(ExplainProfileBinding.init) : nil
+        let isExplain = [.explain, .explainAnalyze].contains(command) || command.workingCopyExplainMode != nil
+        let capturedExplainBinding = isExplain ? capturedProfile.flatMap(ExplainProfileBinding.init) : nil
+        let capturedWorkingCopyOwner = command.workingCopyExplainMode == nil ? nil : document.runtime?.sessionId
         let invocation = AppCommandInvocation(command: command, documentID: document.id, documentText: document.text,
             profile: capturedProfile, explainProfileBinding: capturedExplainBinding,
             fragment: document.table == nil && command != .stop ? workspace.executionFragment(document, script: command == .runScript) : nil,
@@ -344,7 +350,7 @@ struct AppCommandInvocation {
         let capturedExplainSelections = workspace.editorState.selections(for: document.id, fallback: document.selection)
         let handler = gridHandlers[command]
         return Task { [workspace, invocationHandler] in
-            if [.explain, .explainAnalyze].contains(command),
+            if isExplain,
                !invocation.matchesExplainProfile(workspace.library.savedConnections.first { $0.id == document.profileID }) { return }
             if let invocationHandler { await invocationHandler(invocation); return }
             // Tab switches after the click do not retarget the operation.
@@ -364,6 +370,10 @@ struct AppCommandInvocation {
             } else if [.explain, .explainAnalyze].contains(command) {
                 workspace.beginExplainSelection(document, mode: command == .explainAnalyze ? .analyze : .plan,
                     selections: capturedExplainSelections, profileBinding: invocation.explainProfileBinding)
+            } else if let mode = command.workingCopyExplainMode, let fragment = invocation.fragment,
+                      let capturedWorkingCopyOwner, document.runtime?.sessionId == capturedWorkingCopyOwner {
+                await workspace.explainResolved(document, fragment: fragment, mode: mode,
+                    profileBinding: invocation.explainProfileBinding, workingCopy: true)
             } else if command == .runScript, let fragment = invocation.fragment {
                 await workspace.runResolved(document, fragment: fragment, script: true)
             } else if let format = command.runToFileFormat {

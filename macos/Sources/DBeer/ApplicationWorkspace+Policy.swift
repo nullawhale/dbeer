@@ -9,6 +9,7 @@ extension ApplicationWorkspace {
               assessment.policy == profile.policy, reply.sessionId == sessionID,
               zip(operations, assessment.operations).allSatisfy({ operation, assessed in
                   if let explain = operation.explain { return assessed.explain?.mode == explain.mode && assessed.explain?.valid == true && assessed.explain?.support.engine == profile.engine && assessed.explain?.options == explain.options &&
+                      assessed.explain?.duckDBWorkingCopy == explain.workingCopyStatement &&
                       (explain.writeIntent == nil || assessed.explain?.dml != nil && assessed.kind != "read") }
                   if let setting = operation.tuningSetting {
                       return assessed.explain == nil && assessed.tuningSetting?.sql == TuningTransportAdmission.settingSQL(setting.valueKiB) &&

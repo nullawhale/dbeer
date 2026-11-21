@@ -19,12 +19,35 @@ const (
 
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 const DuckDBExplainCapability = "duckdbExplainV1"
+const DuckDBWorkingCopyExplainCapability = "duckdbWorkingCopyExplainV1"
 const DuckDBStructureCreateCapability = "duckdbStructureCreateV1"
 const DuckDBARTIndexCreateCapability = "duckdbARTIndexCreateV1"
 const DuckDBARTIndexPurpose = "duckdbARTIndex"
 const DuckDBRunToFileCapability = "duckdbRunToFileV1"
 const DuckDBParquetRunToFileCapability = "duckdbParquetRunToFileV1"
 const DuckDBBrowseFiltersCapability = "duckdbBrowseFiltersV1"
+const DuckDBFreshSampleCapability = "duckdbFreshSampleV1"
+const DuckDBFreshSampleCatalogKind = "duckdbProfileSample"
+const DuckDBFreshSampleMaxRows = 1000
+
+type DuckDBProfileSampleRequest struct {
+	SourceQueryID string `json:"sourceQueryId"`
+	Column        string `json:"column"`
+	RowLimit      int    `json:"rowLimit"`
+}
+
+func (sample DuckDBProfileSampleRequest) Valid() bool {
+	return ValidID(sample.SourceQueryID) && !strings.ContainsRune(sample.SourceQueryID, 0) &&
+		sample.Column != "" && len(sample.Column) <= 1024 && utf8.ValidString(sample.Column) && !strings.ContainsRune(sample.Column, 0) &&
+		sample.RowLimit >= 1 && sample.RowLimit <= DuckDBFreshSampleMaxRows
+}
+
+func (c Command) ValidDuckDBProfileSample() bool {
+	return c.Type == "catalog" && c.Catalog != nil && c.Catalog.Kind == DuckDBFreshSampleCatalogKind && c.Catalog.Valid() &&
+		ValidID(c.SessionID) && ValidID(c.QueryID) && c.QueryID != c.Catalog.DuckDBProfileSample.SourceQueryID &&
+		c.ResultValues == NativeResultValuesFormat && !c.Stream && c.SQL == "" && c.Parameters == nil && c.Export == nil
+}
+
 const DuckDBIndexCatalogCapability = "duckdbIndexCatalogV1"
 const DuckDBBrowseFilterValueBytes = 1 << 20
 const DuckDBSchemaComparisonCapability = "duckdbSchemaComparisonV1"

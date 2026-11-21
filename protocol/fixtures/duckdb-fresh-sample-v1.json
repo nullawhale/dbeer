@@ -1,0 +1,22 @@
+{
+  "version": 6,
+  "capability": "duckdbFreshSampleV1",
+  "command": {
+    "type": "catalog",
+    "requestId": "fresh-request",
+    "sessionId": "original-owner",
+    "queryId": "fresh-query",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "duckdbProfileSample",
+      "schema": "main",
+      "object": "sampled",
+      "objectKind": "table",
+      "duckdbProfileSample": {
+        "sourceQueryId": "original-browse",
+        "column": "exact\"dec",
+        "rowLimit": 2
+      }
+    }
+  }
+}

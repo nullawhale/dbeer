@@ -86,14 +86,16 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBValueSearchCapability) {
+	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBValueSearchCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBFreshSampleCapability) {
 		t.Fatal("native helper did not advertise value search")
 	}
 	connection := protocol.Connection{Engine: "duckdb", SSLMode: "disable",
 		DuckDB: &protocol.DuckDBSettings{Path: path}, Policy: &protocol.ExecutionPolicy{Environment: "unspecified", ReadOnly: true}}
 	send(protocol.Command{Type: "connect", RequestID: "ordinary", Connection: &connection})
 	ordinary := read()
-	if ordinary.Type != "connect.result" || slices.Contains(ordinary.Capabilities, protocol.DuckDBValueSearchCapability) {
+	if ordinary.Type != "connect.result" || slices.Contains(ordinary.Capabilities, protocol.DuckDBValueSearchCapability) ||
+		!slices.Contains(ordinary.Capabilities, protocol.DuckDBFreshSampleCapability) {
 		t.Fatalf("ordinary DuckDB owner result: %s, %s, %s, %v", ordinary.Type, ordinary.Category, ordinary.Message, ordinary.Capabilities)
 	}
 	connection.SessionPurpose = protocol.DuckDBValueSearchPurpose
@@ -105,6 +107,29 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	if owner.Type != "connect.result" || owner.SessionID == ordinary.SessionID || owner.TransactionStatus != "idle" ||
 		!reflect.DeepEqual(owner.Capabilities, wantCaps) {
 		t.Fatalf("DuckDB search owner scope drifted: %s, %v", owner.Type, owner.Capabilities)
+	}
+	send(protocol.Command{Type: "catalog", RequestID: "source-browse", SessionID: ordinary.SessionID, QueryID: "source-browse",
+		ResultValues: protocol.NativeResultValuesFormat, Catalog: &protocol.CatalogRequest{
+			Kind: "browse", Schema: "main", Object: "choices", ObjectKind: "table"}})
+	if started, result := read(), read(); started.Type != "query.started" || result.Type != "query.result" ||
+		result.SessionID != ordinary.SessionID || len(result.NativeValues) != 4 {
+		t.Fatal("ordinary stored table Browse failed")
+	}
+	sample := protocol.Command{Type: "catalog", RequestID: "dedicated-sample", SessionID: owner.SessionID, QueryID: "dedicated-sample",
+		ResultValues: protocol.NativeResultValuesFormat, Catalog: &protocol.CatalogRequest{
+			Kind: protocol.DuckDBFreshSampleCatalogKind, Schema: "main", Object: "choices", ObjectKind: "table",
+			DuckDBProfileSample: &protocol.DuckDBProfileSampleRequest{SourceQueryID: "source-browse", Column: "b", RowLimit: 2}}}
+	send(sample)
+	if refused := read(); refused.Type != "error" || refused.Category != "capability" || !refused.SQLNotExecuted {
+		t.Fatal("DuckDB search owner admitted a sample for an unrelated table owner")
+	}
+	sample.RequestID, sample.QueryID, sample.SessionID = "ordinary-sample", "ordinary-sample", ordinary.SessionID
+	send(sample)
+	if started, result := read(), read(); started.Type != "query.started" || result.Type != "query.result" ||
+		result.QueryID != sample.QueryID || result.SessionID != sample.SessionID || result.TransactionStatus != "idle" ||
+		len(result.NativeValues) != 2 || result.RowCount != 3 || !result.Truncated ||
+		len(result.Columns) != 1 || result.Columns[0].Name != "b" || result.Columns[0].NativeType != "BLOB" {
+		t.Fatal("ordinary keyless native sample lost its exact column or bounded receipt")
 	}
 	send(protocol.Command{Type: "execute", RequestID: "raw", SessionID: owner.SessionID, QueryID: "raw", SQL: "SELECT 1"})
 	if refused := read(); refused.Type != "error" || refused.Category != "capability" || !refused.SQLNotExecuted {

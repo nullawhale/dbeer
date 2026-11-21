@@ -4,7 +4,7 @@ import Foundation
 /// Explicit user artifacts retain only the SQL and evidence from the original
 /// Explain operation. Runtime ownership and connection settings are excluded.
 struct PlanArtifact: Codable, Equatable, Sendable, Identifiable {
-    static let currentVersion = 6
+    static let currentVersion = 7
     static let maximumBytes = 16 * 1_024 * 1_024
     var version = Self.currentVersion
     var id: UUID
@@ -20,6 +20,8 @@ struct PlanArtifact: Codable, Equatable, Sendable, Identifiable {
 
     var valid: Bool {
         (1...Self.currentVersion).contains(version) && request.context == nil && request.writeIntent == nil &&
+        (version >= 7 || request.duckDBWorkingCopy == nil && result.duckDBWorkingCopy == nil) &&
+        request.workingCopyStatement == result.duckDBWorkingCopy &&
         (version >= 6 || result.dml == nil && result.support.dml == nil) &&
         (version >= 5 || result.advancedMetrics == nil && result.nodes.allSatisfy { $0.advancedMetrics == nil }) &&
         (version >= 4 || request.options == nil && result.options == nil && result.format == nil && result.support.options == nil && result.support.analyzeUnavailableReason == nil && result.support.notices == nil &&
@@ -88,14 +90,19 @@ struct PlanArtifact: Codable, Equatable, Sendable, Identifiable {
               let version = fields["version"] as? Int, (1...currentVersion).contains(version),
               Set(fields.keys).isSubset(of: ["version", "id", "title", "capturedAt", "profileName", "environment", "sourceWasStale", "request", "result", "baselineName", "source"]),
               let request = fields["request"] as? [String: Any],
-              Set(request.keys).isSubset(of: version == 1 ? ["sql", "mode"] : version < 4 ? ["sql", "mode", "parameters", "planKind"] : ["sql", "mode", "parameters", "planKind", "options"]),
               version != 1 || fields["source"] == nil else { throw PlanArtifactError.invalid }
+        var allowedRequestKeys: Set<String> = ["sql", "mode"]
+        if version >= 2 { allowedRequestKeys.formUnion(["parameters", "planKind"]) }
+        if version >= 4 { allowedRequestKeys.insert("options") }
+        if version >= 7 { allowedRequestKeys.insert("duckDBWorkingCopy") }
+        guard Set(request.keys).isSubset(of: allowedRequestKeys) else { throw PlanArtifactError.invalid }
         guard let result = fields["result"] as? [String: Any],
               let support = result["support"] as? [String: Any],
               version >= 3 || result["engineDiagnostic"] == nil && support["diagnosticModel"] == nil else { throw PlanArtifactError.invalid }
         guard version >= 4 || request["options"] == nil && result["options"] == nil && result["format"] == nil &&
               support["options"] == nil && support["analyzeUnavailableReason"] == nil && support["notices"] == nil else { throw PlanArtifactError.invalid }
         guard version >= 6 || !result.keys.contains("dml") && !support.keys.contains("dml") else { throw PlanArtifactError.invalid }
+        guard version >= 7 || !result.keys.contains("duckDBWorkingCopy") else { throw PlanArtifactError.invalid }
         guard version >= 5 || result["advancedMetrics"] == nil &&
               (result["nodes"] as? [[String: Any]])?.allSatisfy({ $0["advancedMetrics"] == nil }) == true else { throw PlanArtifactError.invalid }
         if let source = fields["source"] {

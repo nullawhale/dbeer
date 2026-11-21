@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"os"
@@ -68,12 +69,24 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if hello := read(); hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBExplainCapability) {
+	if hello := read(); hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBExplainCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) {
 		t.Fatal("compiled native Explain did not negotiate")
 	}
 	send(protocol.Command{Type: "duckdb.create", RequestID: "create", Connection: &settings})
 	if read().Type != "duckdb.create.result" {
 		t.Fatal("explicit test file creation failed")
+	}
+	database, err := sql.Open("duckdb", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(t.Context(), "CREATE TABLE witness(id INTEGER PRIMARY KEY, payload BIGINT); INSERT INTO witness VALUES (1,7)"); err != nil {
+		database.Close()
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
 	}
 	before, err := os.ReadFile(path)
 	if err != nil {
@@ -83,6 +96,7 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	owner := read()
 	if owner.Type != "connect.result" || owner.Engine != "duckdb" || owner.ExplainSupport == nil || !owner.ExplainSupport.Valid() ||
 		!slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || !slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || !slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) ||
 		owner.TransactionStatus != "idle" {
 		t.Fatal("only the exact native read-only mode should be offered")
@@ -134,6 +148,122 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		if refusal := assess("blocked-"+strconv.Itoa(i), makeRequest(sql, "analyze")); refusal.Type != "error" || refusal.Assessment != nil {
 			t.Fatal("unsafe target acquired an Analyze review")
 		}
+	}
+	send(protocol.Command{Type: "connect", RequestID: "copy-same-file-peer", Connection: &settings})
+	sameFilePeer := read()
+	if sameFilePeer.Type != "connect.result" || sameFilePeer.SessionID == owner.SessionID ||
+		!slices.Contains(sameFilePeer.Capabilities, protocol.DuckDBReadOnlyCapability) ||
+		!slices.Contains(sameFilePeer.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) {
+		t.Fatal("ordinary profile and editor connections could not share the original file")
+	}
+	const copySQL = "UPDATE main.witness SET payload=-42 WHERE id=1 RETURNING id"
+	for _, sql := range []string{"SELECT 42", "WITH v AS (SELECT 1) INSERT INTO witness VALUES (2,9)",
+		"UPDATE witness SET payload=(WITH v AS (SELECT 1) SELECT * FROM v)", "EXPLAIN " + copySQL,
+		"UPDATE witness SET payload=?", copySQL + "; DELETE FROM witness"} {
+		request := makeRequest(sql, "analyze")
+		request.DuckDBWorkingCopy = true
+		if refusal := assess("copy-unsupported", request); refusal.Type != "error" || refusal.Assessment != nil {
+			t.Fatal("unscoped target acquired a working-copy approval")
+		}
+	}
+	for _, scope := range []string{"without-grant", "changed-sql", "changed-context", "changed-disposition", "changed-mode", "plan", "analyze"} {
+		mode := "analyze"
+		if scope == "plan" {
+			mode = "plan"
+		}
+		request := makeRequest(copySQL, mode)
+		request.DuckDBWorkingCopy = true
+		authorization := ""
+		if scope != "without-grant" {
+			review := assess("copy-"+scope, request)
+			decision, prefix := "confirm", "EXPLAIN (ANALYZE, FORMAT JSON)\n"
+			if mode == "plan" {
+				decision, prefix = "allow", "EXPLAIN (FORMAT JSON)\n"
+			}
+			if review.Type != "operation.assessment" || review.Assessment == nil || review.Assessment.Decision != decision ||
+				review.Assessment.Authorization == "" || len(review.Assessment.Operations) != 1 {
+				t.Fatal("working-copy approval lost the exact selected mode and disposition", scope, review.Type, review.Category)
+			}
+			op := review.Assessment.Operations[0]
+			if op.Kind != "read" || op.Explain == nil || op.Explain.DuckDBWorkingCopy != "update" ||
+				op.Explain.DML != nil || op.Explain.SQL != prefix+copySQL {
+				t.Fatal("working-copy preview did not retain the exact reviewed target", scope)
+			}
+			authorization = review.Assessment.Authorization
+		}
+		switch scope {
+		case "changed-sql":
+			request.SQL += " "
+			request.Context.RangeLength++
+		case "changed-context":
+			request.Context.ProfileID = "other"
+		case "changed-disposition":
+			request.DuckDBWorkingCopy = false
+		case "changed-mode":
+			request.Mode = "plan"
+		}
+		command := protocol.Command{Type: "explain.run", RequestID: "copy-run-" + scope, QueryID: "copy-query-" + scope,
+			SessionID: owner.SessionID, Explain: &request, Authorization: authorization}
+		send(command)
+		if scope != "plan" && scope != "analyze" {
+			if refusal := read(); refusal.Type != "error" || !refusal.SQLNotExecuted {
+				t.Fatal("a different or unapproved scope dispatched", scope)
+			}
+			continue
+		}
+		started, terminal := read(), read()
+		if started.Type != "query.started" || terminal.Type != "explain.result" || terminal.SessionID != owner.SessionID ||
+			terminal.Explain == nil || terminal.Explain.DuckDBWorkingCopy != "update" || terminal.Explain.Mode != mode ||
+			terminal.Explain.Status != "tree" || !terminal.Explain.Valid() || !terminal.SQLCompleted ||
+			terminal.ExplainDML != nil || terminal.OutcomeUnknown || terminal.TransactionStatus != "idle" {
+			t.Fatal("working-copy result did not keep scope or acknowledge the original idle owner", scope, terminal.Type, terminal.Category)
+		}
+		command.RequestID, command.QueryID = "copy-repeat-"+scope, "copy-repeat-query-"+scope
+		send(command)
+		if refusal := read(); refusal.Type != "error" || !refusal.SQLNotExecuted {
+			t.Fatal("a working-copy grant was replayed", scope)
+		}
+	}
+	send(protocol.Command{Type: "execute", RequestID: "copy-sibling-read", QueryID: "copy-sibling-query",
+		SessionID: sameFilePeer.SessionID, SQL: "SELECT payload FROM main.witness WHERE id=1",
+		ResultValues: protocol.NativeResultValuesFormat})
+	siblingStarted, siblingReceipt := read(), read()
+	if siblingStarted.Type != "query.started" || siblingReceipt.Type != "query.result" ||
+		siblingReceipt.SessionID != sameFilePeer.SessionID || len(siblingReceipt.Rows) != 1 ||
+		len(siblingReceipt.Rows[0]) != 1 || siblingReceipt.Rows[0][0] == nil || *siblingReceipt.Rows[0][0] != "7" {
+		t.Fatal("the still-connected profile owner did not retain its original value")
+	}
+	send(protocol.Command{Type: "disconnect", RequestID: "copy-close-same-file-peer", SessionID: sameFilePeer.SessionID})
+	if read().Type != "disconnect.ack" {
+		t.Fatal("same-file peer did not disconnect")
+	}
+
+	peerSettings := settings
+	peerSettings.DuckDB = &protocol.DuckDBSettings{Path: filepath.Join(t.TempDir(), "another.duckdb")}
+	send(protocol.Command{Type: "duckdb.create", RequestID: "copy-create-peer", Connection: &peerSettings})
+	if read().Type != "duckdb.create.result" {
+		t.Fatal("failed to create an independent source owner fixture")
+	}
+	send(protocol.Command{Type: "connect", RequestID: "copy-connect-peer", Connection: &peerSettings})
+	peer := read()
+	if peer.Type != "connect.result" || peer.SessionID == owner.SessionID {
+		t.Fatal("failed to open an independent ordinary owner")
+	}
+	foreign := makeRequest(copySQL, "analyze")
+	foreign.DuckDBWorkingCopy = true
+	foreignReview := assess("copy-cross-owner", foreign)
+	if foreignReview.Assessment == nil || foreignReview.Assessment.Authorization == "" {
+		t.Fatal("the original owner could not assess working-copy Explain")
+	}
+	foreign.Context.SessionID = peer.SessionID
+	send(protocol.Command{Type: "explain.run", RequestID: "copy-cross-owner", QueryID: "copy-cross-query",
+		SessionID: peer.SessionID, Explain: &foreign, Authorization: foreignReview.Assessment.Authorization})
+	if refused := read(); refused.Type != "error" || !refused.SQLNotExecuted {
+		t.Fatal("working-copy grant migrated to another selected file")
+	}
+	send(protocol.Command{Type: "disconnect", RequestID: "copy-close-peer", SessionID: peer.SessionID})
+	if read().Type != "disconnect.ack" {
+		t.Fatal("independent owner did not disconnect")
 	}
 	parameter := func(name, kind, value string) protocol.QueryParameter {
 		return protocol.QueryParameter{Name: name, Type: kind, Value: &value}
@@ -300,7 +430,8 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		send(protocol.Command{Type: "connect", RequestID: "owner-" + scope, Connection: &scoped})
 		owner = read()
 		if owner.Type != "connect.result" || owner.ExplainSupport != nil ||
-			slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) {
+			slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
+			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) {
 			t.Fatal("a scoped owner could not connect or was offered Explain")
 		}
 		scopeCapability := protocol.DuckDBReviewedWriteCapability
@@ -318,7 +449,8 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		if refusal := read(); refusal.Category != "capability" || !refusal.SQLNotExecuted {
 			t.Fatal("a nonordinary owner executed a typed query")
 		}
-		request := makeRequest(query, "analyze")
+		request := makeRequest(copySQL, "analyze")
+		request.DuckDBWorkingCopy = true
 		if refusal := assess("scoped-"+scope, request); refusal.Type != "error" || refusal.Category != "capability" || refusal.Assessment != nil {
 			t.Fatal("a scoped owner acquired an Explain review")
 		}

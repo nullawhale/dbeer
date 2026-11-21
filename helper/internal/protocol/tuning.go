@@ -60,10 +60,10 @@ type TuningSettingRequest struct {
 }
 
 func tuningSource(r ExplainRequest) bool {
-	return r.Valid() && r.Context != nil && r.WriteIntent == nil && (r.Context.TransactionStatus == "idle" || r.Context.TransactionStatus == "transaction")
+	return r.Valid() && r.Context != nil && r.WriteIntent == nil && !r.DuckDBWorkingCopy && (r.Context.TransactionStatus == "idle" || r.Context.TransactionStatus == "transaction")
 }
 func (r TuningInspectRequest) Valid() bool {
-	return r.Version == 1 && tuningSource(r.Source) && r.Source.Context.TransactionStatus == "idle" && r.Capture.Valid() && r.Capture.Mode == r.Source.Mode && reflect.DeepEqual(r.Capture.Options, r.Source.Options) && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile
+	return r.Version == 1 && tuningSource(r.Source) && r.Source.Context.TransactionStatus == "idle" && r.Capture.DuckDBWorkingCopy == "" && r.Capture.Valid() && r.Capture.Mode == r.Source.Mode && reflect.DeepEqual(r.Capture.Options, r.Source.Options) && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile
 }
 func (r TuningValidationRequest) Valid() bool {
 	if r.Version != 1 || !tuningSource(r.Original) || !tuningSource(r.Variant) || r.Original.Context.TransactionStatus != "idle" || r.Variant.Context.TransactionStatus != "idle" || r.Original.Mode != "plan" || r.Variant.Mode != "plan" || r.Original.PlanKind == "generic" || r.Variant.PlanKind == "generic" || !r.Target.Valid() || r.Target.Create || r.Target.Reconcile || !tableedit.IsDigest(r.MetadataFingerprint) || r.MaxRows < 1 || r.MaxRows > MaxTuningRows || r.MaxBytes < 1024 || r.MaxBytes > MaxTuningBytes || r.TimeoutMS < 100 || r.TimeoutMS > MaxTuningTimeoutMS || r.Comparison != "multiset" || !(len(r.Original.Parameters) == 0 && len(r.Variant.Parameters) == 0 || reflect.DeepEqual(r.Original.Parameters, r.Variant.Parameters)) || !reflect.DeepEqual(r.Original.Options, r.Variant.Options) || r.Original.PlanKind != r.Variant.PlanKind {

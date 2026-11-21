@@ -36,7 +36,7 @@ struct GridProfileView: View {
                     Button("Capture First-N Server Sample…") {
                         do { server.wrappedValue = try serverProfile(selected.sourceColumn); error.wrappedValue = nil }
                         catch { self.error.wrappedValue = error.localizedDescription }
-                    }.controlHover().help("Explicitly read a bounded sample using a separate readonly connection")
+                    }.controlHover().help("Explicitly read a fresh bounded sample")
                 }
             }
             if let error = error.wrappedValue { Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
@@ -129,14 +129,14 @@ private struct GridProfileServerView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack { Text("First-N Server Sample").font(.title2); Spacer(); Button("Done") { Task { await model.close(); dismiss() } }.controlHover().keyboardShortcut(.cancelAction) }
             Text("\(model.table.schema).\(model.table.name) · \(model.column.name)").font(.headline).textSelection(.enabled)
-            Text("A new readonly connection reads committed table rows independently from SQL-tab transactions. Capture is capped at 8 MiB of selected values in pages of at most 200 rows. Rows use the adapter's default browser ordering without this tab's filters, relationship restrictions or custom sorting, and may change between pages.")
+            Text(model.captureDescription)
                 .font(.caption).appSecondaryText()
             HStack {
                 Picker("First rows", selection: $model.rowLimit) {
-                    ForEach([200, 1_000, 5_000, 10_000], id: \.self) { Text($0.formatted()).tag($0) }
+                    ForEach(model.rowChoices, id: \.self) { Text($0.formatted()).tag($0) }
                 }
                 Picker("Deadline", selection: $model.timeoutSeconds) {
-                    ForEach([15, 30, 60, 300], id: \.self) { Text("\($0) seconds").tag($0) }
+                    ForEach(model.timeoutChoices, id: \.self) { Text("\($0) seconds").tag($0) }
                 }
             }.disabled(model.isBusy)
             HStack {

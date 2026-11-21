@@ -11,6 +11,7 @@ import (
 )
 
 var errBackupOwner = errors.New("DuckDB file backup requires the original read-only owner and no other open sessions for that file.")
+var errWorkingCopyOwner = errors.New("Working-copy Explain requires its original read-only DuckDB owner without another active snapshot operation.")
 
 func (s *Session) BackupDuckDBFile(ctx context.Context, destination string) (bool, error) {
 	err := s.PhysicalBackup(ctx, destination)
@@ -28,11 +29,26 @@ func (s *Session) PhysicalBackup(ctx context.Context, destination string) error 
 }
 
 func (s *Session) reserveBackupOwner() (fileBackupOwner, func(), error) {
+	return s.reserveSnapshotOwner(true)
+}
+
+func (s *Session) reserveSnapshotOwner(soleOwner bool) (fileBackupOwner, func(), error) {
+	unavailable := errBackupOwner
+	if !soleOwner {
+		unavailable = errWorkingCopyOwner
+	}
 	instances.Lock()
 	instance := instances.byFile[s.identity]
-	if s.conn.Ptr == nil || s.agentIdentityVerified || s.managedWrites || s.valueSearch || s.schemaWatch != nil || instance == nil || instance.owners != 1 || instance.backingUp || instance.path != s.resolved {
+	// Every connection in an instance has its database's immutable native
+	// mode. The snapshot flag fences new connections and competing snapshots.
+	reservable := func() bool {
+		return instance != nil && !instance.managedWrites && instance.path == s.resolved &&
+			instance.owners > 0 && (!soleOwner || instance.owners == 1)
+	}
+	if s.conn.Ptr == nil || s.agentIdentityVerified || s.managedWrites || s.valueSearch || s.schemaWatch != nil ||
+		!reservable() || instance.backingUp {
 		instances.Unlock()
-		return fileBackupOwner{}, nil, errBackupOwner
+		return fileBackupOwner{}, nil, unavailable
 	}
 	instance.backingUp = true
 	instances.Unlock()
@@ -49,10 +65,10 @@ func (s *Session) reserveBackupOwner() (fileBackupOwner, func(), error) {
 				return err
 			}
 			instances.Lock()
-			reserved := instances.byFile[s.identity] == instance && instance.owners == 1 && instance.backingUp
+			reserved := instances.byFile[s.identity] == instance && reservable() && instance.backingUp
 			instances.Unlock()
 			if !reserved || s.conn.Ptr == nil || !s.sameFile() {
-				return errBackupOwner
+				return unavailable
 			}
 			return s.SetReadOnly(ctx, true)
 		},

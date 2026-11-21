@@ -35,28 +35,38 @@ func (c ExplainContext) Valid() bool {
 }
 
 type ExplainRequest struct {
-	WriteIntent *ExplainWriteIntent `json:"writeIntent,omitempty"`
-	SQL         string              `json:"sql"`
-	Mode        string              `json:"mode"`
-	Parameters  []QueryParameter    `json:"parameters,omitempty"`
-	PlanKind    string              `json:"planKind,omitempty"`
-	Context     *ExplainContext     `json:"context,omitempty"`
-	Options     *ExplainOptions     `json:"options,omitempty"`
+	DuckDBWorkingCopy bool                `json:"duckDBWorkingCopy,omitempty"`
+	WriteIntent       *ExplainWriteIntent `json:"writeIntent,omitempty"`
+	SQL               string              `json:"sql"`
+	Mode              string              `json:"mode"`
+	Parameters        []QueryParameter    `json:"parameters,omitempty"`
+	PlanKind          string              `json:"planKind,omitempty"`
+	Context           *ExplainContext     `json:"context,omitempty"`
+	Options           *ExplainOptions     `json:"options,omitempty"`
 }
 
 func (r ExplainRequest) Valid() bool {
+	if r.DuckDBWorkingCopy && (r.WriteIntent != nil || r.Parameters != nil || r.Options != nil || r.PlanKind != "" || r.Context == nil || r.Context.TransactionStatus != "idle") {
+		return false
+	}
 	return (r.Mode == "plan" || r.Mode == "analyze") && len(r.SQL) > 0 && len(r.SQL) <= 1024*1024 && utf8.ValidString(r.SQL) && !strings.ContainsRune(r.SQL, 0) &&
 		(r.WriteIntent == nil || r.WriteIntent.Valid() && r.Mode == "analyze" && r.Context != nil && r.Context.TransactionStatus == r.WriteIntent.ExpectedTransactionStatus) && (r.Options == nil || r.Options.Valid()) && QueryParametersValid(r.Parameters) && (r.PlanKind == "" || r.PlanKind == "custom" || r.PlanKind == "generic" && r.Mode == "plan") &&
 		(r.Context == nil || r.Context.Valid() && r.Context.RangeLength == len(utf16.Encode([]rune(r.SQL))))
 }
 func parseExplain(raw json.RawMessage) (*ExplainRequest, bool) {
-	fields, ok := changesObject(raw, "sql|mode|parameters|planKind|context|options|writeIntent", "sql", "mode")
+	fields, ok := changesObject(raw, "sql|mode|parameters|planKind|context|options|writeIntent|duckDBWorkingCopy", "sql", "mode")
 	if !ok {
 		return nil, false
 	}
 	var r ExplainRequest
 	if !stringField(fields, "sql", &r.SQL) || !stringField(fields, "mode", &r.Mode) {
 		return nil, false
+	}
+	if marker, exists := fields["duckDBWorkingCopy"]; exists {
+		if string(marker) != "true" {
+			return nil, false
+		}
+		r.DuckDBWorkingCopy = true
 	}
 	if v, exists := fields["parameters"]; exists {
 		r.Parameters, ok = parseQueryParameters(v)
@@ -106,12 +116,13 @@ type ExplainSupport struct {
 	UnavailableReason        string                `json:"unavailableReason,omitempty"`
 }
 type ExplainPreview struct {
-	DML     *ExplainDMLTarget `json:"dml,omitempty"`
-	Options *ExplainOptions   `json:"options,omitempty"`
-	Format  string            `json:"format,omitempty"`
-	SQL     string            `json:"sql"`
-	Mode    string            `json:"mode"`
-	Support ExplainSupport    `json:"support"`
+	DuckDBWorkingCopy string            `json:"duckDBWorkingCopy,omitempty"`
+	DML               *ExplainDMLTarget `json:"dml,omitempty"`
+	Options           *ExplainOptions   `json:"options,omitempty"`
+	Format            string            `json:"format,omitempty"`
+	SQL               string            `json:"sql"`
+	Mode              string            `json:"mode"`
+	Support           ExplainSupport    `json:"support"`
 }
 type ExplainMetric struct {
 	Value             *string `json:"value,omitempty"`
@@ -129,20 +140,21 @@ type ExplainNode struct {
 	Metrics         map[string]ExplainMetric `json:"metrics"`
 }
 type ExplainResult struct {
-	DML              *ExplainDMLResult        `json:"dml,omitempty"`
-	AdvancedMetrics  *ExplainPlanMetrics      `json:"advancedMetrics,omitempty"`
-	Options          *ExplainOptions          `json:"options,omitempty"`
-	Format           string                   `json:"format,omitempty"`
-	EngineDiagnostic *EngineDiagnostic        `json:"engineDiagnostic,omitempty"`
-	Support          ExplainSupport           `json:"support"`
-	Mode             string                   `json:"mode"`
-	Status           string                   `json:"status"`
-	Raw              string                   `json:"raw"`
-	Complete         bool                     `json:"complete"`
-	Diagnostic       string                   `json:"diagnostic,omitempty"`
-	Roots            []string                 `json:"roots"`
-	Nodes            []ExplainNode            `json:"nodes"`
-	Metrics          map[string]ExplainMetric `json:"metrics"`
+	DuckDBWorkingCopy string                   `json:"duckDBWorkingCopy,omitempty"`
+	DML               *ExplainDMLResult        `json:"dml,omitempty"`
+	AdvancedMetrics   *ExplainPlanMetrics      `json:"advancedMetrics,omitempty"`
+	Options           *ExplainOptions          `json:"options,omitempty"`
+	Format            string                   `json:"format,omitempty"`
+	EngineDiagnostic  *EngineDiagnostic        `json:"engineDiagnostic,omitempty"`
+	Support           ExplainSupport           `json:"support"`
+	Mode              string                   `json:"mode"`
+	Status            string                   `json:"status"`
+	Raw               string                   `json:"raw"`
+	Complete          bool                     `json:"complete"`
+	Diagnostic        string                   `json:"diagnostic,omitempty"`
+	Roots             []string                 `json:"roots"`
+	Nodes             []ExplainNode            `json:"nodes"`
+	Metrics           map[string]ExplainMetric `json:"metrics"`
 }
 
 var explainDecimal = regexp.MustCompile(`^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
@@ -224,7 +236,15 @@ func (s ExplainSupport) Valid() bool {
 	}
 	return len(s.Modes) > 0 && s.UnavailableReason == "" || len(s.Modes) == 0 && s.UnavailableReason != ""
 }
+func validDuckDBWorkingCopyStatement(statement string) bool {
+	return statement == "insert" || statement == "update" || statement == "delete"
+}
+
 func (r ExplainResult) Valid() bool {
+	if r.DuckDBWorkingCopy != "" && (r.Support.Engine != "duckdb" || r.DML != nil ||
+		!validDuckDBWorkingCopyStatement(r.DuckDBWorkingCopy) || r.Status != "tree") {
+		return false
+	}
 	if r.DML != nil && (!r.DML.Valid(r.Support.Engine, r.Mode) || r.Support.DML == nil || r.Mode == "analyze" && (r.DML.Execution != "completed" || !containsExplainString(r.Support.DML.Analyze, explainDMLForm(r.DML.Target)))) {
 		return false
 	}

@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "capability": "duckdbWorkingCopyExplainV1",
+  "assessment": {
+    "type": "operation.assess",
+    "requestId": "fixture-review",
+    "sessionId": "fixture-owner",
+    "queryId": "fixture-review-query",
+    "operations": [
+      {
+        "type": "explain.run",
+        "explain": {
+          "sql": "UPDATE main.witness SET payload=-42 WHERE id=1 RETURNING id",
+          "mode": "analyze",
+          "context": {
+            "documentId": "doc",
+            "targetDocumentId": "doc",
+            "rangeLocation": 0,
+            "rangeLength": 59,
+            "profileId": "fixture-profile",
+            "sessionId": "fixture-owner",
+            "transactionStatus": "idle"
+          },
+          "duckDBWorkingCopy": true
+        }
+      }
+    ]
+  },
+  "run": {
+    "type": "explain.run",
+    "requestId": "fixture-copy",
+    "sessionId": "fixture-owner",
+    "queryId": "fixture-query",
+    "authorization": "one-use",
+    "explain": {
+      "sql": "UPDATE main.witness SET payload=-42 WHERE id=1 RETURNING id",
+      "mode": "analyze",
+      "context": {
+        "documentId": "doc",
+        "targetDocumentId": "doc",
+        "rangeLocation": 0,
+        "rangeLength": 59,
+        "profileId": "fixture-profile",
+        "sessionId": "fixture-owner",
+        "transactionStatus": "idle"
+      },
+      "duckDBWorkingCopy": true
+    }
+  },
+  "preview": {
+    "duckDBWorkingCopy": "update",
+    "sql": "EXPLAIN (ANALYZE, FORMAT JSON)\nUPDATE main.witness SET payload=-42 WHERE id=1 RETURNING id",
+    "mode": "analyze",
+    "format": "json",
+    "support": {
+      "engine": "duckdb",
+      "serverVersion": "v2.0.0",
+      "format": "json",
+      "modes": [
+        "plan",
+        "analyze"
+      ]
+    }
+  },
+  "result": {
+    "duckDBWorkingCopy": "update",
+    "support": {
+      "engine": "duckdb",
+      "serverVersion": "v2.0.0",
+      "format": "json",
+      "modes": [
+        "plan",
+        "analyze"
+      ]
+    },
+    "mode": "analyze",
+    "status": "tree",
+    "format": "json",
+    "raw": "{\"operator\":[{\"type\":\"RESULT_COLLECTOR\"}]}",
+    "complete": true,
+    "roots": [
+      "1"
+    ],
+    "nodes": [
+      {
+        "id": "1",
+        "children": [],
+        "operation": "RESULT_COLLECTOR",
+        "details": {},
+        "execution": "executed",
+        "metrics": {}
+      }
+    ],
+    "metrics": {}
+  }
+}

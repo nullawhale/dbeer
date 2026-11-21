@@ -259,13 +259,14 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 						protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability, protocol.DuckDBTransferTargetCapability,
 						protocol.DuckDBBrowseFiltersCapability,
 						protocol.DuckDBDataComparisonCapability, protocol.DuckDBValueSearchCapability,
-						protocol.DuckDBCatalogMetadataCapability, protocol.DuckDBIndexCatalogCapability, protocol.DuckDBSchemaWatchCapability)
+						protocol.DuckDBCatalogMetadataCapability, protocol.DuckDBIndexCatalogCapability, protocol.DuckDBSchemaWatchCapability,
+						protocol.DuckDBFreshSampleCapability)
 				}
 				if duckdb.ParquetRunToFileAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBParquetRunToFileCapability)
 				}
 				if duckdb.ExplainAvailable() {
-					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability)
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability, protocol.DuckDBWorkingCopyExplainCapability)
 				}
 			}
 			if !emit(response) {

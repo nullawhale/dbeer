@@ -117,6 +117,8 @@ private struct WorkspaceCommands: Commands {
             commandItem(.runScript)
             commandItem(.explain)
             commandItem(.explainAnalyze)
+            commandItem(.explainOnWorkingCopy)
+            commandItem(.analyzeOnWorkingCopy)
             Menu("Run to File") {
                 commandItem(.runToJSON)
                 commandItem(.runToCSV)

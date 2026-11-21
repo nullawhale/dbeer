@@ -33,6 +33,9 @@ func (s *Session) PrepareExplain(request protocol.ExplainRequest) (adapter.Prepa
 	if !s.canExplain() || request.Parameters != nil && !s.SupportsDuckDBTypedParameters() || request.Context == nil || request.Context.TransactionStatus != "idle" {
 		return adapter.PreparedExplain{}, errors.New("DuckDB Explain requires its original idle read-only owner.")
 	}
+	if request.DuckDBWorkingCopy {
+		return s.prepareWorkingCopyExplain(request)
+	}
 	return adapter.PrepareExplain(s.ExplainSupport(), request)
 }
 
@@ -54,6 +57,10 @@ func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) 
 	}
 	if prepared.Preview.SQL != command.PreparedExplainSQL || prepared.Request.Parameters != nil && command.Authorization == "" {
 		return s.failure(ctx, command, "policy", "DuckDB Explain requires the exact approved preparation.", false)
+	}
+
+	if prepared.Request.DuckDBWorkingCopy {
+		return s.executeWorkingCopyExplain(ctx, command, prepared)
 	}
 
 	start := time.Now()
@@ -98,7 +105,7 @@ type nativeExplainReceipt struct {
 	completed  bool
 }
 
-// The caller owns the already-verified read-only connection. A dedicated
+// The caller owns the already-verified native connection. A dedicated
 // materialized Explain path leaves ordinary native streaming SELECT-only.
 func collectDuckDBExplain(ctx context.Context, conn db.Connection, sql, mode string, parameters []protocol.QueryParameter, beforeDispatch func() error) (
 	capture adapter.ExplainCapture, receipt nativeExplainReceipt, err error,

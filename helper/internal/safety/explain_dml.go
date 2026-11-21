@@ -1,5 +1,7 @@
 package safety
 
+import "strings"
+
 // ExplainTarget is classification evidence only; the original SQL is executed
 // unchanged after the adapter adds its reviewed EXPLAIN prefix.
 type ExplainTarget struct {
@@ -68,6 +70,51 @@ func mariaDBExplainInsertCTE(ts []token) bool {
 			return ok && !source.DML()
 		case "SELECT", "VALUE", "VALUES", "SET":
 			return true
+		}
+	}
+	return true
+}
+
+// DuckDBWorkingCopyDML only admits direct, parameterless DML. The disposable
+// owner must additionally check the exact native prepared statement type.
+func DuckDBWorkingCopyDML(sql string) (Statement, string, bool) {
+	l := lexer{sql: sql, engine: "duckdb"}
+	ts, ok := l.scan(0, 0)
+	if !ok || len(ts) < 3 {
+		return Statement{}, "", false
+	}
+	if ts[len(ts)-1].kind == symbol && ts[len(ts)-1].text == ";" {
+		ts = ts[:len(ts)-1]
+	}
+	if ts[0].kind != word || !oneOf(ts[0].text, "INSERT", "UPDATE", "DELETE") || len(ts) < 3 ||
+		ts[0].text == "INSERT" && (ts[1].kind != word || ts[1].text != "INTO") ||
+		ts[0].text == "DELETE" && (ts[1].kind != word || ts[1].text != "FROM") ||
+		!duckDBWorkingCopyTokens(sql, ts) {
+		return Statement{}, "", false
+	}
+	target, valid := explainTargetTokens("duckdb", ts, 0)
+	if !valid {
+		return Statement{}, "", false
+	}
+	return Statement{ts[0].start, ts[len(ts)-1].end, Read, "duckdb_working_copy_explain"}, target.Statement, true
+}
+
+func duckDBWorkingCopyTokens(sql string, tokens []token) bool {
+	for i, t := range tokens {
+		if t.kind == word && oneOf(t.text, "WITH", "INSTALL", "EXPORT", "IMPORT", "USE") ||
+			t.kind == symbol && t.text == "?" ||
+			t.kind == group && !duckDBWorkingCopyTokens(sql, t.children) {
+			return false
+		}
+		if !isName(t) || i+1 == len(tokens) || tokens[i+1].kind != group {
+			continue
+		}
+		name := t.text
+		if t.kind == identifier {
+			name = asciiUpper(strings.Trim(sql[t.start:t.end], "\""))
+		}
+		if oneOf(name, "QUERY", "QUERY_TABLE") {
+			return false
 		}
 	}
 	return true

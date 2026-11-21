@@ -110,7 +110,7 @@ struct GridProfileServerTests {
             connect: { Issue.record("Unsupported engine connected"); return "foreign" },
             send: { _ in throw CancellationError() }, isCurrent: { true })
         await unsupported.capture()
-        #expect(unsupported.notice?.contains("PostgreSQL, MySQL or SQLite") == true)
+        #expect(unsupported.notice?.contains("on a supported table") == true)
         await model.close(); await unsupported.close()
     }
     @Test func schemaChangesAndWrongSessionRejectUnsafePages() async throws {

@@ -130,13 +130,21 @@ enum ExecutionConfirmation {
         let alert = NSAlert()
         alert.alertStyle = confirmation.assessment.decision == "confirm" ? .warning : .informational
         let isAnalyze = confirmation.operations.contains { $0.explain?.mode == .analyze }
+        let isWorkingCopy = confirmation.operations.contains { $0.explain?.duckDBWorkingCopy == true }
         let isDMLAnalyze = confirmation.operations.contains { $0.explain?.writeIntent != nil }
         let suppressesTarget = confirmation.assessment.operations.contains { $0.explain?.support.dml?.analyzeTargetExecution == "suppresses" }
         let profile = confirmation.profile
         alert.messageText = isAnalyze ? "Run " + ExplainMode.analyze.title(engine: profile.engine) + "?" : confirmation.isScript ? "Review Entire SQL Script" : "Confirm Database Operation"
         alert.informativeText = "\(profile.name) · \(profile.engine.displayName) · \(profile.endpointDescription)\n\(profile.policy.label)\nDestructive and unknown commands require confirmation. Production confirms every evaluated write. Functions and database objects can hide side effects; use restricted database privileges for strict protection."
         if let files = confirmation.assessment.sqliteFiles { alert.informativeText += "\nSQLite files in this session:\n" + files.joined(separator: "\n") }
-        if isAnalyze {
+        if isWorkingCopy {
+            alert.messageText = isAnalyze ? "Analyze on a DuckDB Working Copy?" : "Explain on a DuckDB Working Copy?"
+            alert.informativeText = "\(profile.name) · \(profile.endpointDescription)\n" +
+                "DBeer creates a temporary private copy of the DuckDB file and its write-ahead log. " +
+                (isAnalyze ? "Analyze executes the selected statement inside that copy and rolls back its changes. " :
+                    "Explain estimates the selected statement inside that copy. ") +
+                "The original session stays read-only. Copying and planning are limited to 256 MiB and 30 seconds."
+        } else if isAnalyze {
             alert.informativeText += "\n" + ExplainMode.analyze.title(engine: profile.engine) + " executes this query, consumes server resources, and may have side effects. It is not automatically rolled back."
             if profile.engine == .cassandra {
                 alert.informativeText += "\nOnly the first server page (200 rows) is requested. Trace metadata is collected at consistency ONE; your selected read retains the saved consistency. Trace events are eventual and the bounded observation is incomplete."
@@ -154,7 +162,8 @@ enum ExecutionConfirmation {
                     ExplainDMLResult.effectsCaveat
             }
         }
-        alert.addButton(withTitle: isDMLAnalyze ? (suppressesTarget ? "Run DML Diagnostic" : "Execute DML Analyze") : "Execute")
+        alert.addButton(withTitle: isWorkingCopy ? "Run on Working Copy" :
+            isDMLAnalyze ? (suppressesTarget ? "Run DML Diagnostic" : "Execute DML Analyze") : "Execute")
         alert.addButton(withTitle: "Cancel")
         // Cancel is the default key action; Return must not accidentally approve.
         alert.buttons[0].keyEquivalent = ""
@@ -178,7 +187,8 @@ enum ExecutionConfirmation {
         content.append(NSAttributedString(string: profile.policy.label + "\n\n",
             attributes: [.font: NSFont.boldSystemFont(ofSize: 14), .foregroundColor: profile.policy.environment.nativeColor]))
         if let source = confirmation.sourceSQL {
-            content.append(NSAttributedString(string: (confirmation.isScript ? "Entire script source\n" : profile.engine.hasEngineDiagnostics ? "Original query source\n" : "Original SQL source\n") + source + "\n\nCommands sent to the server follow below.\n",
+            let destination = isWorkingCopy ? "Commands run on the private copy follow below." : "Commands sent to the server follow below."
+            content.append(NSAttributedString(string: (confirmation.isScript ? "Entire script source\n" : profile.engine.hasEngineDiagnostics ? "Original query source\n" : "Original SQL source\n") + source + "\n\n" + destination + "\n",
                 attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor]))
         }
         if let preview = confirmation.generatedPreview {

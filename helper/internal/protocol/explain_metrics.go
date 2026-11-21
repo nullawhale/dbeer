@@ -48,8 +48,15 @@ func (v *ExplainNode) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*plain)(v))
 }
 func (v *ExplainResult) UnmarshalJSON(raw []byte) error {
-	if f, ok := changesObject(raw, "support|mode|status|raw|complete|diagnostic|roots|nodes|metrics|engineDiagnostic|options|format|advancedMetrics", "support", "mode", "status", "raw", "complete", "roots", "nodes", "metrics"); !ok || string(f["advancedMetrics"]) == "null" {
+	f, ok := changesObject(raw, "support|mode|status|raw|complete|diagnostic|roots|nodes|metrics|engineDiagnostic|options|format|advancedMetrics|duckDBWorkingCopy", "support", "mode", "status", "raw", "complete", "roots", "nodes", "metrics")
+	if !ok || string(f["advancedMetrics"]) == "null" {
 		return errExplainMetrics
+	}
+	if marker := f["duckDBWorkingCopy"]; marker != nil {
+		var statement string
+		if json.Unmarshal(marker, &statement) != nil || !validDuckDBWorkingCopyStatement(statement) {
+			return errExplainMetrics
+		}
 	}
 	type plain ExplainResult
 	return json.Unmarshal(raw, (*plain)(v))

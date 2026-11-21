@@ -7,7 +7,35 @@ enum DuckDBCatalogAdmission {
     static let metadataCapability = "duckdbCatalogMetadataV1"
     static let indexCapability = "duckdbIndexCatalogV1"
     static let capabilities: Set<String> = [catalogCapability, browseCapability, filterCapability]
-    static let negotiatedCapabilities = capabilities.union([indexCapability, metadataCapability])
+    static let sampleCapability = "duckdbFreshSampleV1"
+    static let sampleKind = "duckdbProfileSample"
+    static let sampleRowLimit = 1_000
+    static let sampleCapabilities: Set<String> = [catalogCapability, browseCapability, sampleCapability, NativeValue.capability]
+    static let negotiatedCapabilities = capabilities.union([indexCapability, metadataCapability, sampleCapability])
+
+    static func validSampleIdentifier(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 1_024 && !name.contains("\0")
+    }
+
+    static func sampleValueKind(_ column: ResultColumn) -> String? {
+        guard column.engine == .duckdb, validSampleIdentifier(column.name) else { return nil }
+        switch column.nativeType {
+        case "BOOLEAN": return "boolean"
+        case "BLOB": return "binary"
+        case "VARCHAR": return "text"
+        default:
+            if integerWidths[column.nativeType] != nil { return "integer" }
+            return decimalType(column.nativeType) != nil ? "decimal" : nil
+        }
+    }
+
+    static func admitsSample(_ request: CatalogRequest) -> Bool {
+        request.kind == sampleKind && request.duckDBProfileSample?.isValid == true &&
+            request.schema.map(validSampleIdentifier) == true && request.object.map(validSampleIdentifier) == true &&
+            request.objectKind == "table" && request.identity == nil && request.search == nil && request.page == nil &&
+            request.cursor == nil && request.sort == nil && request.filters == nil && request.filterExpression == nil &&
+            request.typeChange == nil && request.relationshipScope == nil
+    }
 
     static func supportsPagedMetadata(_ selector: CatalogRequest, capabilities: Set<String>) -> Bool {
         capabilities.contains(metadataCapability) && capabilities.contains("catalogMetadataV1") &&
@@ -25,7 +53,10 @@ enum DuckDBCatalogAdmission {
     }
 
     static func admits(_ request: CatalogRequest, capabilities: Set<String>) -> Bool {
-        guard capabilities.contains(catalogCapability), request.cursor == nil, request.typeChange == nil,
+        if request.kind == sampleKind {
+            return sampleCapabilities.isSubset(of: capabilities) && admitsSample(request)
+        }
+        guard request.duckDBProfileSample == nil, capabilities.contains(catalogCapability), request.cursor == nil, request.typeChange == nil,
               request.relationshipScope == nil, request.identity?.isEmpty != false,
               request.sort?.isEmpty != false,
               (request.kind == "search") == (request.search?.isEmpty == false) else { return false }

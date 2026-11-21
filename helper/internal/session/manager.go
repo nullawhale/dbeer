@@ -155,8 +155,14 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 		observer, ok := physical.(adapter.DuckDBSchemaObserver)
 		return ok && observer.SupportsDuckDBSchemaWatch() && command.ValidDuckDBSchemaWatchPoll()
 	case "catalog":
-		_, ok := physical.(adapter.DuckDBCatalogSession)
-		return ok && command.Catalog != nil
+		if _, ok := physical.(adapter.DuckDBCatalogSession); !ok || command.Catalog == nil {
+			return false
+		}
+		if command.Catalog.Kind != protocol.DuckDBFreshSampleCatalogKind {
+			return true
+		}
+		sample, ok := physical.(interface{ SupportsDuckDBFreshSample() bool })
+		return ok && sample.SupportsDuckDBFreshSample() && command.ValidDuckDBProfileSample()
 	case "catalog.page", "catalog.batch", "catalog.close":
 		reader, ok := physical.(adapter.DuckDBCatalogMetadataReader)
 		return ok && reader.SupportsDuckDBCatalogMetadata() && command.ValidDuckDBCatalogMetadataCommand()
@@ -235,7 +241,8 @@ func duckDBExplainSupport(physical adapter.Session) (protocol.ExplainSupport, bo
 // Keep them distinct from terminal failures of dispatched database commands.
 func rejectedCommand(command protocol.Command, category, message string) protocol.Response {
 	response := protocol.ErrorResponse(command, category, message)
-	response.SQLNotExecuted = strings.HasPrefix(command.Type, "tuning.") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || isImport(command.Type)
+	response.SQLNotExecuted = strings.HasPrefix(command.Type, "tuning.") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || isImport(command.Type) ||
+		command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind
 	return response
 }
 
@@ -842,6 +849,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						if _, ok := physical.(adapter.DuckDBCatalogSession); ok {
 							response.Capabilities = append(response.Capabilities, "catalog", protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability)
+							if sample, ok := physical.(interface{ SupportsDuckDBFreshSample() bool }); ok &&
+								sample.SupportsDuckDBFreshSample() && txStatus == "idle" {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBFreshSampleCapability)
+							}
 							if indexes, ok := physical.(interface{ SupportsDuckDBIndexCatalog() bool }); ok && indexes.SupportsDuckDBIndexCatalog() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBIndexCatalogCapability)
 							}
@@ -866,6 +877,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						if support, ok := duckDBExplainSupport(physical); ok && ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" {
 							response.ExplainSupport = &support
 							response.Capabilities = append(response.Capabilities, protocol.VisualExplainCapability, protocol.DuckDBExplainCapability)
+							if copyOwner, ok := physical.(interface{ SupportsDuckDBWorkingCopyExplain() bool }); ok && copyOwner.SupportsDuckDBWorkingCopyExplain() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBWorkingCopyExplainCapability)
+							}
 							if typedParameters {
 								response.Capabilities = append(response.Capabilities, protocol.ExplainParametersCapability)
 							}
@@ -958,6 +972,14 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			default:
 			}
+			if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind &&
+				(engine != "duckdb" || txStatus != "idle") {
+				owner.manager.forgetPending(command)
+				response := rejectedCommand(command, "capability", "A DuckDB sample requires its original idle table owner.")
+				response.Connected, response.TransactionStatus = physical != nil, txStatus
+				outgoing = append(outgoing, response)
+				continue
+			}
 			if isDuckDBFileBackup(command.Type) && (!ordinaryDuckDBOwner || txStatus != "idle") {
 				owner.manager.forgetPending(command)
 				response := rejectedCommand(command, "capability", "DuckDB file backup requires an ordinary idle local file owner.")
@@ -1047,6 +1069,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					duration := owner.manager.timeout
 					if command.Type == "structure.physical.apply" || isDuckDBFileBackup(command.Type) {
 						duration = 30 * time.Minute
+					} else if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind {
+						duration = min(duration, 30*time.Second)
 					}
 					ctx, cancel = context.WithTimeout(context.Background(), duration)
 					pending = command

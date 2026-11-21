@@ -65,6 +65,17 @@ func assessOperation(engine string, operation protocol.OperationRequest) protoco
 		sql = bound.AssessmentSQL
 	}
 	if operation.Type == "explain.run" && operation.Explain != nil {
+		if operation.Explain.DuckDBWorkingCopy {
+			statement, _, ok := safety.DuckDBWorkingCopyDML(operation.Explain.SQL)
+			if engine != "duckdb" || !ok {
+				result.Kind = "unknown"
+				return result
+			}
+			result.Statements = append(result.Statements, protocol.StatementAssessment{
+				Start: statement.Start, End: statement.End, Kind: string(statement.Kind), Reason: statement.Reason,
+			})
+			return result
+		}
 		sql = operation.Explain.SQL
 		bound, err := queryparams.Bind(engine, sql, operation.Explain.Parameters)
 		if err != nil {
@@ -171,6 +182,9 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			if _, err := queryparams.Bind(engine, operation.SQL, operation.Parameters); err != nil {
 				return protocol.ErrorResponse(command, "validation", err.Error())
 			}
+		}
+		if operation.Explain != nil && operation.Explain.DuckDBWorkingCopy && engine != "duckdb" {
+			return rejectedCommand(command, "capability", "Working-copy Explain requires an ordinary read-only DuckDB owner.")
 		}
 		if !operation.Valid() {
 			return protocol.ErrorResponse(command, "protocol", "Invalid operation assessment.")
@@ -335,7 +349,7 @@ func (owner *owner) authorize(command protocol.Command, engine string, policy pr
 		owner.invalidateGrant()
 		return false
 	}
-	if !operation.Valid() {
+	if !operation.Valid() || operation.Explain != nil && operation.Explain.DuckDBWorkingCopy && (engine != "duckdb" || !policy.ReadOnly) {
 		owner.invalidateGrant()
 		return false
 	}

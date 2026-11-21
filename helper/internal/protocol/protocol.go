@@ -174,19 +174,20 @@ func parseExportRequest(raw json.RawMessage) (*ExportRequest, bool) {
 }
 
 type CatalogRequest struct {
-	RelationshipScope *SQLiteRelationshipScope `json:"relationshipScope,omitempty"`
-	TypeChange        *TypeChange              `json:"typeChange,omitempty"`
-	Kind              string                   `json:"kind"`
-	Schema            string                   `json:"schema,omitempty"`
-	Object            string                   `json:"object,omitempty"`
-	ObjectKind        string                   `json:"objectKind,omitempty"`
-	Identity          string                   `json:"identity,omitempty"`
-	Search            string                   `json:"search,omitempty"`
-	Cursor            string                   `json:"cursor,omitempty"`
-	Page              int                      `json:"page,omitempty"`
-	Sort              []CatalogSort            `json:"sort,omitempty"`
-	Filters           []CatalogFilter          `json:"filters,omitempty"`
-	FilterExpression  *CatalogFilterExpression `json:"filterExpression,omitempty"`
+	DuckDBProfileSample *DuckDBProfileSampleRequest `json:"duckdbProfileSample,omitempty"`
+	RelationshipScope   *SQLiteRelationshipScope    `json:"relationshipScope,omitempty"`
+	TypeChange          *TypeChange                 `json:"typeChange,omitempty"`
+	Kind                string                      `json:"kind"`
+	Schema              string                      `json:"schema,omitempty"`
+	Object              string                      `json:"object,omitempty"`
+	ObjectKind          string                      `json:"objectKind,omitempty"`
+	Identity            string                      `json:"identity,omitempty"`
+	Search              string                      `json:"search,omitempty"`
+	Cursor              string                      `json:"cursor,omitempty"`
+	Page                int                         `json:"page,omitempty"`
+	Sort                []CatalogSort               `json:"sort,omitempty"`
+	Filters             []CatalogFilter             `json:"filters,omitempty"`
+	FilterExpression    *CatalogFilterExpression    `json:"filterExpression,omitempty"`
 }
 
 // TypeChange is a preview request, never an executable catalog operation.
@@ -244,6 +245,17 @@ type CatalogFilter struct {
 }
 
 func (request CatalogRequest) Valid() bool {
+	if request.Kind == DuckDBFreshSampleCatalogKind {
+		return request.Schema != "" && len(request.Schema) <= 1024 && utf8.ValidString(request.Schema) && !strings.ContainsRune(request.Schema, 0) &&
+			request.Object != "" && len(request.Object) <= 1024 && utf8.ValidString(request.Object) && !strings.ContainsRune(request.Object, 0) &&
+			request.ObjectKind == "table" && request.Identity == "" && request.Search == "" && request.Cursor == "" && request.Page == 0 &&
+			request.Sort == nil && request.Filters == nil && request.FilterExpression == nil && request.RelationshipScope == nil && request.TypeChange == nil &&
+			request.DuckDBProfileSample != nil && request.DuckDBProfileSample.Valid()
+	}
+	if request.DuckDBProfileSample != nil {
+		return false
+	}
+
 	if request.RelationshipScope != nil && (request.Kind != "browse" || !request.RelationshipScope.Valid() || request.Schema != request.RelationshipScope.Child.Schema || request.Object != request.RelationshipScope.Child.Name || request.ObjectKind != "table") {
 		return false
 	}
@@ -618,7 +630,11 @@ func ParseCommand(frame []byte) (Command, error) {
 		failure.Message = "Unknown protocol command."
 		return command, failure
 	}
-	if command.ResultValues != "" && command.Type == "catalog" && (command.Catalog == nil || command.Catalog.Kind != "browse") {
+	if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBFreshSampleCatalogKind {
+		if !command.ValidDuckDBProfileSample() || !uniqueObjectKeys(frame) {
+			return command, failure
+		}
+	} else if command.ResultValues != "" && command.Type == "catalog" && (command.Catalog == nil || command.Catalog.Kind != "browse") {
 		return command, failure
 	}
 	for name := range fields {
@@ -638,6 +654,21 @@ func parseCatalog(raw json.RawMessage) (CatalogRequest, bool) {
 	var fields map[string]json.RawMessage
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &fields) != nil || fields == nil || !stringField(fields, "kind", &request.Kind) {
 		return request, false
+	}
+	if request.Kind == DuckDBFreshSampleCatalogKind {
+		if len(fields) != 5 || !stringField(fields, "schema", &request.Schema) ||
+			!stringField(fields, "object", &request.Object) || !stringField(fields, "objectKind", &request.ObjectKind) {
+			return request, false
+		}
+		var sampleFields map[string]json.RawMessage
+		var sample DuckDBProfileSampleRequest
+		if json.Unmarshal(fields["duckdbProfileSample"], &sampleFields) != nil || len(sampleFields) != 3 ||
+			!stringField(sampleFields, "sourceQueryId", &sample.SourceQueryID) || !stringField(sampleFields, "column", &sample.Column) ||
+			!required(sampleFields, "rowLimit") || json.Unmarshal(sampleFields["rowLimit"], &sample.RowLimit) != nil {
+			return request, false
+		}
+		request.DuckDBProfileSample = &sample
+		return request, request.Valid()
 	}
 	// Type operations have a closed request shape. Even otherwise innocuous
 	// empty/zero paging fields are rejected instead of silently ignored.

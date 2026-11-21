@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Estimate or analyze an eligible DuckDB INSERT, UPDATE or DELETE on a
+  reviewed private working copy. Keep the original connection read-only.
+- Profile one scalar column from a fresh bounded read-only DuckDB snapshot
+  on the original table connection.
+
 - Observe selected ER table definitions on a connected managed DuckDB profile.
   Read-only polls report schema changes and leave rebuilding explicit.
 

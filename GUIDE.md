@@ -73,6 +73,14 @@ tab. Its elapsed time and accumulated operator time are separate measurements.
 When DuckDB completes a query without returning an operator profile, **Raw
 Plan** shows the native response and DBeer leaves the timing fields empty.
 
+For a direct, parameterless `INSERT INTO`, `UPDATE` or `DELETE FROM`, open
+**Explain on Working Copy** or **Analyze on Working Copy** from the Query menu
+on the connected read-only SQL tab. Review the exact statement. DBeer copies
+the selected file and its WAL to a private temporary copy. Analyze executes
+the statement there, then rolls back and removes the copy. The operation
+allows up to 256 MiB for the file and WAL and runs with a 30-second deadline.
+Saved plans identify the statement as working-copy evidence.
+
 On an ordinary read-only DuckDB SQL tab, use **Run to File** to save every
 row from one query as CSV, JSON or Parquet. Choose a new local path with the
 corresponding extension. For Parquet, use an unparameterized query with up to
@@ -702,10 +710,17 @@ ignores the tab's filters, relationship restrictions and custom sorting, and
 reads committed data independently
 from SQL-tab transactions. It is best effort across pages, with explicit bounds,
 partial coverage and capture times. It does not imply whole-table aggregates or
-a representative sample. Other engines retain loaded-value profiling. Pending
+a representative sample. Pending
 workspace close decisions preserve active captures. Accepting a close of the
 source tab or Disconnect for its profile closes its owned sampler; unrelated
 accepted closes and cancelled decisions preserve it.
+
+On a DuckDB table, capture a fresh sample of one supported scalar column
+through the connection that loaded the table. The read-only snapshot allows
+up to 1,000 rows and 4 MiB, ordered by primary key when available. Choose a
+15- or 30-second deadline and use **Stop** to cancel the sample. The sample
+reads the full table scope independently of the tab's filters and sorting.
+Reload the table when DBeer reports that the source has changed.
 
 **Copy Report** copies rendered Markdown with scope and coverage. **Attach to
 Investigation…** saves that frozen report in a new, saved or unsaved Investigation;

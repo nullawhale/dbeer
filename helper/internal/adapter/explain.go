@@ -33,7 +33,7 @@ func PrepareExplain(s protocol.ExplainSupport, r protocol.ExplainRequest) (Prepa
 		bound, err = queryparams.BindGeneric(r.SQL, r.Parameters)
 	}
 	target, targetOK := safety.ClassifyExplainTarget(s.Engine, bound.AssessmentSQL)
-	if !r.Valid() || err != nil || !targetOK {
+	if !r.Valid() || r.DuckDBWorkingCopy || err != nil || !targetOK {
 		return p, errors.New("Visual Explain requires one unwrapped SELECT, INSERT, UPDATE, DELETE or supported CTE; client commands, wrappers and multiple statements are unavailable.")
 	}
 	if !s.Valid() || len(s.Modes) == 0 {
@@ -334,7 +334,7 @@ func FinishExplain(ctx context.Context, command protocol.Command, response proto
 		response.StorageTokens = nil
 		return response
 	}
-	result := &protocol.ExplainResult{DML: ExplainDMLOutcome(p, response), Support: p.Preview.Support, Mode: p.Request.Mode, Options: p.Request.Options, Format: p.Preview.Format, Raw: c.Raw, Status: "rawOnly", Complete: !c.Limited, Roots: []string{}, Nodes: []protocol.ExplainNode{}, Metrics: map[string]protocol.ExplainMetric{}, Diagnostic: "The SQL completed, but its plan could not be visualized. Inspect Raw Plan."}
+	result := &protocol.ExplainResult{DuckDBWorkingCopy: p.Preview.DuckDBWorkingCopy, DML: ExplainDMLOutcome(p, response), Support: p.Preview.Support, Mode: p.Request.Mode, Options: p.Request.Options, Format: p.Preview.Format, Raw: c.Raw, Status: "rawOnly", Complete: !c.Limited, Roots: []string{}, Nodes: []protocol.ExplainNode{}, Metrics: map[string]protocol.ExplainMetric{}, Diagnostic: "The SQL completed, but its plan could not be visualized. Inspect Raw Plan."}
 	if c.Limited {
 		result.Status = "limited"
 		result.Diagnostic = "The SQL completed. Plan capture exceeded 4 MiB; Raw Plan is an incomplete prefix."

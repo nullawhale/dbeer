@@ -1,0 +1,142 @@
+import Foundation
+import Testing
+@testable import DBeer
+
+@MainActor
+struct DuckDBWorkingCopyExplainTests {
+    private struct Fixture: Decodable {
+        let version: Int
+        let capability: String
+        let assessment: BackendCommand
+        let run: BackendCommand
+        let preview: ExplainPreview
+        let result: ExplainResult
+    }
+
+    @Test func sharedScopeBindsTheExactSQLAndDMLForm() throws {
+        let file = repository.appendingPathComponent("protocol/fixtures/duckdb-working-copy-explain-v1.json")
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: file))
+        let request = try #require(fixture.run.explain)
+        #expect(fixture.version == 1 && fixture.capability == DuckDBExplainAdmission.workingCopyCapability)
+        #expect(request == fixture.assessment.operations?.first?.explain)
+        #expect(DuckDBExplainAdmission.accepts(request, sessionID: "fixture-owner"))
+        #expect(!DuckDBExplainAdmission.accepts(request, sessionID: "another-owner"))
+        #expect(fixture.result.valid && fixture.result.duckDBWorkingCopy == .update)
+        #expect(fixture.preview.valid && fixture.preview.duckDBWorkingCopy == .update)
+        var assessment = OperationAssessment(decision: "confirm", policy: .init(readOnly: true),
+            operations: [.init(kind: "read", statements: [.init(start: 0, end: request.sql.utf8.count,
+                kind: "read", reason: "duckdb_working_copy_explain")], explain: fixture.preview)], authorization: "single-use")
+        #expect(DuckDBExplainAdmission.accepts(assessment, request: request, owner: fixture.preview.support))
+        assessment.operations[0].explain?.duckDBWorkingCopy = .delete
+        #expect(!DuckDBExplainAdmission.accepts(assessment, request: request, owner: fixture.preview.support))
+        assessment.operations[0].explain = fixture.preview
+        assessment.operations[0].explain?.sql += " "
+        #expect(!DuckDBExplainAdmission.accepts(assessment, request: request, owner: fixture.preview.support))
+        var invalid = request
+        invalid.parameters = []
+        #expect(!invalid.valid)
+        invalid = request
+        invalid.duckDBWorkingCopy = false
+        #expect(!invalid.valid)
+        #expect(DuckDBExplainAdmission.workingCopyStatement("WITH witness AS (SELECT 1) UPDATE t SET b=1") == nil)
+        #expect(DuckDBExplainAdmission.workingCopyStatement("/* test */ INSERT INTO t VALUES (1)") == .insert)
+        #expect(DuckDBExplainAdmission.workingCopyStatement("DELETE FROM t WHERE b=1") == .delete)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_WORKING_COPY_EXPLAIN"] == "1"))
+    func workspaceActionsReviewBothModesAndKeepOriginalRows() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let executable = URL(fileURLWithPath: try #require(env["DBEER_TEST_HELPER"]))
+        let fixture = URL(fileURLWithPath: try #require(env["DBEER_TEST_DUCKDB_WORKING_COPY_FILE"]))
+        let directory = repository.appendingPathComponent("build/duckdb-working-copy-workspace/" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let suiteName = "DBeer.DuckDBWorkingCopy." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let source = directory.appendingPathComponent("owned working-copy source.duckdb")
+        try FileManager.default.copyItem(at: fixture, to: source)
+        let bytes = try Data(contentsOf: source)
+        let settings = ConnectionSettings(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
+            engine: .duckdb, policy: .init(readOnly: true), duckdb: .init(path: source.path))
+        let profile = SavedConnection(name: "DuckDB working-copy fixture", settings: settings)
+        let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
+        let planStore = PlanArtifactStore(rootURL: directory.appendingPathComponent("plans"))
+        let snapshots = ResultSnapshotStore(rootURL: directory.appendingPathComponent("snapshots"))
+        let themes = EditorThemeStore(defaults: defaults, directory: directory.appendingPathComponent("themes"))
+        var reviews: [OperationConfirmation] = []
+        var approved = false
+        let workspace = ApplicationWorkspace(connectionStore: connections, credentialStore: MemoryConnectionCredentialStore(),
+            documentStore: MemorySQLDocumentStore(), commandShortcuts: AppShortcutStore(defaults: defaults),
+            copySettings: ResultCopySettings(defaults: defaults), editorThemes: themes,
+            appearance: AppAppearance(defaults: defaults, editorThemes: themes), sqlFolders: SQLFolderLibrary(automaticallyRefresh: false),
+            tableBrowsePresets: TableBrowsePresetStore(fileURL: directory.appendingPathComponent("presets.json")),
+            logicalRelationships: LogicalRelationshipStore(fileURL: directory.appendingPathComponent("relationships.json")),
+            resultSnapshots: ResultSnapshotsModel(store: snapshots), planArtifacts: PlanArtifactsModel(store: planStore),
+            investigations: InvestigationLibraryModel(store: MemoryInvestigationStore(), snapshotStore: snapshots, autosaveDelay: nil),
+            automaticallyWatchFiles: false, executionDecision: { decision in reviews.append(decision); return approved },
+            helperFactory: { BackendClient(executableURL: executable) })
+        await workspace.start()
+        do {
+            let read = "SELECT label, count(*) FROM main.witness GROUP BY label ORDER BY label"
+            let document = workspace.newDocument(profileID: profile.id, text: read)
+            await workspace.run(document, sql: read)
+            let runtime = try #require(document.runtime)
+            let session = try #require(runtime.sessionId)
+            let initial = try #require(runtime.result)
+            #expect(initial.rows == [["seed", "250"]])
+            let sql = "UPDATE main.witness SET label='copy' WHERE label='seed' RETURNING label"
+            document.text = sql
+            let context = AppCommandContext(documentID: document.id, focus: .sqlEditor, isWorkspaceWindow: true, hasModal: false)
+
+            let estimateDenied = try #require(workspace.commands.perform(.explainOnWorkingCopy, context: context))
+            await estimateDenied.value
+            #expect(reviews.count == 1 && reviews.last?.assessment.decision == "allow")
+            #expect(document.explainPlan?.result == nil && document.explainPlan?.status.contains("review cancelled") == true)
+            #expect(reviews.last?.assessment.operations.first?.explain?.sql == "EXPLAIN (FORMAT JSON)\n" + sql)
+
+            approved = true
+            let estimate = try #require(workspace.commands.perform(.explainOnWorkingCopy, context: context))
+            await estimate.value
+            let plan = try #require(document.explainPlan?.result, Comment(rawValue: document.localError ?? document.explainPlan?.failure?.message ?? "Estimate did not return a plan"))
+            #expect(plan.mode == .plan && plan.duckDBWorkingCopy == .update && plan.nodes.allSatisfy { $0.execution == "estimated" })
+
+            let analyze = try #require(workspace.commands.perform(.analyzeOnWorkingCopy, context: context))
+            await analyze.value
+            let measured = try #require(document.explainPlan)
+            let result = try #require(measured.result, Comment(rawValue: document.localError ?? measured.failure?.message ?? "Analyze did not return a plan"))
+            #expect(reviews.count == 3 && reviews.last?.assessment.decision == "confirm")
+            #expect(reviews.last?.assessment.operations.first?.explain?.sql == "EXPLAIN (ANALYZE, FORMAT JSON)\n" + sql)
+            #expect(result.mode == .analyze && result.duckDBWorkingCopy == .update && result.complete)
+            #expect(result.nodes.contains { $0.execution == "executed" && $0.metrics["operatorRows"]?.value == "250" })
+            #expect(measured.request.context?.sessionId == session && runtime.sessionId == session && runtime.transactionStatus == .idle)
+            #expect(document.runtime === runtime && runtime.result == initial)
+            let artifact = try PlanArtifact.capture(measured, title: "Working-copy Analyze")
+            let reopened = try PlanArtifact.decode(artifact.encoded())
+            #expect(reopened.request.context == nil && reopened.request.workingCopyStatement == .update && reopened.result == result)
+
+            document.text = "INSERT INTO main.witness VALUES (1, 'duplicate')"
+            let invalid = try #require(workspace.commands.perform(.analyzeOnWorkingCopy, context: context))
+            await invalid.value
+            #expect(reviews.count == 4 && document.explainPlan?.result == nil)
+            #expect(document.explainPlan?.failure?.category == "sql" && document.explainPlan?.failure?.outcomeUnknown == false)
+            #expect(document.runtime === runtime && runtime.sessionId == session && runtime.result == initial)
+
+            await workspace.run(document, sql: read)
+            #expect(document.runtime === runtime && runtime.sessionId == session && runtime.result?.rows == initial.rows)
+            #expect(try Data(contentsOf: source) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: source.path + ".wal"))
+        } catch {
+            await workspace.shutdown()
+            throw error
+        }
+        await workspace.shutdown()
+    }
+
+    private var repository: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+    }
+}

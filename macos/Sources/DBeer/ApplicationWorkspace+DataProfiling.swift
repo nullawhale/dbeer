@@ -19,14 +19,27 @@ extension ApplicationWorkspace {
               grid.pendingCount == 0, !grid.hasInlineDraft, !grid.outcomeUnknown, !grid.resultIsStale,
               let profileID = document.profileID,
               let profile = library.savedConnections.first(where: { $0.id == profileID }),
-              [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine),
+              [.postgresql, .mysql, .mariadb, .sqlite, .duckdb].contains(profile.engine),
               grid.columns.contains(where: { Data($0.name.utf8) == Data(column.name.utf8) }),
               let binding = SessionMonitorProfileBinding(profile) else {
-            throw GridProfileFailure("Open a current PostgreSQL, MySQL, MariaDB or SQLite table view and resolve local changes before capturing a fresh sample.")
+            throw GridProfileFailure("Open a current PostgreSQL, MySQL, MariaDB, SQLite or DuckDB table view and resolve local changes before capturing a fresh sample.")
         }
         let sourceRuntime = document.runtime
         let sourceSessionID = sourceRuntime?.sessionId
         let sourcePresentation = grid.presentation
+        let duckDBSourceQueryID: String?
+        if profile.engine == .duckdb {
+            guard table.kind == "table", DuckDBCatalogAdmission.sampleValueKind(column) != nil,
+                  let sourceRuntime, sourceRuntime.engine == .duckdb, sourceRuntime.connectionState == .connected,
+                  sourceRuntime.transactionStatus == .idle, !sourceRuntime.isExecuting,
+                  DuckDBCatalogAdmission.sampleCapabilities.isSubset(of: sourceRuntime.capabilities),
+                  let sourceSessionID, document.tableResult?.sessionId == sourceSessionID,
+                  document.tableResult?.nativeValues != nil, document.tableResult?.truncated != true,
+                  let query = document.tableResult?.queryId else {
+                throw GridProfileFailure("Reload an eligible stored DuckDB table on its original connection before sampling an exact scalar column.")
+            }
+            duckDBSourceQueryID = query
+        } else { duckDBSourceQueryID = nil }
         let current: @MainActor () -> Bool = { [weak self, weak document, weak grid, weak sourceRuntime] in
             guard let self, let document, let grid, self.gridProfileBindingIsCurrent(binding),
                   self.ownedSQLContext(for: document) != nil, document.profileID == profileID,
@@ -34,13 +47,19 @@ extension ApplicationWorkspace {
                   document.grid === grid, grid.presentation === sourcePresentation,
                   !grid.outcomeUnknown, !grid.resultIsStale, let actual = document.table,
                   ForeignKeyPickerValues.sameTable(actual, table) else { return false }
+            if let duckDBSourceQueryID {
+                guard document.tableResult?.queryId == duckDBSourceQueryID, document.tableResult?.sessionId == sourceSessionID,
+                      sourceRuntime?.connectionState == .connected, sourceRuntime?.transactionStatus == .idle else { return false }
+            }
             return true
         }
         let lease = SessionMonitorClientLease()
         let attempt = UUID()
         let reviewID = "data-profile:" + attempt.uuidString
-        let model = GridProfileServerModel(table: table, column: column, engine: profile.engine, connect: { [weak self] in
+        let model = GridProfileServerModel(table: table, column: column, engine: profile.engine, duckDBSourceQueryID: duckDBSourceQueryID,
+            connect: { [weak self] in
             guard let self, current() else { throw CancellationError() }
+            if duckDBSourceQueryID != nil, let sourceSessionID { return sourceSessionID }
             var settings = try await self.readonlyOperationSettings(profile, attempt: attempt)
             guard current() else { throw CancellationError() }
             settings.policy.readOnly = true
@@ -59,12 +78,17 @@ extension ApplicationWorkspace {
                 throw GridProfileFailure("The helper could not establish a dedicated readonly sample connection.")
             }
             return session
-        }, send: { command in
+        }, send: { [weak sourceRuntime] command in
+            if duckDBSourceQueryID != nil {
+                guard let sourceRuntime else { throw CancellationError() }
+                return try await sourceRuntime.sendDuckDBProfileSample(command)
+            }
             guard let client = lease.client else { throw BackendTransportError(.notReady) }
             return try await client.request(command)
         }, isCurrent: current, canStart: { [weak self, weak document, weak grid] in
             guard let self, let document, let grid else { return false }
             return self.canStartOperation(document) && !document.isRunning && !document.isNavigatingTable &&
+                (duckDBSourceQueryID == nil || document.runtime?.isExecuting == false) &&
                 !document.hasPendingBrowseChanges && grid.pendingCount == 0 && !grid.hasInlineDraft
         }, didClose: { [weak self] id in self?.gridProfileServers[id] = nil }, cancelPreparation: {
             SSHConnectionReview.cancel(ownerID: attempt)

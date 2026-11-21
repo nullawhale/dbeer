@@ -717,6 +717,28 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    func sendDuckDBProfileSample(_ command: BackendCommand) async throws -> BackendMessage {
+        guard engine == .duckdb, let sessionId, command.sessionId == sessionId,
+              let helper, let query = command.queryId else { throw BackendTransportError(.notReady) }
+        if command.type == "cancel", activeQueryId == query {
+            return try await helper.request(command)
+        }
+        guard command.catalog?.kind == DuckDBCatalogAdmission.sampleKind, !stopping, !isExecuting,
+              connectionState == .connected, transactionStatus == .idle else {
+            throw GridProfileFailure("The original DuckDB table session is busy or unavailable.")
+        }
+        activeQueryId = query
+        queryPhase = .starting
+        queryStartedAt = .now
+        defer { if activeQueryId == query { finishQuery() } }
+        do {
+            return try await helper.request(command)
+        } catch let error as BackendRemoteError {
+            if self.sessionId == sessionId, error.reply.connected == false { showRemoteFailure(error) }
+            throw error
+        }
+    }
+
     func stop() async {
         guard canStop, let queryId = activeQueryId, let sessionId, let helper else { return }
         let generation = helperGeneration

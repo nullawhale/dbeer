@@ -136,6 +136,38 @@ struct CatalogRequest: Codable, Sendable, Equatable {
     /// PostgreSQL-only, read-only DDL generation. Empty enum labels are values.
     var typeChange: TypeChange?
     var relationshipScope: SQLiteRelationshipScope? = nil
+    var duckDBProfileSample: DuckDBProfileSampleRequest? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, schema, object, objectKind, identity, search, page, cursor, sort, filters
+        case filterExpression, typeChange, relationshipScope
+        case duckDBProfileSample = "duckdbProfileSample"
+    }
+}
+
+struct DuckDBProfileSampleRequest: Codable, Sendable, Equatable {
+    let sourceQueryId: String
+    let column: String
+    let rowLimit: Int
+
+    var isValid: Bool {
+        BackendMessage.validID(sourceQueryId) && !sourceQueryId.contains("\0") &&
+            DuckDBCatalogAdmission.validSampleIdentifier(column) && (1...DuckDBCatalogAdmission.sampleRowLimit).contains(rowLimit)
+    }
+}
+
+extension DuckDBProfileSampleRequest {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: RelationshipSelectorCodingKey.self)
+        guard Set(values.allKeys.map(\.stringValue)) == ["sourceQueryId", "column", "rowLimit"] else {
+            throw BackendTransportError(.invalidMessage)
+        }
+        let sample = try decoder.container(keyedBy: CodingKeys.self)
+        sourceQueryId = try sample.decode(String.self, forKey: .sourceQueryId)
+        column = try sample.decode(String.self, forKey: .column)
+        rowLimit = try sample.decode(Int.self, forKey: .rowLimit)
+        guard isValid else { throw BackendTransportError(.invalidMessage) }
+    }
 }
 
 extension CatalogRequest {
@@ -162,6 +194,12 @@ extension CatalogRequest {
             if kind != "name" { guard supportsMetadataPaging else { throw BackendTransportError(.invalidMessage) } }
         }
         relationshipScope = values.contains(.relationshipScope) ? try values.decode(SQLiteRelationshipScope.self, forKey: .relationshipScope) : nil
+        duckDBProfileSample = values.contains(.duckDBProfileSample) ? try values.decode(DuckDBProfileSampleRequest.self, forKey: .duckDBProfileSample) : nil
+        if kind == DuckDBCatalogAdmission.sampleKind || duckDBProfileSample != nil {
+            let fields = try decoder.container(keyedBy: RelationshipSelectorCodingKey.self)
+            guard Set(fields.allKeys.map(\.stringValue)) == ["kind", "schema", "object", "objectKind", "duckdbProfileSample"],
+                  DuckDBCatalogAdmission.admitsSample(self) else { throw BackendTransportError(.invalidMessage) }
+        }
         if let relationshipScope {
             guard kind == "browse", relationshipScope.matches(.init(schema: schema ?? "", name: object ?? "", kind: objectKind ?? "")) else { throw BackendTransportError(.invalidMessage) }
         }
@@ -449,6 +487,11 @@ struct BackendCommand: Codable, Sendable, Equatable {
 
     static func catalog(sessionId: String, queryId: String = UUID().uuidString, request: CatalogRequest) -> Self {
         Self(type: "catalog", requestId: UUID().uuidString, sessionId: sessionId, queryId: queryId, catalog: request, stream: true)
+    }
+
+    static func duckDBProfileSample(sessionId: String, queryId: String, request: CatalogRequest) -> Self {
+        Self(type: "catalog", requestId: UUID().uuidString, sessionId: sessionId, queryId: queryId,
+            catalog: request, resultValues: NativeValue.format)
     }
 
     static func runToFile(sessionId: String, queryId: String = UUID().uuidString, sql: String, export: ExportRequest,

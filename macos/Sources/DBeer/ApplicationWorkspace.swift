@@ -2288,14 +2288,32 @@ final class ApplicationWorkspace: ObservableObject {
 
     // Existing callers keep the single-statement entry point; menu commands use
     // the explicit chooser so changing the target is always a visible choice.
+    func canExplainOnDuckDBWorkingCopy(_ document: SQLDocument, fragment: SQLExecutionFragment) -> Bool {
+        guard let profile = library.savedConnections.first(where: { $0.id == document.profileID }),
+              profile.engine == .duckdb, profile.policy.readOnly, profile.duckdb?.reviewedWrites != true,
+              let runtime = document.runtime, runtime.connectionState == .connected,
+              runtime.activeConnectionId == profile.id, runtime.sessionId != nil, runtime.transactionStatus == .idle,
+              runtime.capabilities.contains(DuckDBExplainAdmission.workingCopyCapability),
+              !editorState.hasMultipleSelections(for: document.id),
+              (sqlLibraryExecutionBinding(document)?.parameters ?? []).isEmpty,
+              fragment.diagnostic == nil, fragment.kind != .script, fragment.statements.count == 1 else { return false }
+        return DuckDBExplainAdmission.workingCopyStatement(fragment.statements[0].sql) != nil
+    }
+
     func explainResolved(_ document: SQLDocument, fragment: SQLExecutionFragment, mode: ExplainMode,
-                         profileBinding capturedProfileBinding: ExplainProfileBinding? = nil) async {
+                         profileBinding capturedProfileBinding: ExplainProfileBinding? = nil, workingCopy: Bool = false) async {
         guard canStartOperation(document), document.isSQLDocument, !document.isRunning,
               !document.isSnapshot, !document.isInvestigation, !document.queryResultSelectionLocked,
               let profileID = document.profileID,
               let profile = library.savedConnections.first(where: { $0.id == profileID }) else { return }
         do {
-            _ = try ExplainPlanModel.request(fragment: fragment, mode: mode, engine: profile.engine)
+            if workingCopy {
+                guard canExplainOnDuckDBWorkingCopy(document, fragment: fragment) else {
+                    throw ExecutionPolicyError(message: "Working-copy Explain needs the original idle read-only DuckDB tab and one direct, parameterless INSERT, UPDATE or DELETE.")
+                }
+            } else {
+                _ = try ExplainPlanModel.request(fragment: fragment, mode: mode, engine: profile.engine)
+            }
             guard let binding = capturedProfileBinding ?? ExplainProfileBinding(profile), binding.matches(profile) else {
                 throw ExecutionPolicyError(message: "The exact connection context could not be captured. SQL was not executed.")
             }
@@ -2309,12 +2327,12 @@ final class ApplicationWorkspace: ObservableObject {
                 sourceProfileID: profileID, sourceProfileBinding: binding,
                 definitions: sqlLibraryExecutionBinding(document)?.parameters ?? [], mode: mode,
                 statements: [item], targets: [target], defaultTargetID: target.id)
-            try await executeExplainBatch(document, draft: draft, statements: [item], target: target, planKind: nil)
+            try await executeExplainBatch(document, draft: draft, statements: [item], target: target, planKind: nil, workingCopy: workingCopy)
         } catch { document.localError = error.localizedDescription }
     }
 
     private func executeExplainBatch(_ source: SQLDocument, draft: ExplainBatchDraft, statements: [ExplainBatchStatement],
-                                     target choice: ExplainBatchTarget, planKind: ExplainPlanKind?) async throws {
+                                     target choice: ExplainBatchTarget, planKind: ExplainPlanKind?, workingCopy: Bool = false) async throws {
         guard canStartOperation(source), !source.isRunning, !source.queryResultSelectionLocked,
               choice.profile.supportsExplain(draft.mode),
               pendingQueryParameterPrompt == nil, pendingExplainOptionsPrompt == nil else { return }
@@ -2325,7 +2343,14 @@ final class ApplicationWorkspace: ObservableObject {
             }
             let fragment = SQLExecutionFragment(kind: .statement, sourceSQL: statement.sql, range: statement.range,
                 statements: [.init(sql: statement.sql, range: statement.range)], diagnostic: nil, firstLine: statement.line, lastLine: statement.line)
-            _ = try ExplainPlanModel.request(fragment: fragment, mode: draft.mode, engine: .duckdb)
+            if workingCopy {
+                guard choice.documentID == source.id, choice.sessionID == source.runtime?.sessionId,
+                      canExplainOnDuckDBWorkingCopy(source, fragment: fragment) else {
+                    throw ExecutionPolicyError(message: "The working-copy Explain owner or selected statement changed.")
+                }
+            } else {
+                _ = try ExplainPlanModel.request(fragment: fragment, mode: draft.mode, engine: .duckdb)
+            }
         }
         if choice.profile.engine.hasEngineDiagnostics {
             guard draft.definitions.isEmpty, planKind == nil, statements.allSatisfy({ $0.action == .plan }) else {
@@ -2401,9 +2426,12 @@ final class ApplicationWorkspace: ObservableObject {
             guard targetValid() else { throw CancellationError() }
             let client = try await ensureHelper()
             guard targetValid() else { throw CancellationError() }
-            if services[choice.profile.id]?.connectionState != .connected { await connectProfile(choice.profile.id) }
-            guard targetValid(), services[choice.profile.id]?.connectionState == .connected else { throw CancellationError() }
+            if !workingCopy {
+                if services[choice.profile.id]?.connectionState != .connected { await connectProfile(choice.profile.id) }
+                guard targetValid(), services[choice.profile.id]?.connectionState == .connected else { throw CancellationError() }
+            }
             if target.runtime?.connectionState != .connected {
+                guard !workingCopy else { throw CancellationError() }
                 let runtime = WorkspaceModel(connectionStore: connectionStore, credentialStore: credentialStore)
                 expectedRuntime = runtime
                 expectedSessionID = nil
@@ -2425,6 +2453,11 @@ final class ApplicationWorkspace: ObservableObject {
                 guard runtime.policy.readOnly, runtime.transactionStatus == .idle,
                       await client.supportsDuckDBExplain(sessionId: sessionID), targetValid() else {
                     throw ExecutionPolicyError(message: "DuckDB Explain is unavailable for this read-only owner.")
+                }
+                if workingCopy {
+                    guard await client.supportsDuckDBWorkingCopyExplain(sessionId: sessionID), targetValid() else {
+                        throw ExecutionPolicyError(message: "Working-copy Explain is unavailable for this DuckDB owner.")
+                    }
                 }
                 if let parameters {
                     guard let sql = statements.first?.sql, DuckDBQueryParameters.preparedSQL(sql, parameters) != nil else {
@@ -2481,7 +2514,8 @@ final class ApplicationWorkspace: ObservableObject {
                         rangeLength: statement.range.length, profileId: choice.profile.id.uuidString,
                         sessionId: sessionID, transactionStatus: transaction.rawValue)
                 }
-                var request = ExplainRequest(sql: statement.sql, mode: draft.mode, parameters: parameters, planKind: planKind)
+                var request = ExplainRequest(sql: statement.sql, mode: draft.mode, parameters: parameters, planKind: planKind,
+                    duckDBWorkingCopy: workingCopy ? true : nil)
                 if statement.action == .plan {
                     let helperSupportsOptions = await client.supportsExplainOptions()
                     guard targetValid() else { throw CancellationError() }
@@ -2554,7 +2588,7 @@ final class ApplicationWorkspace: ObservableObject {
                     OperationRequest(type: "execute", sql: statement.sql, parameters: parameters)
                 guard let authorization = try await authorizeOperations([operation], sessionID: sessionID,
                     profile: choice.profile, client: client, sourceSQL: statement.sql,
-                    forceConfirmation: request.writeIntent != nil) else {
+                    forceConfirmation: request.writeIntent != nil || workingCopy) else {
                     source.explainExecutions[index].status = "Not executed — review cancelled"
                     if statement.action == .plan {
                         source.explainPlan?.status = "Not executed — review cancelled"

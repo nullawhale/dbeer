@@ -5,6 +5,7 @@ package duckdb
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -210,9 +211,17 @@ func (s *Session) lookupCatalogRelation(ctx context.Context, request protocol.Ca
 
 // Catalog handles the bounded read-only catalog operations for a native owner.
 func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Response {
-	return s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
+	browse := c.Catalog != nil && c.Catalog.Kind == "browse"
+	if browse {
+		s.profileSample = nil
+	}
+	result := s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
 		return s.executeCatalog(ctx, c)
 	})
+	if browse && (result.Type != "query.result" || ctx.Err() != nil) {
+		s.profileSample = nil
+	}
+	return result
 }
 
 func (s *Session) SupportsDuckDBIndexCatalog() bool {
@@ -234,6 +243,9 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 	if request == nil || !request.Valid() || request.Identity != "" || c.Export != nil || len(c.Parameters) != 0 ||
 		(request.ObjectKind != "" && request.ObjectKind != "table" && request.ObjectKind != "view") {
 		return s.failure(ctx, c, "validation", "Invalid DuckDB catalog request.", false)
+	}
+	if request.Kind == protocol.DuckDBFreshSampleCatalogKind {
+		return s.readProfileSample(ctx, c)
 	}
 	if request.Cursor != "" || len(request.Sort) != 0 || request.RelationshipScope != nil {
 		return s.failure(ctx, c, "capability", "Use DuckDB's default table order and offset pages.", false)
@@ -421,6 +433,13 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 	if result.Type == "query.result" {
 		if expression == nil {
 			result.SQL = sql
+		}
+		if s.SupportsDuckDBFreshSample() && relation.kind == "table" && relation.definition != nil &&
+			c.ResultValues == protocol.NativeResultValuesFormat && result.NativeValues != nil && !result.Truncated {
+			s.profileSample = &profileSampleLease{
+				sessionID: c.SessionID, queryID: c.QueryID, schema: request.Schema, table: request.Object,
+				relation: relation, columns: slices.Clone(result.Columns),
+			}
 		}
 		if before.identity != "" {
 			after, err := s.reviewedChangeTable(ctx, request.Schema, request.Object)

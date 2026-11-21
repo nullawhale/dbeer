@@ -39,6 +39,15 @@ struct AppCommandID: RawRepresentable, Codable, Hashable, Identifiable, Sendable
     static let runScript = Self(rawValue: "query.runScript")
     static let explain = Self(rawValue: "query.explain")
     static let explainAnalyze = Self(rawValue: "query.explainAnalyze")
+    static let explainOnWorkingCopy = Self(rawValue: "query.explainOnWorkingCopy")
+    static let analyzeOnWorkingCopy = Self(rawValue: "query.analyzeOnWorkingCopy")
+    var workingCopyExplainMode: ExplainMode? {
+        switch self {
+        case .explainOnWorkingCopy: .plan
+        case .analyzeOnWorkingCopy: .analyze
+        default: nil
+        }
+    }
     static let stop = Self(rawValue: "query.stop")
     static let runToJSON = Self(rawValue: "query.runToJSON")
     static let runToCSV = Self(rawValue: "query.runToCSV")
@@ -155,6 +164,8 @@ struct AppCommandDescriptor: Identifiable, Hashable, Sendable {
             defaultShortcut: AppShortcut(key: "return", modifiers: [.command, .shift])),
         .init(id: .explain, title: "Explain", scope: .sqlDocument),
         .init(id: .explainAnalyze, title: "Explain Analyze…", scope: .sqlDocument),
+        .init(id: .explainOnWorkingCopy, title: "Explain on Working Copy…", scope: .sqlDocument),
+        .init(id: .analyzeOnWorkingCopy, title: "Analyze on Working Copy…", scope: .sqlDocument),
         .init(id: .stop, title: "Stop", scope: .document),
         .init(id: .runToJSON, title: "Run to JSON File…", scope: .sqlDocument),
         .init(id: .runToCSV, title: "Run to CSV File…", scope: .sqlDocument),
