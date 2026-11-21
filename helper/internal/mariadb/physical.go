@@ -36,27 +36,50 @@ func mariaDBPhysicalObject(b tableedit.Baseline) tableedit.PhysicalObject {
 }
 
 func (s *Session) PhysicalInspect(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, false)
+	return s.inspectMariaDBPhysical(ctx, target, false, false)
 }
 
 func (s *Session) PhysicalInspectMariaDBRangeTail(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, true)
+	return s.inspectMariaDBPhysical(ctx, target, true, false)
 }
 
-func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.Target, rangeTail bool) (tableedit.PhysicalInspection, error) {
+func (s *Session) PhysicalInspectMariaDBRangeTailDrop(ctx context.Context, target tableedit.Target, appendTail bool) (tableedit.PhysicalInspection, error) {
+	return s.inspectMariaDBPhysical(ctx, target, appendTail, true)
+}
+
+func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.Target, appendTail, dropTail bool) (tableedit.PhysicalInspection, error) {
 	b, err := s.StructureLoad(ctx, target)
 	if err != nil {
 		return tableedit.PhysicalInspection{}, err
 	}
-	if d, ok := mariaDBPhysicalRangeLayout(b); rangeTail && ok && len(d.Partitions) < mariaDBRangePartitionLimit {
-		if _, err := s.rangeTailInspection(ctx, b, d); err != nil {
-			return tableedit.PhysicalInspection{}, err
+	if appendTail || dropTail {
+		if d, ok := mariaDBPhysicalRangeLayout(b); ok {
+			operations := []string{}
+			object := mariaDBRangeTailObject(b, d)
+			if appendTail && len(d.Partitions) < mariaDBRangePartitionLimit {
+				operations = append(operations, tableedit.MariaDBRangeTailOperation)
+			}
+			if dropTail && mariaDBRangeTailCanDrop(b, d) {
+				if len(operations) == 0 {
+					object.Limitations = nil
+				}
+				object.Limitations = append(object.Limitations, mariaDBRangeTailDropLimitation)
+				operations = append(operations, tableedit.MariaDBRangeTailDropOperation)
+			}
+			if len(operations) != 0 {
+				if _, err := s.rangeTailInspection(ctx, b, d); err != nil {
+					return tableedit.PhysicalInspection{}, err
+				}
+				return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
+					Objects: []tableedit.PhysicalObject{object}, Operations: operations}, nil
+			}
 		}
-		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
-			Objects: []tableedit.PhysicalObject{mariaDBRangeTailObject(b, d)}, Operations: []string{tableedit.MariaDBRangeTailOperation}}, nil
-	}
-	if rangeTail && b.Advanced != nil {
-		return tableedit.PhysicalInspection{}, errors.New("Tail append requires at most 15 plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
+		if b.Advanced != nil {
+			if dropTail {
+				return tableedit.PhysicalInspection{}, errors.New("Tail removal requires at least two plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
+			}
+			return tableedit.PhysicalInspection{}, errors.New("Tail append requires at most 15 plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
+		}
 	}
 	if !mariaDBOnlineIndexEligible(b) {
 		return tableedit.PhysicalInspection{}, errors.New("Online index operations require an ordinary, permanent InnoDB table, complete native metadata and an already strict SQL mode.")
@@ -66,7 +89,7 @@ func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.T
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
-	if d.Intent.Kind == tableedit.MariaDBRangeTailOperation {
+	if d.Intent.Kind == tableedit.MariaDBRangeTailOperation || d.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 		return s.prepareMariaDBRangeTail(ctx, d)
 	}
 	if !d.Valid() || !mariaDBOnlineIndex(d.Intent) {
@@ -133,7 +156,7 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
-	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation {
+	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation || p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 		return []tableedit.Execution{s.applyMariaDBRangeTail(ctx, p, progress)}
 	}
 	evidence, ok := p.Evidence.(mariaDBPhysicalEvidence)
@@ -149,9 +172,13 @@ func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan)
 	if err != nil {
 		return nil, err
 	}
-	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation {
+	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation || p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 		if layout, ok := mariaDBPhysicalRangeLayout(b); ok {
-			return []tableedit.PhysicalObject{mariaDBRangeTailObject(b, layout)}, nil
+			object := mariaDBRangeTailObject(b, layout)
+			if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
+				object.Limitations = []string{mariaDBRangeTailDropLimitation}
+			}
+			return []tableedit.PhysicalObject{object}, nil
 		}
 		return nil, tableedit.ErrUnsupported
 	}

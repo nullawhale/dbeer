@@ -41,7 +41,13 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			return reject("Physical catalog inspection is unavailable.")
 		}
 		var inspection tableedit.PhysicalInspection
-		if c.Structure.Physical.MariaDBRangeTail != nil {
+		if c.Structure.Physical.MariaDBRangeTailDrop != nil {
+			rangeInspector, ok := a.(tableedit.MariaDBRangeTailDropInspector)
+			if !ok {
+				return reject("MariaDB RANGE tail removal inspection is unavailable on this owner.")
+			}
+			inspection, e = rangeInspector.PhysicalInspectMariaDBRangeTailDrop(ctx, *c.Structure.Physical.Target, c.Structure.Physical.MariaDBRangeTail != nil)
+		} else if c.Structure.Physical.MariaDBRangeTail != nil {
 			rangeInspector, ok := a.(tableedit.MariaDBRangeTailInspector)
 			if !ok {
 				return reject("MariaDB RANGE tail inspection is unavailable on this owner.")

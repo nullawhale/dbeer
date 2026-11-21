@@ -67,6 +67,36 @@ import Testing
         #expect(throws: BackendTransportError.self) { try PhysicalTransportAdmission.validate(inspection, command: legacyInspect) }
     }
 
+    @Test func mariaDBRangeTailDropBindsExactFinalPartitionAndNativeDefaults() throws {
+        let fixture = try fixture()
+        let physical = try #require(fixture.validReplies.compactMap(\.structure.physical).first { $0.plan?.draft.intent.kind == structureMariaDBRangeTailDropOperation })
+        let plan = try #require(physical.plan)
+        let command = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(physical, command: command)
+        #expect(!plan.draft.valid(for: .mysql) && plan.draft.valid(for: .mariadb))
+        for sql in [plan.sql[0].replacingOccurrences(of: "`p_high`", with: "`p_low`"),
+                    plan.sql[0].replacingOccurrences(of: ";", with: ", ALGORITHM=INPLACE;"),
+                    plan.sql[0].replacingOccurrences(of: "`ranges`", with: "`other`")] {
+            var altered = plan
+            altered.sql = [sql]
+            #expect(throws: BackendTransportError.self) {
+                try PhysicalTransportAdmission.validate(.init(draft: altered.draft, plan: altered), command: command)
+            }
+        }
+        var altered = plan
+        altered.consequences[0].message = "Future values are unaffected."
+        #expect(!altered.matchesMariaDBRangeTailDrop)
+
+        let inspection = try #require(fixture.validReplies.compactMap(\.structure.physical).first { $0.inspection?.operations.contains(structureMariaDBRangeTailDropOperation) == true })
+        let legacy = BackendCommand(type: "structure.physical.inspect", requestId: "request", sessionId: "owner", queryId: "query",
+                                    structure: .init(physical: .init(mariaDBRangeTail: true, target: plan.draft.target)))
+        #expect(throws: BackendTransportError.self) { try PhysicalTransportAdmission.validate(inspection, command: legacy) }
+        var opted = legacy
+        opted.structure?.physical?.mariaDBRangeTailDrop = true
+        try PhysicalTransportAdmission.validate(inspection, command: opted)
+    }
+
     @Test func portableDraftExcludesEvidenceAndExecutionAuthority() throws {
         var draft = try fixture().portable
         #expect(draft.valid)

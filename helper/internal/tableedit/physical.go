@@ -15,6 +15,7 @@ import (
 
 const PhysicalCapability = "tableStructurePhysicalV1"
 const MariaDBRangeTailOperation = "mariaDBRangeTailAppend"
+const MariaDBRangeTailDropOperation = "mariaDBRangeTailDrop"
 
 var mariaDBRangeTailName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
 
@@ -157,6 +158,10 @@ func (x PhysicalIntent) Valid() bool {
 		return x.Child != nil && x.Bound == nil && x.Index == nil && x.Engine == "" && x.Algorithm == "" && x.Lock == "" && len(x.Partitions)+len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && (x.Kind != "finalizePartition" || !x.Concurrent)
 	case "dropPartition", "truncatePartition":
 		return (x.Child != nil && len(x.Partitions) == 0 || x.Child == nil && len(x.Partitions) > 0) && x.Bound == nil && x.Index == nil && x.Engine == "" && len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent && (x.Child != nil && x.Algorithm == "" && x.Lock == "" || x.Child == nil && physicalAlgorithm(x.Algorithm, x.Lock))
+	case MariaDBRangeTailDropOperation:
+		return len(x.Partitions) == 1 && MariaDBRangeTailName(x.Partitions[0]) &&
+			x.Child == nil && x.Bound == nil && x.Index == nil && x.Engine == "" && x.Algorithm == "" && x.Lock == "" &&
+			len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent
 	case MariaDBRangeTailOperation:
 		if x.Child != nil || x.Bound != nil || x.Index != nil || x.Engine != "" || x.Algorithm != "" || x.Lock != "" || len(x.Partitions)+len(x.ColumnOrder) != 0 || x.Count != 0 || x.Concurrent || len(x.Definitions) != 1 {
 			return false
@@ -201,17 +206,19 @@ func (d PhysicalDraft) Valid() bool {
 }
 
 type PhysicalRequest struct {
-	MariaDBRangeTail *bool          `json:"mariaDBRangeTail,omitempty"`
-	Target           *Target        `json:"target,omitempty"`
-	Draft            *PhysicalDraft `json:"draft,omitempty"`
-	Apply            *Apply         `json:"apply,omitempty"`
+	MariaDBRangeTailDrop *bool          `json:"mariaDBRangeTailDrop,omitempty"`
+	MariaDBRangeTail     *bool          `json:"mariaDBRangeTail,omitempty"`
+	Target               *Target        `json:"target,omitempty"`
+	Draft                *PhysicalDraft `json:"draft,omitempty"`
+	Apply                *Apply         `json:"apply,omitempty"`
 }
 
 func (r PhysicalRequest) Valid(c string) bool {
 	if c == "structure.physical.inspect" {
-		return r.Target != nil && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile && r.Draft == nil && r.Apply == nil && (r.MariaDBRangeTail == nil || *r.MariaDBRangeTail)
+		return r.Target != nil && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile && r.Draft == nil && r.Apply == nil && (r.MariaDBRangeTail == nil || *r.MariaDBRangeTail) &&
+			(r.MariaDBRangeTailDrop == nil || *r.MariaDBRangeTailDrop)
 	}
-	if r.Target != nil || r.MariaDBRangeTail != nil {
+	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil {
 		return false
 	}
 	switch c {

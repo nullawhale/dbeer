@@ -164,7 +164,7 @@ struct PhysicalStructureIntegrationTests {
             let model = try f.open(table)
             #expect(!model.operationKinds.contains(structureMariaDBRangeTailOperation))
             await model.inspect()
-            try #require(model.error == nil && model.operationKinds == [structureMariaDBRangeTailOperation])
+            try #require(model.error == nil && model.operationKinds == [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation])
             #expect(model.objects.first?.partitions.map(\.description) == ["-10", "20"])
             model.intent = .init(kind: structureMariaDBRangeTailOperation, definitions: [
                 .init(name: "p_tail", bound: .init(kind: "range", to: [.init(kind: "integer", value: "20")]))
@@ -191,6 +191,47 @@ struct PhysicalStructureIntegrationTests {
             #expect(f.rows == [["0"]])
             await model.checkStatus()
             #expect(model.report?.id == report.id && !model.canApply)
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedRangeTailDropKeepsRemainingRowsAndStatus() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("maria_drop_tail")
+            try await f.run("CREATE TABLE \(table)(id INT PRIMARY KEY, payload VARBINARY(8), KEY keep_payload(payload)) ENGINE=InnoDB PARTITION BY RANGE(id) (PARTITION p_low VALUES LESS THAN(-10), PARTITION p_high VALUES LESS THAN(20), PARTITION p_tail VALUES LESS THAN(30))")
+            try await f.run("INSERT INTO \(table) VALUES (-12,X'00FF'),(-10,X''),(19,NULL)")
+            let model = try f.open(table)
+            #expect(!model.operationKinds.contains(structureMariaDBRangeTailDropOperation))
+            await model.inspect()
+            try #require(model.error == nil && model.operationKinds.contains(structureMariaDBRangeTailDropOperation))
+            model.intent = .init(kind: structureMariaDBRangeTailDropOperation, partitions: ["p_high"])
+            #expect(!model.canPreview)
+            model.intent.partitions = ["p_tail"]
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed tail removal"))
+            #expect(plan.matchesMariaDBRangeTailDrop && plan.locking.contains("native defaults"))
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            f.decisions.approve = true
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing tail removal status"))
+            #expect(report.outcome.state == "applied" && report.outcome.reconciled)
+            #expect(report.outcome.observed?.first?.partitions.map(\.name) == ["p_low", "p_high"])
+            #expect(report.outcome.observed?.first?.partitions.map(\.description) == ["-10", "20"])
+            #expect(report.outcome.observed?.first?.indexes.map(\.name).contains("keep_payload") == true)
+            #expect(f.decisions.reviews.last?.generatedPreview?.contains("Future values outside the remaining ranges will be rejected.") == true)
+            try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
+            #expect(f.rows == [["-12", "00FF"], ["-10", ""], ["19", nil]])
+            await model.checkStatus()
+            #expect(model.report?.id == report.id && model.report?.outcome == report.outcome && !model.canApply)
             await f.finish()
         } catch {
             await f.finish()

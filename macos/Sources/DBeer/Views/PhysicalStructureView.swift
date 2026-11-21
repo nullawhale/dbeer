@@ -135,7 +135,13 @@ private struct PhysicalIntentEditor: View {
     var body: some View {
         GroupBox("Selected operation") {
             VStack(alignment: .leading, spacing: 10) {
-                Picker("Operation", selection: Binding(get: { intent.kind }, set: { intent = PhysicalStructureModel.emptyIntent($0, engine: engine, schema: schema) })) {
+                Picker("Operation", selection: Binding(get: { intent.kind }, set: { kind in
+                    var selected = PhysicalStructureModel.emptyIntent(kind, engine: engine, schema: schema)
+                    if kind == structureMariaDBRangeTailDropOperation {
+                        selected.partitions = partitions.last.map { [$0] }
+                    }
+                    intent = selected
+                })) {
                     ForEach(kinds, id: \.self) { Text(PhysicalOperationLabels.label($0)).tag($0) }
                     if !kinds.contains(intent.kind) { Text(PhysicalOperationLabels.label(intent.kind) + " · unavailable for this object").tag(intent.kind) }
                 }.controlHover()
@@ -144,6 +150,9 @@ private struct PhysicalIntentEditor: View {
                 fields
                 if intent.kind == structureMariaDBRangeTailOperation {
                     Text("MariaDB selects the ALTER algorithm and locking level. Apply holds an exclusive table lock to verify the existing partitions and rows.")
+                        .font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBRangeTailDropOperation {
+                    Text("Apply checks that the final partition is empty under an exclusive table write lock. Values outside the remaining ranges will be rejected.")
                         .font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
@@ -167,7 +176,9 @@ private struct PhysicalIntentEditor: View {
             Toggle("Detach CONCURRENTLY (outside a transaction)", isOn: Binding(get: { intent.concurrent == true }, set: { intent.concurrent = $0 ? true : nil })).controlHover()
         }
         if intent.bound != nil { PhysicalBoundEditor(bound: Binding(get: { intent.bound ?? .init(kind: "default") }, set: { if intent.bound != nil { intent.bound = $0 } }), allowsFrom: true) }
-        if intent.partitions != nil {
+        if intent.kind == structureMariaDBRangeTailDropOperation {
+            if let name = intent.partitions?.first { LabeledContent("Final partition", value: name).textSelection(.enabled) }
+        } else if intent.partitions != nil {
             StructureOrderedColumnsEditor(title: "Exact selected partition names", options: partitions.isEmpty ? nil : partitions,
                 columns: Binding(get: { intent.partitions ?? [] }, set: { intent.partitions = $0 }))
         }

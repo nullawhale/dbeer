@@ -16,3 +16,7 @@ type PhysicalInspector interface {
 type MariaDBRangeTailInspector interface {
 	PhysicalInspectMariaDBRangeTail(context.Context, Target) (PhysicalInspection, error)
 }
+
+type MariaDBRangeTailDropInspector interface {
+	PhysicalInspectMariaDBRangeTailDrop(context.Context, Target, bool) (PhysicalInspection, error)
+}

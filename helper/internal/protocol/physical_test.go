@@ -73,3 +73,36 @@ func TestMariaDBRangeTailWireRejectsAdditionalIntent(t *testing.T) {
 		}
 	}
 }
+
+func TestMariaDBRangeTailDropUsesDedicatedIntentAndInspection(t *testing.T) {
+	target := `{"schema":"fixture","table":"samples","create":false}`
+	for _, marker := range []string{`,"mariaDBRangeTailDrop":true`, `,"mariaDBRangeTail":true,"mariaDBRangeTailDrop":true`} {
+		raw := `{"physical":{"target":` + target + marker + `}}`
+		r, ok := parsePhysicalStructure([]byte(raw), "structure.physical.inspect")
+		if !ok || r.Physical == nil || r.Physical.MariaDBRangeTailDrop == nil || !*r.Physical.MariaDBRangeTailDrop {
+			t.Fatal("positive scoped inspection marker was not parsed")
+		}
+	}
+	for _, marker := range []string{`,"mariaDBRangeTailDrop":false`, `,"mariaDBRangeTailDrop":null`, `,"mariaDBRangeTailDrop":"true"`} {
+		if _, ok := parsePhysicalStructure([]byte(`{"physical":{"target":`+target+marker+`}}`), "structure.physical.inspect"); ok {
+			t.Fatal("invalid scoped inspection marker parsed")
+		}
+	}
+	prefix := `{"physical":{"draft":{"version":1,"target":` + target + `,"intent":{"kind":"mariaDBRangeTailDrop","partitions":`
+	for _, c := range []struct {
+		tail  string
+		valid bool
+	}{
+		{`["p_tail"]}}}}`, true},
+		{`["p_tail"],"algorithm":"INPLACE"}}}}`, false},
+		{`["p_tail"],"lock":"NONE"}}}}`, false},
+		{`["p_tail","p_low"]}}}}`, false},
+		{`["p-tail"]}}}}`, false},
+		{`[]}}}}`, false},
+		{`["p_tail"],"definitions":[]}}}}`, false},
+	} {
+		if _, ok := parsePhysicalStructure([]byte(prefix+c.tail), "structure.physical.preview"); ok != c.valid {
+			t.Errorf("wrong typed DROP admission for %s", c.tail)
+		}
+	}
+}

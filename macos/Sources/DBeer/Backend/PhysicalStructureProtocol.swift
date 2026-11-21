@@ -3,6 +3,8 @@ import Foundation
 let structurePhysicalCapability = "tableStructurePhysicalV1"
 let structureMariaDBRangeTailCapability = "tableStructureMariaDBRangeTailV1"
 let structureMariaDBRangeTailOperation = "mariaDBRangeTailAppend"
+let structureMariaDBRangeTailDropCapability = "tableStructureMariaDBRangeTailDropV1"
+let structureMariaDBRangeTailDropOperation = "mariaDBRangeTailDrop"
 
 private func mariaDBRangeTailName(_ value: String) -> Bool {
     (1...64).contains(value.utf8.count) && value.utf8.allSatisfy {
@@ -131,15 +133,17 @@ extension StructurePhysicalDraft {
 
 struct StructurePhysicalRequest: Codable, Equatable, Sendable {
     var mariaDBRangeTail: Bool? = nil
+    var mariaDBRangeTailDrop: Bool? = nil
     var target: StructureTarget? = nil
     var `draft`: StructurePhysicalDraft? = nil
     var `apply`: StructureApply? = nil
 }
 extension StructurePhysicalRequest {
-    private enum CodingKeys: String, CodingKey { case `target`, `draft`, `apply`, mariaDBRangeTail }
+    private enum CodingKeys: String, CodingKey { case `target`, `draft`, `apply`, mariaDBRangeTail, mariaDBRangeTailDrop }
     init(from decoder: any Decoder) throws {
-        let c = try physicalKeys(decoder, CodingKeys.self, allowed: ["target", "draft", "apply", "mariaDBRangeTail"])
+        let c = try physicalKeys(decoder, CodingKeys.self, allowed: ["target", "draft", "apply", "mariaDBRangeTail", "mariaDBRangeTailDrop"])
         self.mariaDBRangeTail = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTail)
+        self.mariaDBRangeTailDrop = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTailDrop)
         self.target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
         self.`draft` = try c.decodeIfPresent(StructurePhysicalDraft.self, forKey: .`draft`)
         self.`apply` = try c.decodeIfPresent(StructureApply.self, forKey: .`apply`)
@@ -346,6 +350,7 @@ extension StructurePhysicalIntent {
         case "dropPartition", "truncatePartition":
             allowed = child == nil ? ["partitions", "algorithm", "lock"] : ["child"]; required = allowed
         case structureMariaDBRangeTailOperation: allowed = ["definitions"]; required = allowed
+        case structureMariaDBRangeTailDropOperation: allowed = ["partitions"]; required = allowed
         case "addPartition": allowed = ["definitions", "algorithm", "lock"]; required = allowed
         case "reorganizePartition": allowed = ["partitions", "definitions", "algorithm", "lock"]; required = allowed
         case "addHashPartitions", "coalescePartitions": allowed = ["count", "algorithm", "lock"]; required = allowed
@@ -373,6 +378,9 @@ extension StructurePhysicalIntent {
                   let upper = definition.bound.to?.first, upper.kind == "integer", let value = upper.value,
                   let limit = Int64(value), limit < Int64.max else { return false }
         }
+        if kind == structureMariaDBRangeTailDropOperation {
+            guard partitions?.count == 1, let partition = partitions?.first, mariaDBRangeTailName(partition) else { return false }
+        }
         if kind == "exchangePartition", partitions?.count != 1 { return false }
         if kind == "partitionTable" {
             guard let columns, physicalNames(columns, limit: 32) else { return false }
@@ -386,9 +394,9 @@ extension StructurePhysicalDraft { var valid: Bool { version == 1 && target.vali
 extension StructurePhysicalRequest {
     func valid(for type: String) -> Bool {
         if type == "structure.physical.inspect" {
-            return target.map { $0.valid && !$0.create && $0.reconcile != true } == true && draft == nil && apply == nil && mariaDBRangeTail != false
+            return target.map { $0.valid && !$0.create && $0.reconcile != true } == true && draft == nil && apply == nil && mariaDBRangeTail != false && mariaDBRangeTailDrop != false
         }
-        guard target == nil, mariaDBRangeTail == nil else { return false }
+        guard target == nil, mariaDBRangeTail == nil, mariaDBRangeTailDrop == nil else { return false }
         switch type {
         case "structure.physical.preview": return draft?.valid == true && apply == nil
         case "structure.physical.apply": return draft == nil && apply?.valid == true
@@ -448,8 +456,16 @@ struct StructurePhysicalInspection: Codable, Equatable, Sendable {
     var objects: [StructurePhysicalObject]
     var operations: [String]
     var valid: Bool {
-        version == 1 && ["postgresql", "mysql", "mariadb"].contains(engine) && serverVersion > 0 && !objects.isEmpty && objects.count <= 130 && objects.allSatisfy(\.valid) && operations.count <= 32 && Set(operations).count == operations.count && operations.allSatisfy { StructurePhysicalIntent.kinds.contains($0) } &&
-            (!operations.contains(structureMariaDBRangeTailOperation) || (engine == "mariadb" && operations == [structureMariaDBRangeTailOperation] && objects.count == 1 && objects.first?.mariaDBRangeTailUpperBound != nil))
+        guard version == 1, ["postgresql", "mysql", "mariadb"].contains(engine), serverVersion > 0,
+              !objects.isEmpty, objects.count <= 130, objects.allSatisfy(\.valid),
+              operations.count <= 32, Set(operations).count == operations.count,
+              operations.allSatisfy({ StructurePhysicalIntent.kinds.contains($0) }) else { return false }
+        let appendTail = operations.contains(structureMariaDBRangeTailOperation)
+        let dropTail = operations.contains(structureMariaDBRangeTailDropOperation)
+        guard appendTail || dropTail else { return true }
+        guard engine == "mariadb", objects.count == 1, let object = objects.first,
+              operations.allSatisfy({ $0 == structureMariaDBRangeTailOperation || $0 == structureMariaDBRangeTailDropOperation }) else { return false }
+        return (!appendTail || object.mariaDBRangeTailUpperBound != nil) && (!dropTail || object.mariaDBDroppableRangeTail != nil)
     }
     private enum CodingKeys: String, CodingKey { case version, engine, serverVersion, objects, operations }
     init(from decoder: any Decoder) throws {
@@ -459,20 +475,28 @@ struct StructurePhysicalInspection: Codable, Equatable, Sendable {
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
-extension StructurePhysicalIntent { static let kinds = [structureMariaDBRangeTailOperation, "concurrentIndex", "onlineIndex", "storageEngine", "reorderColumns", "createPartition", "attachPartition", "detachPartition", "finalizePartition", "dropPartition", "truncatePartition", "addPartition", "reorganizePartition", "addHashPartitions", "coalescePartitions", "exchangePartition", "partitionTable", "removePartitioning"] }
+extension StructurePhysicalIntent { static let kinds = [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation, "concurrentIndex", "onlineIndex", "storageEngine", "reorderColumns", "createPartition", "attachPartition", "detachPartition", "finalizePartition", "dropPartition", "truncatePartition", "addPartition", "reorganizePartition", "addHashPartitions", "coalescePartitions", "exchangePartition", "partitionTable", "removePartitioning"] }
 
 extension StructurePhysicalDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && (engine == .mariadb || intent.kind != structureMariaDBRangeTailOperation && intent.algorithm != "NOCOPY" && intent.engine != "Aria")
+        valid && (engine == .mariadb || intent.kind != structureMariaDBRangeTailOperation && intent.kind != structureMariaDBRangeTailDropOperation && intent.algorithm != "NOCOPY" && intent.engine != "Aria")
     }
 }
 
 
 extension StructurePhysicalObject {
     var mariaDBRangeTailUpperBound: Int64? {
+        partitions.count < 16 ? mariaDBFiniteRangeTailBound : nil
+    }
+
+    var mariaDBDroppableRangeTail: StructurePhysicalPartition? {
+        partitions.count >= 2 && mariaDBFiniteRangeTailBound != nil ? partitions.last : nil
+    }
+
+    private var mariaDBFiniteRangeTailBound: Int64? {
         guard kind == "table", storageEngine == "InnoDB", partitionMethod == "range", partitionKeyCount == 1,
               partitionColumns?.count == 1, mariaDBRangeTailName(target.schema), mariaDBRangeTailName(target.table),
-              (1..<16).contains(partitions.count), Set(partitions.map { $0.name.lowercased() }).count == partitions.count else { return nil }
+              (1...16).contains(partitions.count), Set(partitions.map { $0.name.lowercased() }).count == partitions.count else { return nil }
         var previous: Int64?
         for p in partitions {
             guard p.method == "range", p.target == nil, p.detachPending != true, mariaDBRangeTailName(p.name),
@@ -481,6 +505,13 @@ extension StructurePhysicalObject {
             previous = limit
         }
         return previous
+    }
+
+    func acceptsMariaDBRangeTailDrop(_ draft: StructurePhysicalDraft) -> Bool {
+        guard draft.target == target, draft.intent.kind == structureMariaDBRangeTailDropOperation,
+              draft.valid(for: .mariadb), let tail = mariaDBDroppableRangeTail,
+              let name = draft.intent.partitions?.first else { return false }
+        return StructureTarget.sameIdentifier(name, tail.name)
     }
 
     func acceptsMariaDBRangeTail(_ draft: StructurePhysicalDraft) -> Bool {
@@ -500,5 +531,20 @@ extension StructurePhysicalPlan {
         let target = draft.target
         let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `\(target.schema)`.`\(target.table)` ADD PARTITION (PARTITION `\(definition.name)` VALUES LESS THAN (\(upper)));"
         return sql[0].utf8.elementsEqual(expected.utf8)
+    }
+}
+
+extension StructurePhysicalPlan {
+    var matchesMariaDBRangeTailDrop: Bool {
+        guard engine == "mariadb", transactionMode == "implicitCommit", destructive, objects.count == 1,
+              let object = objects.first, object.acceptsMariaDBRangeTailDrop(draft),
+              let tail = object.mariaDBDroppableRangeTail, sql.count == 1, consequences.count == 1,
+              let effect = consequences.first, effect.kind == "partitionLayout",
+              StructureTarget.sameIdentifier(effect.object, tail.name) else { return false }
+        let retainedBound = object.partitions[object.partitions.count - 2].description
+        let expectedEffect = "Removes only the empty final partition and lowers the exclusive table cutoff from \(tail.description) to \(retainedBound). Future values outside the remaining ranges will be rejected."
+        let target = draft.target
+        let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `\(target.schema)`.`\(target.table)` DROP PARTITION `\(tail.name)`;"
+        return effect.message.utf8.elementsEqual(expectedEffect.utf8) && sql[0].utf8.elementsEqual(expected.utf8)
     }
 }

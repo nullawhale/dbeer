@@ -74,8 +74,36 @@ func mariaDBRangeTailObject(b tableedit.Baseline, layout mariaDBRangeLayout) tab
 	return o
 }
 
+const mariaDBRangeTailDropLimitation = "Only the empty final partition may be removed. Apply confirms emptiness while holding an exclusive table write lock and verifies every remaining boundary, dictionary identity and bounded row witness."
+
+func mariaDBRangeTailCanDrop(b tableedit.Baseline, layout mariaDBRangeLayout) bool {
+	if len(layout.Partitions) < 2 {
+		return false
+	}
+	for _, deps := range b.Facts.Dependents {
+		if len(deps) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func mariaDBRangeTailSQL(b tableedit.Baseline, layout mariaDBRangeLayout, d tableedit.PhysicalDraft) (string, mariaDBRangePartition, error) {
-	if !d.Valid() || d.Target != b.Target || d.Intent.Kind != tableedit.MariaDBRangeTailOperation || len(layout.Partitions) == 0 || len(layout.Partitions) >= mariaDBRangePartitionLimit {
+	if !d.Valid() || d.Target != b.Target {
+		return "", mariaDBRangePartition{}, tableedit.ErrUnsupported
+	}
+	alter := mariaDBDDLPrefix + "ALTER TABLE " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	if d.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
+		if !mariaDBRangeTailCanDrop(b, layout) {
+			return "", mariaDBRangePartition{}, tableedit.ErrUnsupported
+		}
+		tail := layout.Partitions[len(layout.Partitions)-1]
+		if d.Intent.Partitions[0] != tail.Name {
+			return "", mariaDBRangePartition{}, errors.New("Select the exact name of the current final RANGE partition.")
+		}
+		return alter + " DROP PARTITION " + QuoteIdentifier(tail.Name) + ";", tail, nil
+	}
+	if d.Intent.Kind != tableedit.MariaDBRangeTailOperation || len(layout.Partitions) == 0 || len(layout.Partitions) >= mariaDBRangePartitionLimit {
 		return "", mariaDBRangePartition{}, tableedit.ErrUnsupported
 	}
 	definition := d.Intent.Definitions[0]
@@ -88,23 +116,22 @@ func mariaDBRangeTailSQL(b tableedit.Baseline, layout mariaDBRangeLayout, d tabl
 	}
 	defaultGroup := "default"
 	partition := mariaDBRangePartition{Name: definition.Name, UpperBound: bound, NodeGroup: &defaultGroup}
-	return mariaDBDDLPrefix + "ALTER TABLE " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table) +
-		" ADD PARTITION (" + mariaDBRangeTailClause(partition) + ");", partition, nil
+	return alter + " ADD PARTITION (" + mariaDBRangeTailClause(partition) + ");", partition, nil
 }
 
 func (s *Session) rangeTailControls() error {
-	r, err := s.work.client.Execute("SELECT @@SESSION.alter_algorithm,@@SESSION.autocommit,@@SESSION.innodb_table_locks,@@GLOBAL.wsrep_provider")
+	r, err := s.work.client.Execute("SELECT @@SESSION.alter_algorithm,@@SESSION.autocommit,@@SESSION.innodb_table_locks,@@GLOBAL.wsrep_provider,@@GLOBAL.innodb_force_recovery")
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	if r.RowNumber() != 1 || r.ColumnNumber() != 4 {
+	if r.RowNumber() != 1 || r.ColumnNumber() != 5 || r.Warnings != 0 {
 		return tableedit.ErrUnsupported
 	}
-	for i, want := range []string{"DEFAULT", "1", "1", "none"} {
+	for i, want := range []string{"DEFAULT", "1", "1", "none", "0"} {
 		value, err := r.GetString(0, i)
 		if err != nil || value != want {
-			return errors.New("RANGE tail append requires native defaults, active InnoDB table locking and a standalone MariaDB server.")
+			return errors.New("RANGE tail operations require native defaults, active InnoDB table locking and a standalone MariaDB server in normal mode.")
 		}
 	}
 	return nil
@@ -117,7 +144,7 @@ func (s *Session) readRangeTailIdentity(b tableedit.Baseline, layout mariaDBRang
 		return nil, err
 	}
 	defer r.Close()
-	if r.RowNumber() != len(layout.Partitions) || r.ColumnNumber() != 3 {
+	if r.RowNumber() != len(layout.Partitions) || r.ColumnNumber() != 3 || r.Warnings != 0 {
 		return nil, tableedit.ErrStale
 	}
 	out, ids := map[string]mariaDBPartitionIdentity{}, map[uint64]bool{}
@@ -167,7 +194,7 @@ func (s *Session) rangeTailInspection(ctx context.Context, b tableedit.Baseline,
 		return nil
 	})
 	if err != nil || response.Type != "query.result" {
-		return nil, errors.New("RANGE tail append requires the already active native defaults, standalone InnoDB and direct native partition dictionary access.")
+		return nil, errors.New("RANGE tail operations require already active native defaults, standalone InnoDB and direct native partition dictionary access.")
 	}
 	return ids, nil
 }
@@ -193,13 +220,20 @@ func (s *Session) prepareMariaDBRangeTail(ctx context.Context, d tableedit.Physi
 		return tableedit.PhysicalPlan{}, err
 	}
 	evidence := mariaDBRangeTailEvidence{Baseline: b, Physical: ids}
-	return tableedit.PhysicalPlan{Engine: "mariadb", ServerVersion: b.Facts.ServerVersion, Draft: d, Objects: []tableedit.PhysicalObject{mariaDBRangeTailObject(b, layout)},
+	object := mariaDBRangeTailObject(b, layout)
+	effect := "Adds one initially empty tail partition. Existing integer ranges and native partition identities must remain unchanged. The new partition extends the existing exclusive cutoff of " + layout.Partitions[len(layout.Partitions)-1].UpperBound + " to an exclusive upper bound of " + partition.UpperBound + "."
+	if d.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
+		object.Limitations = []string{mariaDBRangeTailDropLimitation}
+		effect = "Removes only the empty final partition and lowers the exclusive table cutoff from " + partition.UpperBound +
+			" to " + layout.Partitions[len(layout.Partitions)-2].UpperBound + ". Future values outside the remaining ranges will be rejected."
+	}
+	return tableedit.PhysicalPlan{Engine: "mariadb", ServerVersion: b.Facts.ServerVersion, Draft: d, Objects: []tableedit.PhysicalObject{object},
 		SQL: []string{sql}, Evidence: evidence, EvidenceDigest: tableedit.Fingerprint(evidence), TransactionMode: "implicitCommit",
 		Locking:       "Apply holds an exclusive WRITE table lock during the bounded row and partition checks. Each lock acquisition waits at most five seconds. MariaDB chooses the ALTER algorithm and lock level using its native defaults.",
 		Prerequisites: []string{"An idle dedicated session on standalone MariaDB, native defaults, SELECT, ALTER, LOCK TABLES and complete catalog and InnoDB dictionary access are required."},
 		Risks:         []string{mariaDBDDLRisk, "Preview reads catalogs only. Apply reads the existing partitions under an exclusive table lock and can block reads and writes. Proof is limited to 8,192 rows and 2 MiB per partition. No automatic retry is performed."},
 		Consequences: []tableedit.Consequence{{Kind: "partitionLayout", Object: partition.Name,
-			Message: "Adds one initially empty tail partition. Existing integer ranges and native partition identities must remain unchanged. The new partition extends the existing exclusive cutoff of " + layout.Partitions[len(layout.Partitions)-1].UpperBound + " to an exclusive upper bound of " + partition.UpperBound + "."}}}, nil
+			Message: effect}}}, nil
 }
 
 func mariaDBRangeTailPreserved(before, after tableedit.Baseline, added mariaDBRangePartition) bool {
@@ -234,11 +268,13 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 	}
 	b := e.Baseline
 	layout, ok := mariaDBPhysicalRangeLayout(b)
-	sql, added, err := mariaDBRangeTailSQL(b, layout, p.Draft)
+	sql, tail, err := mariaDBRangeTailSQL(b, layout, p.Draft)
 	if !ok || err != nil || p.SQL[0] != sql {
 		return invalid
 	}
+	removing := p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation
 	qualified := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	var refusalMessage string
 	dispatched, acknowledged, changedAfterError, verified := false, false, false, false
 	const proofFailed = "MariaDB acknowledged the ALTER, but preservation of the reviewed layout, original native partition identities or exact rows could not be verified. Reconcile without retrying."
 	guard := func(message string) error { return &adapter.ConnectionError{Category: "conflict", Message: message} }
@@ -249,9 +285,19 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		if err := s.rangeTailControls(); err != nil {
 			return err
 		}
+		readLocked := func() (tableedit.Baseline, error) {
+			if removing {
+				return s.readLockedMariaDBStructure(ctx, b.Target)
+			}
+			return s.readMariaDBStructure(b.Target, s.readStructureFacts)
+		}
+		nativeWarnings := false
 		execute := func(statement string) error {
 			result, err := s.work.client.Execute(statement)
 			if result != nil {
+				if removing && statement == sql && result.Warnings != 0 {
+					nativeWarnings = true
+				}
 				result.Close()
 			}
 			return err
@@ -270,7 +316,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		if err := execute("LOCK TABLES " + qualified + " WRITE WAIT 5"); err != nil {
 			return err
 		}
-		fresh, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
+		fresh, err := readLocked()
 		if err != nil || fresh.Fingerprint != b.Fingerprint {
 			return guard("The reviewed RANGE table changed or complete native metadata could not be observed under its write lock.")
 		}
@@ -281,6 +327,10 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		oldRows, err := s.captureMariaDBPartitionRows(fresh)
 		if err != nil || ctx.Err() != nil {
 			return guard("Exact bounded per-partition rows could not be captured before native ALTER dispatch.")
+		}
+		if removing && (oldRows[tail.Name] == nil || len(oldRows[tail.Name].rows) != 0) {
+			refusalMessage = "MariaDB sent no ALTER because the selected final partition was not proven empty under the write lock."
+			return guard(refusalMessage)
 		}
 		run := func() error {
 			if progress != nil {
@@ -299,9 +349,13 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		}
 		if err != nil {
 			var native *wire.MyError
-			if errors.As(err, &native) && !s.closed.Load() {
-				current, e := s.readMariaDBStructure(b.Target, s.readStructureFacts)
+			if dispatched && errors.As(err, &native) && !s.closed.Load() {
+				current, e := readLocked()
 				changedAfterError = e != nil || current.Fingerprint != fresh.Fingerprint
+				if removing && !changedAfterError {
+					currentIDs, e := s.readRangeTailIdentity(current, layout)
+					changedAfterError = e != nil || !reflect.DeepEqual(currentIDs, ids)
+				}
 			}
 			return err
 		}
@@ -309,21 +363,36 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		if progress != nil {
 			progress(0, "acknowledged")
 		}
-		after, err := s.readMariaDBStructure(b.Target, s.readStructureFacts)
-		if err != nil || !mariaDBRangeTailPreserved(fresh, after, added) {
+		after, err := readLocked()
+		if err != nil {
+			return guard(proofFailed)
+		}
+		short, long := fresh, after
+		if removing {
+			short, long = after, fresh
+		}
+		if !mariaDBRangeTailPreserved(short, long, tail) {
 			return guard(proofFailed)
 		}
 		afterLayout, _ := retainedMariaDBRangeLayout(after)
 		afterIDs, err := s.readRangeTailIdentity(after, afterLayout)
-		if err != nil || len(afterIDs) != len(ids)+1 {
-			return guard(proofFailed)
-		}
-		delete(afterIDs, added.Name)
-		if !reflect.DeepEqual(ids, afterIDs) {
+		if err != nil {
 			return guard(proofFailed)
 		}
 		afterRows, err := s.captureMariaDBPartitionRows(after)
-		if err != nil || afterRows[added.Name] == nil || len(afterRows[added.Name].rows) != 0 {
+		if err != nil {
+			return guard(proofFailed)
+		}
+		if removing {
+			delete(ids, tail.Name)
+			delete(oldRows, tail.Name)
+		} else {
+			if afterIDs[tail.Name].TableID == 0 || afterRows[tail.Name] == nil || len(afterRows[tail.Name].rows) != 0 {
+				return guard(proofFailed)
+			}
+			delete(afterIDs, tail.Name)
+		}
+		if !reflect.DeepEqual(ids, afterIDs) || (removing && len(oldRows) != len(afterRows)) {
 			return guard(proofFailed)
 		}
 		for partition, rows := range oldRows {
@@ -331,7 +400,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 				return guard(proofFailed)
 			}
 		}
-		verified = true
+		verified = !nativeWarnings
 		return nil
 	})
 	switch {
@@ -340,6 +409,9 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 	case acknowledged:
 		return tableedit.Execution{State: "applied", Message: proofFailed}
 	case !dispatched:
+		if refusalMessage != "" {
+			return tableedit.Execution{State: "notStarted", Message: refusalMessage}
+		}
 		return tableedit.Execution{State: "notStarted", Message: "MariaDB sent no ALTER. The current native lock, catalog or row evidence could not satisfy the reviewed prerequisites."}
 	case changedAfterError || response.OutcomeUnknown || !response.Connected:
 		return tableedit.Execution{State: "unknown", Message: "The reviewed ALTER may have been applied. Reconcile without retrying."}

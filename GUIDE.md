@@ -131,6 +131,13 @@ algorithm and lock defaults for the ALTER. The check requires complete catalog
 and InnoDB partition dictionary visibility. It verifies the existing partition
 identities, indexes and retained values before reporting the result.
 
+Remove Empty Final RANGE Partition applies to the same finite RANGE layout
+with at least two partitions. The last partition must still be empty when the
+dedicated owner takes the write lock. MariaDB uses its native defaults. Apply
+verifies the remaining boundaries, InnoDB dictionary identities, indexes and
+exact rows before releasing the lock. Removing the tail lowers the exclusive
+upper bound for future inserts.
+
 Required-column backfill supports one new signed `INT` or `BIGINT` column on
 an ordinary InnoDB table. The reviewed expression uses integer literals, exact
 quoted column names, parentheses, and `+`, `-` or `*`. The workflow requires

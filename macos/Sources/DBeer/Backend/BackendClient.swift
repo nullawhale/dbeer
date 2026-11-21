@@ -163,6 +163,7 @@ actor BackendClient {
     private var mariaDBNativeStorageAppendExecutions: [String: MariaDBNativeStorageAppendReceipt] = [:]
     private var physicalStructureSupported = false
     private var mariaDBRangeTailSupported = false
+    private var mariaDBRangeTailDropSupported = false
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
     private var sessionEngines: [String: DatabaseEngine] = [:]
@@ -274,6 +275,11 @@ actor BackendClient {
     }
     private func supportsPhysicalStructure(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         physicalStructureSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains(structurePhysicalCapability) == true
+    }
+    func supportsMariaDBRangeTailDrop(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBRangeTailDropSupported else { return false }
+        if retainedStatus { return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBRangeTailDropCapability) == true }
+        return sessionEngines[sessionId] == .mariadb && sessionCapabilities[sessionId]?.contains(structureMariaDBRangeTailDropCapability) == true
     }
     func supportsMariaDBRangeTail(sessionId: String, retainedStatus: Bool = false) -> Bool {
         guard mariaDBRangeTailSupported else { return false }
@@ -776,6 +782,9 @@ actor BackendClient {
                 if let physical = command.structure?.physical, physical.mariaDBRangeTail != nil || physical.draft?.intent.kind == structureMariaDBRangeTailOperation {
                     guard let session = command.sessionId, supportsMariaDBRangeTail(sessionId: session) else { throw BackendRequestError.invalidCommand }
                 }
+                if let physical = command.structure?.physical, physical.mariaDBRangeTailDrop != nil || physical.draft?.intent.kind == structureMariaDBRangeTailDropOperation {
+                    guard let session = command.sessionId, supportsMariaDBRangeTailDrop(sessionId: session) else { throw BackendRequestError.invalidCommand }
+                }
             }
             if command.type.hasPrefix("structure.migration.") {
                 guard supportsMigrations(sessionId: command.sessionId, retainedStatus: ["structure.migration.status", "structure.migration.close"].contains(command.type)) else { throw BackendRequestError.invalidCommand }
@@ -1223,6 +1232,7 @@ actor BackendClient {
             migrationsSupported = reply.capabilities?.contains(structureMigrationsCapability) == true
             physicalStructureSupported = reply.capabilities?.contains(structurePhysicalCapability) == true
             mariaDBRangeTailSupported = reply.capabilities?.contains(structureMariaDBRangeTailCapability) == true
+            mariaDBRangeTailDropSupported = reply.capabilities?.contains(structureMariaDBRangeTailDropCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBNativeStorageAppend(session)
@@ -1258,7 +1268,7 @@ actor BackendClient {
             let capabilities = Set(reply.capabilities ?? [])
             var structureCapabilities = capabilities.intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
             if reply.engine == .mariadb {
-                structureCapabilities.formUnion(capabilities.intersection([structureMariaDBRequiredBackfillCapability, structureMariaDBRangeTailCapability, structureMariaDBExplicitCreateEngineCapability]))
+                structureCapabilities.formUnion(capabilities.intersection([structureMariaDBRequiredBackfillCapability, structureMariaDBRangeTailCapability, structureMariaDBRangeTailDropCapability, structureMariaDBExplicitCreateEngineCapability]))
             }
             if mariaDBNumericReorderSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericReorderCapability) {
                 structureCapabilities.insert(structureMariaDBNumericReorderCapability)
@@ -1510,6 +1520,12 @@ actor BackendClient {
         if let physical = reply.structure?.physical,
            physical.inspection?.operations.contains(structureMariaDBRangeTailOperation) == true || physical.draft?.intent.kind == structureMariaDBRangeTailOperation {
             guard rangeTailAdmitted else { throw BackendTransportError(.invalidMessage) }
+        }
+        if let physical = reply.structure?.physical,
+           physical.inspection?.operations.contains(structureMariaDBRangeTailDropOperation) == true || physical.draft?.intent.kind == structureMariaDBRangeTailDropOperation {
+            guard let session = command.sessionId, supportsMariaDBRangeTailDrop(sessionId: session, retainedStatus: command.type == "structure.physical.status") else {
+                throw BackendTransportError(.invalidMessage)
+            }
         }
         try PhysicalTransportAdmission.validate(reply.structure?.physical, command: command)
     }
