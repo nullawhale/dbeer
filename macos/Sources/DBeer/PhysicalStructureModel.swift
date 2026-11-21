@@ -46,6 +46,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     private let supportsRangeTailDropInspection: (String) async -> Bool
     private let supportsRangeTailSplitInspection: (String) async -> Bool
     private let supportsStorageConversionInspection: (String) async -> Bool
+    private let supportsFiniteRangeCreateInspection: (String) async -> Bool
     private let operationsAllowed: () -> Bool
     private let helperIsClosed: () async -> Bool
     private let changed: (PhysicalStructureReport) -> Void
@@ -58,6 +59,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
          supportsRangeTailDropInspection: @escaping (String) async -> Bool = { _ in false },
          supportsRangeTailSplitInspection: @escaping (String) async -> Bool = { _ in false },
          supportsStorageConversionInspection: @escaping (String) async -> Bool = { _ in false },
+         supportsFiniteRangeCreateInspection: @escaping (String) async -> Bool = { _ in false },
          changed: @escaping (PhysicalStructureReport) -> Void = { _ in }) {
         self.profile = profile; self.target = target; self.history = history; self.connect = connect; self.send = send; self.authorize = authorize
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.helperIsClosed = helperIsClosed; self.changed = changed
@@ -65,6 +67,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
         self.supportsRangeTailDropInspection = supportsRangeTailDropInspection
         self.supportsRangeTailSplitInspection = supportsRangeTailSplitInspection
         self.supportsStorageConversionInspection = supportsStorageConversionInspection
+        self.supportsFiniteRangeCreateInspection = supportsFiniteRangeCreateInspection
         let initial = Self.emptyIntent(profile.engine == .postgresql ? "concurrentIndex" : "onlineIndex", engine: profile.engine, schema: target.schema)
         intent = initial; initialIntent = initial
     }
@@ -78,7 +81,8 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             (intent.kind != structureMariaDBRangeTailOperation || inspection?.objects.first?.acceptsMariaDBRangeTail(draft) == true) &&
             (intent.kind != structureMariaDBRangeTailDropOperation || inspection?.objects.first?.acceptsMariaDBRangeTailDrop(draft) == true) &&
             (intent.kind != structureMariaDBRangeTailSplitOperation || inspection?.objects.first?.acceptsMariaDBRangeTailSplit(draft) == true) &&
-            (profile.engine != .mariadb || intent.kind != "storageEngine" || inspection?.mariaDBStorageConversionSource?.acceptsMariaDBStorageConversion(draft) == true)
+            (profile.engine != .mariadb || intent.kind != "storageEngine" || inspection?.mariaDBStorageConversionSource?.acceptsMariaDBStorageConversion(draft) == true) &&
+            (intent.kind != structureMariaDBFiniteRangeCreateOperation || inspection?.objects.first?.admitsMariaDBFiniteRangeDraft(draft) == true)
     }
     var canApply: Bool { editable && operationsAllowed() && preview != nil && !profile.policy.readOnly && !sessionUnavailable }
     var canCheckStatus: Bool { !checkingStatus && !closing && executionID != nil && sessionID != nil }
@@ -96,8 +100,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     }
     private func supportsIntent(_ intent: StructurePhysicalIntent) -> Bool {
         guard profile.engine == .mariadb else { return true }
-        if intent.kind == structureMariaDBRangeTailOperation || intent.kind == structureMariaDBRangeTailDropOperation ||
-            intent.kind == structureMariaDBRangeTailSplitOperation { return intent.valid }
+        if [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation, structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeCreateOperation].contains(intent.kind) { return intent.valid }
         if intent.kind == "storageEngine" { return intent.isMariaDBStorageConversion }
         guard let index = intent.index else { return false }
         return intent.kind == "onlineIndex" && intent.algorithm == "INPLACE" && intent.lock == "NONE" &&
@@ -121,6 +124,10 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
         case structureMariaDBRangeTailSplitOperation:
             value.algorithm = nil; value.lock = nil
             value.definitions = Array(repeating: .init(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "")])), count: 2)
+        case structureMariaDBFiniteRangeCreateOperation:
+            value.algorithm = nil; value.lock = nil
+            let definition = StructurePhysicalPartitionDefinition(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "")]))
+            value.definitions = [definition, definition]
         case "addPartition", "reorganizePartition":
             value.definitions = [.init(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "1")]))]
             if kind == "reorganizePartition" { value.partitions = [""] }
@@ -182,8 +189,10 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             let dropTail = if let sessionID, profile.engine == .mariadb { await supportsRangeTailDropInspection(sessionID) } else { false }
             let splitTail = if let sessionID, profile.engine == .mariadb { await supportsRangeTailSplitInspection(sessionID) } else { false }
             let storage = if let sessionID, profile.engine == .mariadb { await supportsStorageConversionInspection(sessionID) } else { false }
+            let finiteRange = if let sessionID, profile.engine == .mariadb { await supportsFiniteRangeCreateInspection(sessionID) } else { false }
             let value = try await request("inspect", payload: .init(mariaDBRangeTail: rangeTail ? true : nil,
-                mariaDBRangeTailDrop: dropTail ? true : nil, mariaDBRangeTailSplit: splitTail ? true : nil, mariaDBStorageConversion: storage ? true : nil, target: target))
+                mariaDBRangeTailDrop: dropTail ? true : nil, mariaDBRangeTailSplit: splitTail ? true : nil, mariaDBStorageConversion: storage ? true : nil,
+                mariaDBFiniteRangeCreate: finiteRange ? true : nil, target: target))
             try requireBinding()
             guard let inspected = value.inspection, inspected.engine == profile.engine.rawValue, inspected.objects.first?.target == target else { throw BackendTransportError(.invalidMessage) }
             if !inspected.operations.contains(intent.kind), intent == initialIntent,
@@ -205,6 +214,10 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             guard draft == frozen, let plan = value.plan, plan.draft == frozen, plan.engine == profile.engine.rawValue else { throw BackendTransportError(.invalidMessage) }
             if profile.engine == .mariadb && frozen.intent.kind == "storageEngine" {
                 guard plan.matchesMariaDBStorageConversion, plan.objects.first == inspection?.mariaDBStorageConversionSource else { throw BackendTransportError(.invalidMessage) }
+            }
+            if frozen.intent.kind == structureMariaDBFiniteRangeCreateOperation {
+                guard let source = inspection?.objects.first, plan.objects.first == source,
+                      plan.matchesMariaDBFiniteRangeCreate else { throw BackendTransportError(.invalidMessage) }
             }
             preview = plan; objects = plan.objects
         } catch { self.error = error.localizedDescription }
@@ -235,11 +248,21 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
                 steps[i] = .init(state: unknown ? "unknown" : "notStarted", message: unknown ? "Completion was lost. This statement may have run. No automatic retry or cleanup is allowed." : "No execution was acknowledged.")
             }
             let state = steps.allSatisfy { $0.state == "applied" } ? "applied" : (steps.contains { $0.state == "unknown" } ? "outcomeUnknown" : (steps.contains { $0.state == "applied" } ? "partiallyApplied" : (stopRequested ? "cancelled" : "failed")))
-            retain(plan, .init(consequences: report?.outcome.consequences, executionId: invocation.executionId, planId: plan.id, state: state, phase: "finished", steps: steps, observed: report?.outcome.observed, refreshError: report?.outcome.refreshError, reconciled: false), serverEvidence: false)
+            let finiteRange = plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation
+            let consequences = report?.outcome.consequences ?? (finiteRange ? plan.consequences : nil)
+            var refreshError = report?.outcome.refreshError
+            if finiteRange && state == "applied" && report?.outcome.observed == nil {
+                let unavailable = "The statement was acknowledged before its lock-held observation became unavailable."
+                steps[0].message = unavailable
+                refreshError = unavailable
+            }
+            retain(plan, .init(consequences: consequences, executionId: invocation.executionId, planId: plan.id, state: state, phase: "finished", steps: steps, observed: report?.outcome.observed, refreshError: refreshError, reconciled: false), serverEvidence: false)
         }
     }
     private func accepts(_ next: StructurePhysicalOutcome, after previous: PhysicalStructureReport) -> Bool {
         guard PhysicalTransportAdmission.preserves(next, previous: previous.outcome, preserveUnknown: previous.serverEvidence) else { return false }
+        if previous.serverEvidence && previous.plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation &&
+           previous.outcome.reconciled && (next.reconciled == false || next.observed != previous.outcome.observed) { return false }
         return !previous.serverEvidence || previous.outcome.state == "applying" || next.state != "applying"
     }
     private func retain(_ plan: StructurePhysicalPlan, _ outcome: StructurePhysicalOutcome, serverEvidence: Bool = true) {
@@ -375,6 +398,18 @@ enum PhysicalTransportAdmission {
         }
         if let plan = value.plan, plan.engine == "mariadb", plan.draft.intent.kind == "storageEngine",
            !plan.matchesMariaDBStorageConversion { throw BackendTransportError(.invalidMessage) }
+        if value.inspection?.operations.contains(structureMariaDBFiniteRangeCreateOperation) == true,
+           command.structure?.physical?.mariaDBFiniteRangeCreate != true { throw BackendTransportError(.invalidMessage) }
+        if let plan = value.plan {
+            if plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation {
+                guard plan.matchesMariaDBFiniteRangeCreate else { throw BackendTransportError(.invalidMessage) }
+            } else if plan.objects.contains(where: { $0.mariaDBFiniteRangeColumn != nil }) {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        guard value.outcome?.observed?.contains(where: { $0.mariaDBFiniteRangeColumn != nil }) != true else {
+            throw BackendTransportError(.invalidMessage)
+        }
     }
     static func matches(_ outcome: StructurePhysicalOutcome, plan: StructurePhysicalPlan) -> Bool {
         guard outcome.valid, outcome.planId == plan.id, outcome.steps.count == plan.sql.count else { return false }
@@ -384,6 +419,7 @@ enum PhysicalTransportAdmission {
         if plan.engine == "mariadb" && plan.draft.intent.kind == "storageEngine" {
             return plan.matchesMariaDBStorageConversionReceipt(outcome)
         }
+        if plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation { return plan.admitsMariaDBFiniteRangeOutcome(outcome) }
         guard plan.draft.intent.kind == structureMariaDBRangeTailDropOperation else { return true }
         return plan.matchesMariaDBRangeTailDrop && (outcome.observed?.allSatisfy { $0.target == plan.draft.target } ?? true)
     }
@@ -453,6 +489,7 @@ enum PhysicalOperationLabels {
         case structureMariaDBRangeTailOperation: "Append empty RANGE partition"
         case structureMariaDBRangeTailDropOperation: "Remove empty final RANGE partition"
         case structureMariaDBRangeTailSplitOperation: "Split final RANGE partition"
+        case structureMariaDBFiniteRangeCreateOperation: "Create finite RANGE partitions"
         case "addPartition": "Add RANGE / LIST partitions"
         case "reorganizePartition": "Reorganize RANGE / LIST partitions"
         case "dropPartition": "Drop selected partitions and their data"

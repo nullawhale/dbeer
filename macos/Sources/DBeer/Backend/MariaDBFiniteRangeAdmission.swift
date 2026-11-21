@@ -1,0 +1,136 @@
+import Foundation
+
+let structureMariaDBFiniteRangeCreateCapability = "tableStructureMariaDBFiniteRangeCreateV1"
+let structureMariaDBFiniteRangeCreateOperation = "mariaDBFiniteRangeCreate"
+
+extension StructurePhysicalIntent {
+    var hasMariaDBFiniteRangeDefinition: Bool {
+        guard let columns, columns.count == 1, mariaDBRangeTailName(columns[0]),
+              let definitions, (2...4).contains(definitions.count),
+              Set(definitions.map { $0.name.lowercased() }).count == definitions.count else { return false }
+        var previous = Int64.min
+        for definition in definitions {
+            guard mariaDBRangeTailName(definition.name), definition.bound.kind == "range",
+                  definition.bound.from == nil, definition.bound.to?.count == 1, let upper = definition.bound.to?.first,
+                  upper.kind == "integer", let value = upper.value, let bound = Int64(value),
+                  String(bound) == value, bound > previous, bound < Int64.max else { return false }
+            previous = bound
+        }
+        return true
+    }
+}
+
+extension StructurePhysicalObject {
+    var isOrdinaryMariaDBFiniteRangeObject: Bool {
+        kind == "table" && storageEngine == "InnoDB" && !target.create && target.reconcile != true &&
+            mariaDBRangeTailName(target.schema) && mariaDBRangeTailName(target.table) &&
+            StructureBaseline.digest(identity) && definition?.isEmpty == false &&
+            partitions.isEmpty && partitionMethod == nil && partitionColumns == nil && partitionKeyCount == nil
+    }
+
+    var admitsMariaDBFiniteRangeSource: Bool {
+        guard let key = mariaDBFiniteRangeColumn, mariaDBRangeTailName(key), isOrdinaryMariaDBFiniteRangeObject,
+              indexes.contains(where: { $0.name == "PRIMARY" && $0.valid && $0.ready && $0.live }),
+              let column = columns.first(where: { StructureTarget.sameIdentifier($0.name, key) }), !column.nullable else { return false }
+        let native = column.nativeType
+        if native == "int" || native == "bigint" { return true }
+        let parts = native.split(separator: "(", maxSplits: 1)
+        guard parts.count == 2, parts[0] == "int" || parts[0] == "bigint",
+              parts[1].last == ")", !parts[1].dropLast().isEmpty else { return false }
+        return parts[1].dropLast().utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    func admitsMariaDBFiniteRangeDraft(_ draft: StructurePhysicalDraft) -> Bool {
+        draft.valid(for: .mariadb) && draft.intent.kind == structureMariaDBFiniteRangeCreateOperation && draft.target == target &&
+            admitsMariaDBFiniteRangeSource && draft.intent.columns?.first == mariaDBFiniteRangeColumn
+    }
+}
+
+extension StructurePhysicalPlan {
+    var matchesMariaDBFiniteRangeCreate: Bool {
+        guard engine == "mariadb", transactionMode == "implicitCommit", destructive,
+              objects.count == 1, let source = objects.first, source.admitsMariaDBFiniteRangeDraft(draft),
+              sql.count == 1, consequences.count == 1, let effect = consequences.first,
+              effect.kind == "partitionLayout", StructureTarget.sameIdentifier(effect.object, draft.target.table),
+              let key = draft.intent.columns?.first, let definitions = draft.intent.definitions,
+              let cutoff = definitions.last?.bound.to?.first?.value else { return false }
+        let expectedEffect = "Rebuilds the table into the reviewed finite RANGE partitions. Existing and future keys must be below the final exclusive cutoff of " + cutoff + "."
+        guard effect.message.utf8.elementsEqual(expectedEffect.utf8) else { return false }
+        let clauses = definitions.compactMap { definition -> String? in
+            guard let bound = definition.bound.to?.first?.value else { return nil }
+            return "PARTITION `\(definition.name)` VALUES LESS THAN (\(bound))"
+        }
+        let qualified = "`\(draft.target.schema)`.`\(draft.target.table)`"
+        let expectedSQL = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(qualified) ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY RANGE (`\(key)`) (\(clauses.joined(separator: ", ")));"
+        return sql[0].utf8.elementsEqual(expectedSQL.utf8)
+    }
+
+    func matchesMariaDBFiniteRangeResult(_ result: StructurePhysicalObject, compareSource: Bool) -> Bool {
+        guard let source = objects.first, let definitions = draft.intent.definitions, let key = draft.intent.columns?.first,
+              result.target == source.target, result.kind == "table", result.storageEngine == "InnoDB",
+              result.mariaDBFiniteRangeColumn == nil, StructureBaseline.digest(result.identity), result.identity != source.identity,
+              result.definition?.isEmpty == false, result.partitionMethod == "range", result.partitionKeyCount == 1,
+              result.partitionColumns == [key], result.partitions.count == definitions.count else { return false }
+        let matchesPartitions = zip(result.partitions, definitions).allSatisfy { actual, expected in
+            StructureTarget.sameIdentifier(actual.name, expected.name) && actual.method == "range" &&
+                actual.target == nil && actual.detachPending != true && actual.description == expected.bound.to?.first?.value
+        }
+        guard matchesPartitions else { return false }
+        if !compareSource { return true }
+        guard result.indexes == source.indexes, result.columns.count == source.columns.count else { return false }
+        return zip(result.columns, source.columns).allSatisfy { actual, expected in
+            StructureTarget.sameIdentifier(actual.name, expected.name) &&
+                actual.nativeType.utf8.elementsEqual(expected.nativeType.utf8) && actual.nullable == expected.nullable &&
+                actual.defaultExpression.map { Data($0.utf8) } == expected.defaultExpression.map { Data($0.utf8) }
+        }
+    }
+
+    func admitsMariaDBFiniteRangeOutcome(_ outcome: StructurePhysicalOutcome) -> Bool {
+        guard matchesMariaDBFiniteRangeCreate, outcome.valid, outcome.planId.utf8.elementsEqual(id.utf8),
+              outcome.steps.count == 1, outcome.consequences == consequences,
+              (outcome.reconciled == (outcome.observed?.count == 1)) else { return false }
+        guard let observed = outcome.observed else {
+            return outcome.state != "applied" || (outcome.steps.first?.message?.isEmpty == false && outcome.refreshError?.isEmpty == false)
+        }
+        guard observed.count == 1, let object = observed.first else { return false }
+        if outcome.state == "applied" && outcome.steps.first?.message == nil {
+            return matchesMariaDBFiniteRangeResult(object, compareSource: true)
+        }
+        return matchesMariaDBFiniteRangeResult(object, compareSource: false) || (
+            object.target == draft.target && object.mariaDBFiniteRangeColumn == nil && object.isOrdinaryMariaDBFiniteRangeObject
+        )
+    }
+}
+
+struct MariaDBFiniteRangeReceipt {
+    let binding: StructureApply
+    let plan: StructurePhysicalPlan
+    var acknowledged: StructurePhysicalOutcome?
+
+    func accepts(_ reply: StructurePhysicalReply, explicitObservation: Bool) -> Bool {
+        guard reply.draft == plan.draft, let outcome = reply.outcome, plan.admitsMariaDBFiniteRangeOutcome(outcome),
+              outcome.executionId.utf8.elementsEqual(binding.executionId.utf8) else { return false }
+        if let acknowledged {
+            guard PhysicalTransportAdmission.preserves(outcome, previous: acknowledged) else { return false }
+            if acknowledged.state != "applying" {
+                guard acknowledged.state == outcome.state, acknowledged.steps == outcome.steps else { return false }
+                if acknowledged.reconciled || !explicitObservation {
+                    return acknowledged.reconciled == outcome.reconciled && acknowledged.observed == outcome.observed
+                }
+            }
+        }
+        return explicitObservation || outcome.state == "applied" || outcome.observed == nil || acknowledged?.observed == outcome.observed
+    }
+}
+
+struct MariaDBFiniteRangeLease {
+    var source: StructurePhysicalObject?
+    var plan: StructurePhysicalPlan?
+    var receipt: MariaDBFiniteRangeReceipt?
+
+    func invocation(_ binding: StructureApply?) -> MariaDBFiniteRangeReceipt? {
+        guard let plan, let binding, binding.valid, binding.planId.utf8.elementsEqual(plan.id.utf8),
+              binding.digest == plan.digest else { return nil }
+        return .init(binding: binding, plan: plan)
+    }
+}

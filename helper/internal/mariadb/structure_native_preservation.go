@@ -335,13 +335,21 @@ func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableed
 		if !xok || !yok {
 			return false
 		}
-		if change.Unsigned != nil && !mariaDBSignednessChange(*change) || change.Charset != nil || change.Collation != nil && !mariaDBCollationChange(*change) {
+		charsetConversion := mariaDBCharsetChange(*change)
+		if change.Unsigned != nil && !mariaDBSignednessChange(*change) || change.Charset != nil && !charsetConversion ||
+			change.Collation != nil && !mariaDBCollationChange(*change) && !charsetConversion {
 			return false
 		}
 		if change.Collation != nil {
-			if !mariaDBNativeCollationSlot(x.tokens) || !mariaDBNativeCollationSlot(y.tokens) ||
+			if !mariaDBNativeTextEncodingSlots(x.tokens) || !mariaDBNativeTextEncodingSlots(y.tokens) ||
 				!mariaDBNativeWord(y.tokens[9], change.Collation.Name) {
 				return false
+			}
+			if charsetConversion {
+				if !mariaDBNativeWord(y.tokens[7], *change.Charset) {
+					return false
+				}
+				x.tokens[7] = y.tokens[7]
 			}
 			x.tokens[9] = y.tokens[9]
 		}

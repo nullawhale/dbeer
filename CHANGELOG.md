@@ -12,6 +12,8 @@
   Recheck column dependencies and retained values under an exclusive table lock.
 - Append a nullable integer column to eligible MariaDB RANGE-partitioned InnoDB
   tables with `ALGORITHM=INSTANT, LOCK=NONE` and retained per-partition row checks.
+- Review converting eligible ordinary MariaDB InnoDB tables to finite RANGE
+  partitions with a locked COPY and exact dictionary and row checks.
 - Review appending or removing an empty final partition on eligible MariaDB
   RANGE tables with native algorithm defaults, a write lock and exact retained
   partition and row evidence.

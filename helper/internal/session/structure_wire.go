@@ -42,7 +42,13 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		collation := includeCandidates && request.ObserveMariaDBCollation && b.Engine == "mariadb" && slices.Contains(capabilities, protocol.StructureMariaDBCollationCapability)
 		narrowing := includeCandidates && request.ObserveMariaDBIntegerNarrowing && b.Engine == "mariadb" && !b.Target.Create && b.Advanced == nil &&
 			slices.Contains(capabilities, protocol.StructureMariaDBIntegerNarrowingCapability)
+		charset := includeCandidates && request.ObserveMariaDBCharset && b.Engine == "mariadb" && !b.Target.Create && b.Advanced == nil &&
+			slices.Contains(capabilities, protocol.StructureMariaDBCharsetCapability)
 		for i := range projected.Columns {
+			projected.Columns[i].MariaDBCharset = ""
+			if charset {
+				projected.Columns[i].MariaDBCharset = projected.Columns[i].CandidateMariaDBCharset
+			}
 			projected.Columns[i].MariaDBIntegerNarrowingDefinition = ""
 			if narrowing {
 				projected.Columns[i].MariaDBIntegerNarrowingDefinition = projected.Columns[i].CandidateMariaDBIntegerNarrowing

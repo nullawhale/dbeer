@@ -19,9 +19,9 @@ func mariaDBSignednessChange(c tableedit.ColumnChange) bool {
 }
 
 const mariaDBIntegerNarrowingCheck = "mariadb-bigint-int-range"
-const mariaDBIntegerCopySuffix = ", ALGORITHM=COPY, LOCK=EXCLUSIVE;"
+const mariaDBModifyColumnCopySuffix = ", ALGORITHM=COPY, LOCK=EXCLUSIVE;"
 
-func mariaDBIntegerCopyPrefix(b tableedit.Baseline) string {
+func mariaDBModifyColumnPrefix(b tableedit.Baseline) string {
 	return mariaDBDDLPrefix + "ALTER TABLE " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table) + " MODIFY COLUMN "
 }
 
@@ -31,14 +31,17 @@ func mariaDBIntegerNarrowingDefinition(b tableedit.Baseline, name string) string
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(sql, mariaDBIntegerCopyPrefix(b)), mariaDBIntegerCopySuffix)
+	return strings.TrimSuffix(strings.TrimPrefix(sql, mariaDBModifyColumnPrefix(b)), mariaDBModifyColumnCopySuffix)
 }
 
 func mariaDBIntegerNarrowing(c tableedit.ColumnChange) bool {
 	return c.Type != nil && *c.Type == (tableedit.DataType{Kind: "integer"}) && c == (tableedit.ColumnChange{Name: c.Name, Type: c.Type})
 }
 
-func mariaDBIntegerRangeFailure(checkID string) string {
+func mariaDBConversionFailure(checkID string) string {
+	if checkID == mariaDBCharsetCheck {
+		return errMariaDBCharsetValues.Error()
+	}
 	if checkID == mariaDBIntegerNarrowingCheck {
 		return "Existing non-NULL values exceed the signed INT range."
 	}
@@ -165,21 +168,23 @@ func mariaDBIntegerConversionReview(b tableedit.Baseline, change tableedit.Colum
 		" WHERE CAST(" + QuoteIdentifier(change.Name) + " AS DECIMAL(20,0))" + bound + ";"
 	check = tableedit.ValidationCheck{ID: id, Summary: "Existing-value representability for " + change.Name, SQL: &count,
 		Risks: []string{"A scan under a bounded table read lock returns the exact count of non-NULL values outside the target range. Apply checks the same range again under the table write lock."}}
-	return mariaDBIntegerCopyPrefix(b) + definition + mariaDBIntegerCopySuffix, check, nil
+	return mariaDBModifyColumnPrefix(b) + definition + mariaDBModifyColumnCopySuffix, check, nil
 }
 
-func (s *Session) mariaDBIntegerRangeCount(sql string) (string, error) {
+func (s *Session) mariaDBConversionCount(check tableedit.ValidationCheck) (string, error) {
+	sql := *check.SQL
 	r, err := s.work.client.Execute(sql)
 	if err != nil {
 		return "", err
 	}
 	defer r.Close()
-	if r.RowNumber() != 1 || r.ColumnNumber() != 1 || r.Warnings != 0 {
+	if r.RowNumber() != 1 || r.ColumnNumber() != 1 {
 		return "", tableedit.ErrUnsupported
 	}
 	count, err := r.GetString(0, 0)
 	n, parseErr := strconv.ParseUint(count, 10, 64)
-	if err != nil || parseErr != nil || strconv.FormatUint(n, 10) != count {
+	if err != nil || parseErr != nil || strconv.FormatUint(n, 10) != count ||
+		r.Warnings != 0 && (check.ID != mariaDBCharsetCheck || n == 0) {
 		return "", tableedit.ErrUnsupported
 	}
 	return strings.Clone(count), nil
@@ -199,12 +204,19 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 		return []tableedit.ValidationResult{result}
 	}
 	condition := plan.Conditions[0]
-	_, retained, err := mariaDBIntegerConversionReview(b, *condition.Operation.Change)
+	charset := mariaDBCharsetChange(*condition.Operation.Change)
+	var retained tableedit.ValidationCheck
+	var err error
+	if charset {
+		_, retained, _, err = mariaDBCharsetReview(b, *condition.Operation.Change)
+	} else {
+		_, retained, err = mariaDBIntegerConversionReview(b, *condition.Operation.Change)
+	}
 	if err != nil || check.ID != retained.ID || check.SQL == nil || *check.SQL != *retained.SQL {
 		return []tableedit.ValidationResult{result}
 	}
 	narrowing := check.ID == mariaDBIntegerNarrowingCheck
-	if narrowing != condition.MariaDBIntegerNarrowing || narrowing && condition.NativeTargetID != b.NativeTargetID {
+	if narrowing != condition.MariaDBIntegerNarrowing || (narrowing || charset) && condition.NativeTargetID != b.NativeTargetID {
 		return []tableedit.ValidationResult{result}
 	}
 	s.executeWith(ctx, protocol.Command{Type: "structure.validate"}, func(_ *collector, _ *wire.Result) error {
@@ -226,27 +238,27 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 		if fresh.Fingerprint != b.Fingerprint {
 			return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
 		}
-		if narrowing {
+		if narrowing || charset {
 			identity, err := s.readMariaDBTableIdentity(b.Target)
 			if err != nil || identity != condition.NativeTargetID {
 				return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
 			}
 		}
-		count, err := s.mariaDBIntegerRangeCount(*retained.SQL)
+		count, err := s.mariaDBConversionCount(retained)
 		if err != nil {
 			return err
 		}
 		result.InvalidRows = &count
 		result.State = "passed"
 		if count != "0" {
-			result.State, result.Message = "failed", mariaDBIntegerRangeFailure(check.ID)
+			result.State, result.Message = "failed", mariaDBConversionFailure(check.ID)
 		}
 		return nil
 	})
 	if ctx.Err() != nil {
-		result.State, result.InvalidRows, result.Message = "cancelled", nil, "The read-only range check was cancelled."
+		result.State, result.InvalidRows, result.Message = "cancelled", nil, "The read-only conversion check was cancelled."
 	} else if result.State == "notStarted" {
-		result.State, result.Message = "failed", "The read-only range check could not verify this preview."
+		result.State, result.Message = "failed", "The read-only conversion check could not verify this preview."
 	}
 	return []tableedit.ValidationResult{result}
 }

@@ -17,6 +17,7 @@ const PhysicalCapability = "tableStructurePhysicalV1"
 const MariaDBRangeTailOperation = "mariaDBRangeTailAppend"
 const MariaDBRangeTailDropOperation = "mariaDBRangeTailDrop"
 const MariaDBRangeTailSplitOperation = "mariaDBRangeTailSplit"
+const MariaDBFiniteRangeCreateOperation = "mariaDBFiniteRangeCreate"
 
 var mariaDBRangeTailName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
 
@@ -121,7 +122,7 @@ func physicalNames(names []string, limit int) bool {
 	return true
 }
 func (x PhysicalIntent) Valid() bool {
-	if x.Kind != "partitionTable" && (x.Method != "" || len(x.Columns) > 0) {
+	if x.Kind != "partitionTable" && x.Kind != MariaDBFiniteRangeCreateOperation && (x.Method != "" || len(x.Columns) > 0) {
 		return false
 	}
 	if x.Child != nil && (!x.Child.Valid() || x.Child.Create || x.Child.Reconcile) || x.Bound != nil && !x.Bound.Valid() || len(x.Partitions) > 128 || len(x.Definitions) > 128 {
@@ -159,6 +160,28 @@ func (x PhysicalIntent) Valid() bool {
 		return x.Child != nil && x.Bound == nil && x.Index == nil && x.Engine == "" && x.Algorithm == "" && x.Lock == "" && len(x.Partitions)+len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && (x.Kind != "finalizePartition" || !x.Concurrent)
 	case "dropPartition", "truncatePartition":
 		return (x.Child != nil && len(x.Partitions) == 0 || x.Child == nil && len(x.Partitions) > 0) && x.Bound == nil && x.Index == nil && x.Engine == "" && len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent && (x.Child != nil && x.Algorithm == "" && x.Lock == "" || x.Child == nil && physicalAlgorithm(x.Algorithm, x.Lock))
+	case MariaDBFiniteRangeCreateOperation:
+		if x.Method != "" || len(x.Columns) != 1 || !MariaDBRangeTailName(x.Columns[0]) ||
+			x.Algorithm != "" || x.Lock != "" || x.Child != nil || x.Bound != nil || x.Index != nil || x.Engine != "" ||
+			len(x.Partitions)+len(x.ColumnOrder) != 0 || x.Count != 0 || x.Concurrent ||
+			len(x.Definitions) < 2 || len(x.Definitions) > 4 {
+			return false
+		}
+		names := map[string]bool{}
+		var previous int64
+		for i, definition := range x.Definitions {
+			name, bound := strings.ToLower(definition.Name), definition.Bound
+			if !MariaDBRangeTailName(definition.Name) || names[name] ||
+				bound.Kind != "range" || bound.From != nil || len(bound.To) != 1 || bound.To[0].Kind != "integer" {
+				return false
+			}
+			upper, err := strconv.ParseInt(*bound.To[0].Value, 10, 64)
+			if err != nil || upper == math.MaxInt64 || upper == math.MinInt64 || i > 0 && upper <= previous {
+				return false
+			}
+			names[name], previous = true, upper
+		}
+		return true
 	case MariaDBRangeTailDropOperation:
 		return len(x.Partitions) == 1 && MariaDBRangeTailName(x.Partitions[0]) &&
 			x.Child == nil && x.Bound == nil && x.Index == nil && x.Engine == "" && x.Algorithm == "" && x.Lock == "" &&
@@ -221,6 +244,7 @@ func (d PhysicalDraft) Valid() bool {
 }
 
 type PhysicalRequest struct {
+	MariaDBFiniteRangeCreate *bool `json:"mariaDBFiniteRangeCreate,omitempty"`
 	MariaDBStorageConversion *bool `json:"mariaDBStorageConversion,omitempty"`
 
 	MariaDBRangeTailDrop  *bool          `json:"mariaDBRangeTailDrop,omitempty"`
@@ -234,9 +258,9 @@ type PhysicalRequest struct {
 func (r PhysicalRequest) Valid(c string) bool {
 	if c == "structure.physical.inspect" {
 		return r.Target != nil && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile && r.Draft == nil && r.Apply == nil && (r.MariaDBRangeTail == nil || *r.MariaDBRangeTail) &&
-			(r.MariaDBRangeTailDrop == nil || *r.MariaDBRangeTailDrop) && (r.MariaDBStorageConversion == nil || *r.MariaDBStorageConversion) && (r.MariaDBRangeTailSplit == nil || *r.MariaDBRangeTailSplit)
+			(r.MariaDBRangeTailDrop == nil || *r.MariaDBRangeTailDrop) && (r.MariaDBStorageConversion == nil || *r.MariaDBStorageConversion) && (r.MariaDBRangeTailSplit == nil || *r.MariaDBRangeTailSplit) && (r.MariaDBFiniteRangeCreate == nil || *r.MariaDBFiniteRangeCreate)
 	}
-	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil || r.MariaDBStorageConversion != nil || r.MariaDBRangeTailSplit != nil {
+	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil || r.MariaDBStorageConversion != nil || r.MariaDBRangeTailSplit != nil || r.MariaDBFiniteRangeCreate != nil {
 		return false
 	}
 	switch c {
@@ -264,19 +288,20 @@ type PhysicalIndexState struct {
 	Live  bool   `json:"live"`
 }
 type PhysicalObject struct {
-	Columns           []ObservedColumn     `json:"columns"`
-	PartitionMethod   string               `json:"partitionMethod,omitempty"`
-	PartitionColumns  []string             `json:"partitionColumns,omitempty"`
-	PartitionKeyCount int                  `json:"partitionKeyCount,omitempty"`
-	Target            Target               `json:"target"`
-	Identity          string               `json:"identity"`
-	Kind              string               `json:"kind"`
-	StorageEngine     string               `json:"storageEngine,omitempty"`
-	Fingerprint       string               `json:"fingerprint"`
-	Definition        string               `json:"definition,omitempty"`
-	Partitions        []PhysicalPartition  `json:"partitions"`
-	Indexes           []PhysicalIndexState `json:"indexes"`
-	Limitations       []string             `json:"limitations"`
+	MariaDBFiniteRangeColumn string               `json:"mariaDBFiniteRangeColumn,omitempty"`
+	Columns                  []ObservedColumn     `json:"columns"`
+	PartitionMethod          string               `json:"partitionMethod,omitempty"`
+	PartitionColumns         []string             `json:"partitionColumns,omitempty"`
+	PartitionKeyCount        int                  `json:"partitionKeyCount,omitempty"`
+	Target                   Target               `json:"target"`
+	Identity                 string               `json:"identity"`
+	Kind                     string               `json:"kind"`
+	StorageEngine            string               `json:"storageEngine,omitempty"`
+	Fingerprint              string               `json:"fingerprint"`
+	Definition               string               `json:"definition,omitempty"`
+	Partitions               []PhysicalPartition  `json:"partitions"`
+	Indexes                  []PhysicalIndexState `json:"indexes"`
+	Limitations              []string             `json:"limitations"`
 }
 type PhysicalPlan struct {
 	ID              string           `json:"id"`
@@ -466,6 +491,19 @@ func (s *PhysicalStore) Apply(ctx context.Context, a PhysicalAdapter, r Apply) (
 		s.mu.Unlock()
 		return result, nil
 	}
+	if p.Draft.Intent.Kind == MariaDBFiniteRangeCreateOperation {
+		switch s.outcome.State {
+		case "applied":
+			s.outcome.RefreshError = s.outcome.Steps[0].Message
+		case "outcomeUnknown":
+			s.outcome.RefreshError = "The original acknowledgement is unknown. Inspect the current layout explicitly without replaying the retained ALTER."
+		default:
+			s.reconcile = false
+		}
+		result := s.statusLocked()
+		s.mu.Unlock()
+		return result, nil
+	}
 	s.mu.Unlock()
 	// The acknowledgement is authoritative. Observation cannot convert an unknown write to applied.
 	observe := true
@@ -489,6 +527,11 @@ func (s *PhysicalStore) Reconcile(ctx context.Context, a PhysicalAdapter) (Physi
 		return PhysicalReply{}, ErrStale
 	}
 	p := *s.retained
+	if p.Draft.Intent.Kind == MariaDBFiniteRangeCreateOperation && s.outcome.Reconciled {
+		result := s.statusLocked()
+		s.mu.Unlock()
+		return result, nil
+	}
 	s.mu.Unlock()
 	objects, e := a.PhysicalObserve(ctx, p)
 	s.mu.Lock()

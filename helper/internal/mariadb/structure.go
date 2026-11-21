@@ -84,6 +84,7 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 				column.CandidateMariaDBCollation = column.Collation.Name
 			}
 		}
+		column.CandidateMariaDBCharset = mariaDBCharsetCandidate(baseline, *column)
 		selected, nativeType, err := mariaDBVirtualExpressionColumn(ctx, baseline, column.Name)
 		if err == nil && nativeType == column.NativeType {
 			expression := selected.Generated.Value.Expression.Text

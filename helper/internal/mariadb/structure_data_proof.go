@@ -27,7 +27,11 @@ func (s *Session) captureMariaDBStructureRows(b tableedit.Baseline, excluded ...
 	return s.captureMariaDBStructureRowsForPartition(b, "", mariaDBStructureRowLimit, mariaDBStructureRowBytes, excluded...)
 }
 
-func (s *Session) captureMariaDBStructureRowsForPartition(b tableedit.Baseline, partition string, rowLimit, byteLimit int, excluded ...string) (proof *mariaDBStructureRows, err error) {
+func (s *Session) captureMariaDBStructureRowsForPartition(b tableedit.Baseline, partition string, rowLimit, byteLimit int, excluded ...string) (*mariaDBStructureRows, error) {
+	return s.captureMariaDBStructureRowsScoped(b, partition, rowLimit, byteLimit, nil, excluded...)
+}
+
+func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partition string, rowLimit, byteLimit int, encoding *mariaDBCharsetConversion, excluded ...string) (proof *mariaDBStructureRows, err error) {
 	if b.Facts == nil || !b.Facts.Table.Columns.Complete || (b.Advanced != nil) != (partition != "") {
 		return nil, tableedit.ErrUnsupported
 	}
@@ -52,8 +56,15 @@ func (s *Session) captureMariaDBStructureRowsForPartition(b tableedit.Baseline, 
 	}
 	sort.Strings(proof.names)
 	projection := []string{}
+	if encoding != nil && (partition != "" || kinds[encoding.column] != "varchar") {
+		return nil, tableedit.ErrUnsupported
+	}
 	for _, name := range proof.names {
-		projection = append(projection, "HEX(CAST("+MariaDBStableProjection(name, kinds[name])+" AS BINARY))")
+		expression := MariaDBStableProjection(name, kinds[name])
+		if encoding != nil && name == encoding.column {
+			expression = encoding.projection()
+		}
+		projection = append(projection, "HEX(CAST("+expression+" AS BINARY))")
 	}
 	if len(projection) == 0 {
 		projection = append(projection, "1")
@@ -132,6 +143,9 @@ func (s *Session) captureMariaDBStructureRowsForPartition(b tableedit.Baseline, 
 		}
 		if len(p) == 5 && p[0] == wire.EOF_HEADER {
 			drained = true
+			if encoding != nil && (p[1] != 0 || p[2] != 0) {
+				return nil, errMariaDBCharsetValues
+			}
 			break
 		}
 		if len(p) > 0 && p[0] == wire.ERR_HEADER {

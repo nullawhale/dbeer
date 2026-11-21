@@ -106,11 +106,22 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 	if !mariaDBOnlineIndexEligible(b) {
 		return tableedit.PhysicalInspection{}, errors.New("Online index operations require an ordinary, permanent InnoDB table, complete native metadata and an already strict SQL mode.")
 	}
+	object := mariaDBPhysicalObject(b)
+	operations := []string{"onlineIndex"}
+	if options.FiniteRangeCreate {
+		if source, ok := s.mariaDBFiniteRangeInspection(ctx, b); ok {
+			object = source
+			operations = append(operations, tableedit.MariaDBFiniteRangeCreateOperation)
+		}
+	}
 	return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
-		Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: []string{"onlineIndex"}}, nil
+		Objects: []tableedit.PhysicalObject{object}, Operations: operations}, nil
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
+	if d.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
+		return s.prepareMariaDBFiniteRangeCreate(ctx, d)
+	}
 	if d.Intent.Kind == "storageEngine" {
 		return s.prepareMariaDBStorageConversion(ctx, d)
 	}
@@ -181,6 +192,9 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
+		return []tableedit.Execution{s.applyMariaDBFiniteRangeCreate(ctx, p, progress)}
+	}
 	if p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine" {
 		return []tableedit.Execution{s.applyMariaDBStorageConversion(ctx, p, progress)}
 	}
@@ -196,6 +210,9 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 }
 
 func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
+	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
+		return s.observeMariaDBFiniteRangeCreate(ctx, p)
+	}
 	b, err := s.StructureLoad(ctx, p.Draft.Target)
 	if err != nil {
 		return nil, err

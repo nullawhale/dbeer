@@ -40,6 +40,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 	switch c.Type {
 	case "structure.physical.inspect":
 		o.mariaDBStorageConversionSource = nil
+		o.mariaDBFiniteRangeSource = nil
 		inspector, ok := a.(tableedit.PhysicalInspector)
 		if !ok {
 			return reject("Physical catalog inspection is unavailable.")
@@ -48,6 +49,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		options := tableedit.MariaDBPhysicalInspectionOptions{
 			AppendTail: request.MariaDBRangeTail != nil, DropTail: request.MariaDBRangeTailDrop != nil,
 			SplitTail: request.MariaDBRangeTailSplit != nil, StorageConversion: request.MariaDBStorageConversion != nil,
+			FiniteRangeCreate: request.MariaDBFiniteRangeCreate != nil,
 		}
 		if options != (tableedit.MariaDBPhysicalInspectionOptions{}) {
 			if !mariaDB {
@@ -57,6 +59,11 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			if options.StorageConversion && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 && slices.Contains(inspection.Operations, "storageEngine") {
 				source := inspection.Objects[0]
 				o.mariaDBStorageConversionSource = &source
+			}
+			if options.FiniteRangeCreate && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
+				slices.Contains(inspection.Operations, tableedit.MariaDBFiniteRangeCreateOperation) {
+				source := inspection.Objects[0]
+				o.mariaDBFiniteRangeSource = &source
 			}
 		} else {
 			inspection, e = inspector.PhysicalInspect(ctx, *request.Target)
@@ -71,6 +78,12 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		if storage && (source == nil || source.Target != request.Draft.Target || source.StorageEngine == request.Draft.Intent.Engine) {
 			return reject("Inspect the exact table with the scoped MariaDB storage conversion option before Preview.")
 		}
+		draft := request.Draft
+		finiteSource := o.mariaDBFiniteRangeSource
+		finiteRange := draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation
+		if finiteRange && (finiteSource == nil || finiteSource.Target != draft.Target || finiteSource.MariaDBFiniteRangeColumn != draft.Intent.Columns[0]) {
+			return reject("Inspect the exact ordinary InnoDB target on this owner before reviewing finite RANGE creation.")
+		}
 		o.invalidateGrant()
 		o.structure.Close()
 		o.migration.Close()
@@ -80,6 +93,14 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			o.physicalDDL.Close()
 			o.mariaDBStorageConversionSource = nil
 			return reject("The inspected MariaDB storage or definition changed. Inspect the table again before Preview.")
+		}
+		if e == nil && finiteRange {
+			if reply.Plan == nil || len(reply.Plan.Objects) != 1 || reply.Plan.Objects[0].Identity != finiteSource.Identity ||
+				reply.Plan.Objects[0].Fingerprint != finiteSource.Fingerprint || reply.Plan.Objects[0].MariaDBFiniteRangeColumn != finiteSource.MariaDBFiniteRangeColumn {
+				o.mariaDBFiniteRangeSource = nil
+				o.physicalDDL.Close()
+				return reject("The inspected InnoDB target changed. Inspect it again before reviewing finite RANGE creation.")
+			}
 		}
 	case "structure.physical.apply":
 		reply, e = o.physicalDDL.Apply(ctx, physical, *c.Structure.Physical.Apply)
@@ -94,6 +115,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			return reject("Physical execution evidence requires explicit reconciliation before closing.")
 		}
 		o.mariaDBStorageConversionSource = nil
+		o.mariaDBFiniteRangeSource = nil
 		reply = o.physicalDDL.Status()
 	default:
 		return reject("Unknown physical request.")

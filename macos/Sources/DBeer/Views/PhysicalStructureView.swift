@@ -26,7 +26,8 @@ struct PhysicalStructureView: View {
                     if model.report == nil {
                         PhysicalIntentEditor(intent: $model.intent, kinds: model.operationKinds, engine: model.profile.engine,
                             schema: model.target.schema, columns: model.columnNames, partitions: model.objects.first?.partitions.map(\.name) ?? [],
-                            mariaDBSplitUpperBound: model.objects.first?.mariaDBSplittableRangeTail?.description, storageDestination: model.mariaDBStorageDestination)
+                            mariaDBSplitUpperBound: model.objects.first?.mariaDBSplittableRangeTail?.description, storageDestination: model.mariaDBStorageDestination,
+                            finiteRangeKey: model.inspection?.objects.first?.mariaDBFiniteRangeColumn)
                             .disabled(!model.editable)
                     }
                     if let plan = model.preview { PhysicalPlanReviewView(plan: plan) }
@@ -135,6 +136,7 @@ private struct PhysicalIntentEditor: View {
     let partitions: [String]
     let mariaDBSplitUpperBound: String?
     let storageDestination: String?
+    let finiteRangeKey: String?
     var body: some View {
         GroupBox("Selected operation") {
             VStack(alignment: .leading, spacing: 10) {
@@ -142,6 +144,8 @@ private struct PhysicalIntentEditor: View {
                     var selected = PhysicalStructureModel.emptyIntent(kind, engine: engine, schema: schema, storageDestination: storageDestination)
                     if kind == structureMariaDBRangeTailDropOperation || kind == structureMariaDBRangeTailSplitOperation {
                         selected.partitions = partitions.last.map { [$0] }
+                    } else if kind == structureMariaDBFiniteRangeCreateOperation {
+                        selected.columns = finiteRangeKey.map { [$0] }
                     }
                     if kind == structureMariaDBRangeTailSplitOperation, let upper = mariaDBSplitUpperBound {
                         selected.definitions?[1].bound.to = [.init(kind: "integer", value: upper)]
@@ -165,6 +169,9 @@ private struct PhysicalIntentEditor: View {
                         .font(.caption).appSecondaryText()
                 } else if engine == .mariadb && intent.kind == "storageEngine" {
                     Text("ALGORITHM=COPY and LOCK=EXCLUSIVE").font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBFiniteRangeCreateOperation {
+                    Text("COPY rebuilds the table under an exclusive write lock. Keys at or above the last bound will be rejected.")
+                        .font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {
@@ -225,6 +232,8 @@ private struct PhysicalIntentEditor: View {
             if let cutoff = upper.wrappedValue.bound.to?.first?.value {
                 LabeledContent("Unchanged upper bound", value: cutoff).textSelection(.enabled)
             }
+        } else if intent.kind == structureMariaDBFiniteRangeCreateOperation {
+            finiteRangeDefinitions
         } else if intent.definitions != nil { definitions }
         if intent.count != nil {
             TextField("Partition count", value: Binding(get: { intent.count ?? 1 }, set: { intent.count = $0 }), format: .number)
@@ -243,6 +252,29 @@ private struct PhysicalIntentEditor: View {
             StructureOrderedColumnsEditor(title: "Complete destination physical column order", options: columns.isEmpty ? nil : columns,
                 columns: Binding(get: { intent.columnOrder ?? [] }, set: { intent.columnOrder = $0 }))
             Text("COPY is explicit. Preview rejects any generated-column or AUTO_INCREMENT preservation rule it cannot prove.").font(.caption).appSecondaryText()
+        }
+    }
+    private var finiteRangeDefinitions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let key = intent.columns?.first { LabeledContent("RANGE primary key", value: key).textSelection(.enabled) }
+            ForEach((intent.definitions ?? []).indices, id: \.self) { index in
+                let definition = definitionBinding(index)
+                HStack {
+                    TextField("Partition name", text: definition.name).textFieldStyle(.roundedBorder)
+                    TextField("Exclusive upper bound", text: Binding(
+                        get: { definition.wrappedValue.bound.to?.first?.value ?? "" },
+                        set: { definition.wrappedValue.bound.to = [.init(kind: "integer", value: $0)] }
+                    )).textFieldStyle(.roundedBorder)
+                    ControlIconButton(systemName: "minus.circle") {
+                        if intent.definitions?.indices.contains(index) == true && (intent.definitions?.count ?? 0) > 2 {
+                            intent.definitions?.remove(at: index)
+                        }
+                    }.accessibilityLabel("Remove partition").disabled((intent.definitions?.count ?? 0) <= 2)
+                }
+            }
+            Button("Add Partition") {
+                intent.definitions?.append(.init(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "")])))
+            }.controlHover().disabled((intent.definitions?.count ?? 0) >= 4)
         }
     }
     private var definitions: some View {

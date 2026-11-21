@@ -90,11 +90,15 @@ import Testing
         try await exercise(autoIncrementEnable: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperCharsetConversionValidatesWithoutWritesAndRetainsCOPY() async throws {
+        try await exercise(charsetWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperCollationConfirmsComparisonEffectAndRetainsBytes() async throws {
         try await exercise(collationWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -191,6 +195,9 @@ import Testing
             } else if virtualExpressionWorkflow {
                 try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if charsetWorkflow {
+                try await convertCharset(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_charset",
+                    setAcceptance: { accept = $0 })
             } else if collationWorkflow {
                 try await changeCollation(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_collation",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
@@ -654,6 +661,63 @@ import Testing
             setAcceptance(true)
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
+    }
+
+    private func convertCharset(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                                setAcceptance: (Bool) -> Void) async throws {
+        let service = try #require(workspace.services[profile])
+        #expect(!service.capabilities.contains(structureMariaDBCharsetCapability))
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id BIGINT PRIMARY KEY, label VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL, b VARBINARY(8), KEY retained(b)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,CONVERT(X'E282ACC3A92020' USING utf8mb4),X'00FF'),(2,NULL,X''),(3,'',NULL)")
+            try #require(sql.runtime?.queryFailure == nil)
+            let projection = "SELECT CAST(id AS CHAR),HEX(label),HEX(b),CHARSET(label),COLLATION(label) FROM \(table) ORDER BY id"
+            await workspace.run(sql, sql: projection)
+            let original = try #require(sql.runtime?.result?.rows)
+            #expect(original.first == ["1", "E282ACC3A92020", "00FF", "utf8mb4", "utf8mb4_bin"])
+            await workspace.openTableStructure(.init(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+            let model = try #require(workspace.structureEditor)
+            let baseline = try #require(model.baseline)
+            try #require(model.mariaDBCharsetColumns.map(\.name) == ["label"] && !model.destructiveAvailable)
+            model.draft = .init(columns: [], changes: [MariaDBStructureCharset.latin1.change(column: "label")], authoringVersion: 4)
+            #expect(!model.canPreview)
+            model.draft.allowDestructive = true
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.matchesMariaDBCharset(model.draft, baseline: baseline))
+            setAcceptance(false)
+            await model.validateData()
+            #expect(model.validation == nil && model.preview == plan)
+            setAcceptance(true)
+            await model.validateData()
+            let reviewed = try #require(model.validation)
+            #expect(reviewed.checks.first?.state == "passed" && reviewed.checks.first?.invalidRows == "0")
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.outcome == nil && model.preview == plan)
+            setAcceptance(true)
+            await workspace.run(sql, sql: projection)
+            #expect(sql.runtime?.result?.rows == original)
+            await model.apply()
+            let outcome = try #require(model.outcome)
+            try #require(outcome.state == "applied" && outcome.observed != nil && outcome.refreshError == nil)
+            await model.checkExecutionStatus()
+            #expect(model.outcome == outcome && model.outcomeReview?.validation == reviewed && model.error == nil)
+            await workspace.run(sql, sql: projection)
+            #expect(sql.runtime?.result?.rows == [
+                ["1", "80E92020", "00FF", "latin1", "latin1_bin"],
+                ["2", nil, "", "latin1", "latin1_bin"], ["3", "", nil, "latin1", "latin1_bin"],
+            ])
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
             throw error
         }
     }

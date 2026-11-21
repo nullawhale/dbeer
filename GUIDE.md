@@ -205,6 +205,16 @@ holding the lock and verifies that the appended column starts as SQL NULL.
 The reviewed storage target is identified by its qualified name and captured
 native definition.
 
+The **Create finite RANGE partitions** physical operation copies an eligible
+ordinary MariaDB InnoDB table into two to four named partitions. The partition
+key is the table's signed `INT` or `BIGINT` primary key. Enter strictly increasing
+exclusive bounds. Apply checks every existing row under the original owner's
+write lock before running one `ALGORITHM=COPY, LOCK=EXCLUSIVE` statement. Keys at
+or above the last bound are rejected. The copy replaces the native table
+identity and can require extra disk space. The retained receipt records the
+verified new partition identities and exact row placement. An explicit catalog
+read after a lost acknowledgment leaves the original outcome unknown.
+
 The structure editor can move one visible non-primary numeric column within
 an eligible ordinary InnoDB table containing numeric columns. The plan uses
 the column's captured definition and an explicit `FORCE, ALGORITHM=INPLACE`

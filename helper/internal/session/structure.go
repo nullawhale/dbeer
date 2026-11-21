@@ -55,6 +55,9 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		result, err = owner.structure.Load(ctx, a, *c.Structure.Target)
 		owner.mariaDBNativeStorageAppendLoaded = err == nil && c.Structure.ObserveMariaDBNativeStorageAppend &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.MariaDBNativeStorageAppendReady
+		owner.mariaDBCharsetLoaded = err == nil && c.Structure.ObserveMariaDBCharset &&
+			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
+			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool { return column.CandidateMariaDBCharset != "" })
 		owner.mariaDBIntegerNarrowingLoaded = err == nil && c.Structure.ObserveMariaDBIntegerNarrowing &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
 			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool {
@@ -78,6 +81,10 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 			owner.structure.Close()
 			return reject("unsupported", "Load the table with the scoped MariaDB storage append option before reviewing COPY.")
 		}
+		if err == nil && result.Plan.IsMariaDBCharsetConversion() && !owner.mariaDBCharsetLoaded {
+			owner.structure.Close()
+			return reject("unsupported", "Load an eligible column with the scoped MariaDB charset observation before reviewing COPY.")
+		}
 		if err == nil && result.Plan.IsMariaDBIntegerNarrowing() && !owner.mariaDBIntegerNarrowingLoaded {
 			owner.structure.Close()
 			return reject("unsupported", "Load the table with the scoped MariaDB integer narrowing option before reviewing COPY.")
@@ -92,6 +99,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.invalidateGrant()
 		owner.structure.Close()
 		owner.mariaDBNativeStorageAppendLoaded = false
+		owner.mariaDBCharsetLoaded = false
 		owner.mariaDBIntegerNarrowingLoaded = false
 		owner.mariaDBAutoIncrementEnableLoaded = false
 	default:
@@ -124,6 +132,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		request := *c.Structure
 		request.ObserveMariaDBNativeStorageAppend = c.Type == "structure.load" && owner.mariaDBNativeStorageAppendLoaded
 		request.ObserveMariaDBAutoIncrementEnable = c.Type == "structure.load" && owner.mariaDBAutoIncrementEnableLoaded
+		request.ObserveMariaDBCharset = c.Type == "structure.load" && owner.mariaDBCharsetLoaded
 		wireReply := structureWireReply(result, request)
 		r.Structure = &wireReply
 	}

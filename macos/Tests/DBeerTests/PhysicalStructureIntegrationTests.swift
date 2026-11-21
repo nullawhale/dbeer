@@ -333,6 +333,61 @@ struct PhysicalStructureIntegrationTests {
         }
     }
 
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedFiniteRangeUsesLockedCopyAndRetainsLineage() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("maria_finite_range")
+            try await f.run("CREATE TABLE \(table)(id BIGINT PRIMARY KEY, payload VARBINARY(8), KEY keep_payload(payload)) ENGINE=InnoDB")
+            try await f.run("INSERT INTO \(table) VALUES (-12,X'00FF'),(-10,X''),(19,NULL)")
+            let model = try f.open(table)
+            #expect(!model.operationKinds.contains(structureMariaDBFiniteRangeCreateOperation))
+            await model.inspect()
+            let source = try #require(model.objects.first)
+            try #require(model.error == nil && model.operationKinds == ["onlineIndex", structureMariaDBFiniteRangeCreateOperation])
+            #expect(source.mariaDBFiniteRangeColumn == "id" && source.partitions.isEmpty)
+            model.intent = .init(kind: structureMariaDBFiniteRangeCreateOperation, definitions: [
+                .init(name: "p_low", bound: .init(kind: "range", to: [.init(kind: "integer", value: "-10")])),
+                .init(name: "p_high", bound: .init(kind: "range", to: [.init(kind: "integer", value: "20")]))
+            ], columns: ["payload"])
+            #expect(!model.canPreview)
+            model.intent.columns = ["id"]
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing exact finite RANGE preview"))
+            #expect(plan.matchesMariaDBFiniteRangeCreate && plan.objects == [source])
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            let disclosure = f.decisions.reviews.last?.generatedPreview
+            #expect(disclosure?.contains("final exclusive cutoff of 20") == true)
+            #expect(disclosure?.contains("ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY RANGE") == true)
+            f.decisions.approve = true
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing finite RANGE outcome"))
+            try #require(report.serverEvidence && report.outcome.state == "applied" && report.outcome.reconciled)
+            let converted = try #require(report.outcome.observed?.first)
+            #expect(converted.identity != source.identity && converted.mariaDBFiniteRangeColumn == nil)
+            #expect(converted.partitions.map(\.name) == ["p_low", "p_high"] && converted.partitions.map(\.description) == ["-10", "20"])
+            #expect(converted.indexes == source.indexes)
+            try await f.run("SELECT id,HEX(payload) FROM \(table) PARTITION (p_low)")
+            #expect(f.rows == [["-12", "00FF"]])
+            try await f.run("SELECT id,HEX(payload) FROM \(table) PARTITION (p_high) ORDER BY id")
+            #expect(f.rows == [["-10", ""], ["19", nil]])
+            await model.checkStatus()
+            #expect(model.error == nil && model.report == report && !model.canApply)
+            await model.reconcile()
+            #expect(model.error == nil && model.report == report)
+            #expect(try PhysicalStructureReport.decode(report.encoded()) == report)
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_DSN"] ?? "").isEmpty))
     func postgresConcurrentSuccessAndInvalidFailureUseExactNativeReview() async throws {
         let f = try await PhysicalIntegrationFixture.make(.postgresql)

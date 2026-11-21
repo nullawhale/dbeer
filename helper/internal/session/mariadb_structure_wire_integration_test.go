@@ -254,4 +254,67 @@ func TestMariaDBManagerSignednessUsesScopedCapabilityLive(t *testing.T) {
 	if replay := run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}}); replay.Category != "policy" {
 		t.Fatal("narrowing approval could be replayed")
 	}
+
+	target.Table += "_charset"
+	charsetTable := mariadb.QuoteIdentifier(target.Schema) + "." + mariadb.QuoteIdentifier(target.Table)
+	defer setup.Execute(ctx, protocol.Command{SQL: "DROP TABLE IF EXISTS " + charsetTable})
+	for _, sql := range []string{
+		"CREATE TABLE " + charsetTable + " (id INT PRIMARY KEY, label VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci",
+		"INSERT INTO " + charsetTable + " VALUES (1,CONVERT(X'E282AC' USING utf8mb4)),(2,NULL)",
+	} {
+		if reply := setup.Execute(ctx, protocol.Command{SQL: sql}); reply.Type != "query.result" {
+			t.Fatal("native charset fixture could not be prepared")
+		}
+	}
+	if !slices.Contains(connected.Capabilities, protocol.StructureMariaDBCharsetCapability) {
+		t.Fatal("missing dedicated charset capability")
+	}
+	loaded = run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target}})
+	if loaded.Structure == nil || loaded.Structure.Baseline == nil || loaded.Structure.Baseline.Columns[1].MariaDBCharset != "" {
+		t.Fatal("a legacy load exposed the new charset actuator")
+	}
+	charset := "latin1"
+	draft.Changes[0] = tableedit.ColumnChange{Name: "label", Charset: &charset, Collation: &tableedit.TypeReference{Name: "latin1_bin"}}
+	if denied := preview(); denied.Type != "error" || denied.Category != "unsupported" {
+		t.Fatal("the legacy owner could preview charset COPY")
+	}
+	loaded = run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target, ObserveMariaDBCharset: true}})
+	if loaded.Structure == nil || loaded.Structure.Baseline == nil || loaded.Structure.Baseline.Columns[1].MariaDBCharset != "utf8mb4" ||
+		loaded.Structure.Baseline.Columns[0].MariaDBCharset != "" {
+		t.Fatal("the opted owner did not observe the exact eligible column")
+	}
+	prepared = preview()
+	if prepared.Structure == nil || prepared.Structure.Plan == nil || len(prepared.Structure.Plan.ValidationChecks) != 1 ||
+		prepared.Structure.Plan.ValidationChecks[0].ID != "mariadb-charset-roundtrip" {
+		t.Fatal("the opted owner could not review the conversion")
+	}
+	plan = prepared.Structure.Plan
+	validation, authorization = request("structure.validate")
+	validated = run(protocol.Command{Type: "structure.validate", Authorization: authorization, Structure: &tableedit.Request{Validation: &validation}})
+	if validated.Structure == nil || validated.Structure.Validation == nil || len(validated.Structure.Validation.Checks) != 1 ||
+		validated.Structure.Validation.Checks[0].State != "passed" {
+		t.Fatal("normal manager lost charset round-trip evidence")
+	}
+	checkBytes := func(charset, encoded string) {
+		t.Helper()
+		observed := setup.Execute(ctx, protocol.Command{SQL: "SELECT CHARSET(label),HEX(label) FROM " + charsetTable + " WHERE id=1"})
+		if observed.Type != "query.result" || len(observed.Rows) != 1 || len(observed.Rows[0]) != 2 ||
+			observed.Rows[0][0] == nil || *observed.Rows[0][0] != charset || observed.Rows[0][1] == nil || *observed.Rows[0][1] != encoded {
+			t.Fatal("native charset or encoded bytes disagree with the reviewed phase")
+		}
+	}
+	checkBytes("utf8mb4", "E282AC")
+	execution, authorization = request("structure.apply")
+	applied = run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}})
+	status = run(protocol.Command{Type: "structure.status", Structure: &tableedit.Request{}})
+	if applied.Structure == nil || applied.Structure.Outcome == nil || applied.Structure.Outcome.State != "applied" ||
+		applied.Structure.Outcome.Observed == nil || applied.Structure.Outcome.Observed.Columns[1].MariaDBCharset != "" ||
+		status.Structure == nil || status.Structure.Outcome == nil || status.Structure.Outcome.ExecutionID != execution.ExecutionID ||
+		status.Structure.Validation == nil || status.Structure.Validation.ExecutionID != validation.ExecutionID {
+		t.Fatal("original status lost the retained charset outcome or validation")
+	}
+	checkBytes("latin1", "80")
+	if replay := run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}}); replay.Category != "policy" {
+		t.Fatal("charset approval could be replayed")
+	}
 }

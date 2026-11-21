@@ -269,7 +269,9 @@ type operation struct {
 type owner struct {
 	mariaDBStorageConversionSource *tableedit.PhysicalObject
 
+	mariaDBFiniteRangeSource         *tableedit.PhysicalObject
 	mariaDBNativeStorageAppendLoaded bool
+	mariaDBCharsetLoaded             bool
 	mariaDBIntegerNarrowingLoaded    bool
 	mariaDBAutoIncrementEnableLoaded bool
 
@@ -603,7 +605,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if !owner.structureOnly {
 						response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
-							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability || capability == protocol.StructureMariaDBStorageConversionCapability
+							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability || capability == protocol.StructureMariaDBCharsetCapability || capability == protocol.StructureMariaDBStorageConversionCapability
 						})
 					}
 					if support, ok := physical.(tableedit.AdvancedKindsAdapter); !ok || !support.SupportsAdvancedKinds() {

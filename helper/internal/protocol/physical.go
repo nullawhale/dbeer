@@ -11,6 +11,7 @@ const StructureMariaDBRangeTailCapability = "tableStructureMariaDBRangeTailV1"
 const StructureMariaDBRangeTailDropCapability = "tableStructureMariaDBRangeTailDropV1"
 const StructureMariaDBStorageConversionCapability = "tableStructureMariaDBStorageConversionV1"
 const StructureMariaDBRangeTailSplitCapability = "tableStructureMariaDBRangeTailSplitV1"
+const StructureMariaDBFiniteRangeCreateCapability = "tableStructureMariaDBFiniteRangeCreateV1"
 
 func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, bool) {
 	var r tableedit.Request
@@ -21,7 +22,7 @@ func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, b
 	if !ok {
 		return r, false
 	}
-	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit")
+	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit|mariaDBFiniteRangeCreate")
 	if !ok {
 		return r, false
 	}
@@ -103,6 +104,9 @@ func physicalIntentShape(raw json.RawMessage) bool {
 		required = append(required, "child")
 	case "dropPartition", "truncatePartition":
 		allowed += "|child|partitions|algorithm|lock"
+	case tableedit.MariaDBFiniteRangeCreateOperation:
+		allowed += "|columns|definitions"
+		required = append(required, "columns", "definitions")
 	case tableedit.MariaDBRangeTailDropOperation:
 		allowed += "|partitions"
 		required = append(required, "partitions")

@@ -14,6 +14,7 @@ private final class TableStructureSessionLease {
     var supportsMariaDBCollation = false
     var supportsMariaDBNativeStorageAppend = false
     var supportsMariaDBIntegerNarrowing = false
+    var supportsMariaDBCharset = false
 }
 
 extension ApplicationWorkspace {
@@ -81,6 +82,7 @@ extension ApplicationWorkspace {
                 let supportsCollation = await client.supportsMariaDBCollation(sessionId: session)
                 let supportsStorageAppend = await client.supportsMariaDBNativeStorageAppend(sessionId: session)
                 let supportsIntegerNarrowing = await client.supportsMariaDBIntegerNarrowing(sessionId: session)
+                let supportsCharset = await client.supportsMariaDBCharset(sessionId: session)
                 guard current() else {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed.")
@@ -97,6 +99,7 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBCollation = supportsCollation
                 lease.supportsMariaDBNativeStorageAppend = supportsStorageAppend
                 lease.supportsMariaDBIntegerNarrowing = supportsIntegerNarrowing
+                lease.supportsMariaDBCharset = supportsCharset
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -138,6 +141,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNativeStorageAppend
             }, mariaDBIntegerNarrowingSupported: {
                 lease.supportsMariaDBIntegerNarrowing
+            }, mariaDBCharsetSupported: {
+                lease.supportsMariaDBCharset
             }, mariaDBTimestampHistorySupported: { [weak service] in
                 lease.mariaDBTimestampHistorySupported && service?.capabilities.contains(structureMariaDBTimestampHistoryCapability) == true
             }, confirmPlan: { [weak self] plan, draft in

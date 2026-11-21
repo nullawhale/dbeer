@@ -80,6 +80,9 @@ extension ApplicationWorkspace {
             }, supportsStorageConversionInspection: { session in
                 guard let client = lease.client else { return false }
                 return await client.supportsMariaDBStorageConversion(sessionId: session)
+            }, supportsFiniteRangeCreateInspection: { session in
+                guard let client = lease.client, service.capabilities.contains(structureMariaDBFiniteRangeCreateCapability) else { return false }
+                return await client.supportsMariaDBFiniteRangeCreate(sessionId: session)
             },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }
