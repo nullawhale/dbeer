@@ -7,6 +7,7 @@ private final class TableStructureSessionLease {
     var supportsMariaDBAutoIncrementRemoval = false
     var supportsMariaDBAutoIncrementEnable = false
     var mariaDBExplicitCreateSupported = false
+    var mariaDBTimestampHistorySupported = false
     var supportsMariaDBNumericReorder = false
     var supportsMariaDBNumericRebuild = false
     var supportsMariaDBVirtualExpression = false
@@ -70,6 +71,7 @@ extension ApplicationWorkspace {
                     throw ExecutionPolicyError(message: "The connection changed or the helper does not support structure editing.")
                 }
                 let supportsExplicitCreate = await client.supportsMariaDBExplicitCreate(sessionId: session)
+                let supportsTimestampHistory = await client.supportsMariaDBTimestampHistory(sessionId: session)
                 let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
                 let supportsRebuild = await client.supportsMariaDBNumericRebuild(sessionId: session)
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
@@ -84,6 +86,7 @@ extension ApplicationWorkspace {
                     throw ExecutionPolicyError(message: "The connection changed.")
                 }
                 lease.mariaDBExplicitCreateSupported = supportsExplicitCreate
+                lease.mariaDBTimestampHistorySupported = supportsTimestampHistory
                 lease.client = client
                 lease.supportsMariaDBNumericReorder = supportsReorder
                 lease.supportsMariaDBNumericRebuild = supportsRebuild
@@ -135,13 +138,15 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNativeStorageAppend
             }, mariaDBIntegerNarrowingSupported: {
                 lease.supportsMariaDBIntegerNarrowing
-            }, confirmPlan: { [weak self] plan, _ in
+            }, mariaDBTimestampHistorySupported: { [weak service] in
+                lease.mariaDBTimestampHistorySupported && service?.capabilities.contains(structureMariaDBTimestampHistoryCapability) == true
+            }, confirmPlan: { [weak self] plan, draft in
                 guard let self, current() else { return false }
                 let consequences = plan.consequences.map { $0.object + ": " + $0.message }
                 let review = ["Apply this exact reviewed structure plan?", "Plan: " + plan.id, "Digest: " + plan.digest,
                     "Target: " + plan.target.schema + "." + plan.target.table,
                     plan.sql.joined(separator: "\n\n"), (plan.risks + consequences).joined(separator: "\n"),
-                    "Data validation is a separate observation and cannot guarantee later writes or conversions will succeed."].joined(separator: "\n\n")
+                    draft.mariaDBTimestampHistory ? "" : "Data validation is a separate observation and cannot guarantee later writes or conversions will succeed."].filter { !$0.isEmpty }.joined(separator: "\n\n")
                 return await self.executionDecision(.standalone(profile: profile, preview: review))
             }, authorizeValidation: { [weak self] validation, plan, session in
                 guard let self, current(), let client = lease.client else { throw ExecutionPolicyError(message: "The connection changed.") }

@@ -32,7 +32,11 @@ func (s *Session) readMariaDBExplicitCreateEngine(engine string) error {
 	support, e1 := available.GetString(0, 0)
 	transactions, e2 := available.GetString(0, 1)
 	enforcedNull, e3 := available.IsNull(0, 2)
-	if e1 != nil || e2 != nil || e3 != nil || support != "YES" && support != "DEFAULT" || transactions != "NO" {
+	wantTransactions := "NO"
+	if engine == "InnoDB" {
+		wantTransactions = "YES"
+	}
+	if e1 != nil || e2 != nil || e3 != nil || support != "YES" && support != "DEFAULT" || transactions != wantTransactions {
 		return failed
 	}
 	if !enforcedNull {

@@ -170,6 +170,14 @@ table identity under an exclusive write lock before `ALGORITHM=COPY,
 LOCK=EXCLUSIVE`. SQL NULL stays SQL NULL. The verified receipt includes only
 the result observed under the lock.
 
+For a new MariaDB InnoDB table, **Keep row history** adds an implicit
+microsecond timestamp period. This review supports signed `INT` and `BIGINT`
+columns and one required primary-key column. Updates and deletes retain
+previous row versions and can increase storage usage. Apply reviews one native
+CREATE statement. Check the execution status on its original owner, or load the
+current structure explicitly. Successful read-only reconciliation verifies the
+implicit timestamp period and keeps the original execution receipt.
+
 For a new MariaDB table, the storage picker also supports explicit MyISAM
 or Aria creation with plain signed `INT` or `BIGINT` columns. Preview requires
 `NO_ENGINE_SUBSTITUTION` and reviews one exact statement. MyISAM uses fixed row
@@ -218,8 +226,8 @@ there is no positive key. A stored zero requires an already active
 Stored generation on existing tables, other changes to existing generated or
 AUTO_INCREMENT columns, other physical reordering or reconstruction,
 other type or encoding conversions, further MyISAM/Aria table authoring,
-history authoring, and further partition and physical operations remain outside
-the native review workflow.
+edits to existing history tables, and further partition and physical operations
+remain outside the native review workflow.
 
 Schema comparison, guarded synchronization drafts, selected metadata observation,
 offline schema bundles and data comparison/transfer use captured facts and dedicated

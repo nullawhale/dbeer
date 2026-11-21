@@ -10,6 +10,56 @@
         "target": {
           "schema": "fixture",
           "table": "samples",
+          "create": true,
+          "reconcile": true
+        },
+        "reconcileMariaDBTimestampHistory": true
+      }
+    },
+    {
+      "type": "structure.preview",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "baselineId": "b",
+        "draft": {
+          "authoringVersion": 3,
+          "columns": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            }
+          ],
+          "keys": [
+            {
+              "action": "add",
+              "kind": "primary",
+              "name": "PRIMARY",
+              "columns": [
+                "id"
+              ]
+            }
+          ],
+          "mariaDBTimestampHistory": true
+        }
+      }
+    },
+    {
+      "type": "structure.load",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "target": {
+          "schema": "fixture",
+          "table": "samples",
           "create": false
         },
         "observeMariaDBCollation": true
@@ -199,6 +249,11 @@
     }
   ],
   "invalid": [
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true,\"reconcile\":true},\"reconcileMariaDBTimestampHistory\":false}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true,\"reconcile\":true},\"reconcileMariaDBTimestampHistory\":null}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true,\"reconcile\":false},\"reconcileMariaDBTimestampHistory\":true}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true,\"reconcile\":true},\"reconcileMariaDBTimestampHistory\":true,\"mariaDBCreateEngine\":\"MyISAM\"}}",
+    "{\"type\":\"structure.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"baselineId\":\"b\",\"draft\":{\"authoringVersion\":3,\"columns\":[{\"name\":\"id\",\"type\":{\"kind\":\"bigint\"},\"nullable\":false,\"default\":{\"kind\":\"none\"}}],\"keys\":[{\"action\":\"add\",\"kind\":\"primary\",\"name\":\"PRIMARY\",\"columns\":[\"id\"]}],\"mariaDBTimestampHistory\":false}}}",
     "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBCollation\":false}}",
     "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBCollation\":null}}",
     "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true},\"observeMariaDBCollation\":true}}",

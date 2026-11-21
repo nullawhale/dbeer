@@ -161,6 +161,9 @@ func mariaDBExpectedForeignNamesOperations(before, after, source tableedit.Basel
 }
 func mariaDBTypedStructurePreserved(before, after tableedit.Baseline, c tableedit.Condition) bool {
 	if c.Operation.Kind == "create" {
+		if c.MariaDBTimestampHistory {
+			return mariaDBTimestampHistoryPreserved(before, after, c)
+		}
 		if c.MariaDBCreateEngine != "" && !mariaDBExplicitCreatePreserved(before, after, c) {
 			return false
 		}

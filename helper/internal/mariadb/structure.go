@@ -2,6 +2,7 @@ package mariadb
 
 import (
 	"context"
+	"slices"
 
 	"dbeer/helper/internal/adapter"
 	"dbeer/helper/internal/protocol"
@@ -35,6 +36,9 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	}
 	if response.Type != "query.result" {
 		return baseline, tableedit.ErrUnsupported
+	}
+	if baseline.Advanced != nil && baseline.Facts != nil && slices.Contains(baseline.Advanced.Kinds, "mariaDBSystemVersioned") {
+		baseline.MariaDBTimestampHistoryObserved = mariaDBImplicitTimestampPeriods(baseline.Facts.Table.Options)
 	}
 	if mariaDBNativeStorageAppendEngine(baseline) != "" {
 		baseline.MariaDBNativeStorageAppendReady = mariaDBNativeStorageAppendSource(baseline) == nil

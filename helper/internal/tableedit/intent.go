@@ -134,6 +134,9 @@ func (d Draft) Destructive() bool {
 	return false
 }
 func (d Draft) Validate() error {
+	if d.MariaDBTimestampHistory && !d.MariaDBTimestampHistoryCreate() {
+		return ErrInvalid
+	}
 	if d.MariaDBCreateEngine != "" && !d.MariaDBExplicitCreate() {
 		return ErrInvalid
 	}

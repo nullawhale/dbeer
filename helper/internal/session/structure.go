@@ -110,8 +110,14 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 			owner.structure.Close()
 			return reject("unsupported", "The existing table does not match the selected MariaDB storage kind.")
 		}
+		reconcileHistory := c.Structure.ReconcileMariaDBTimestampHistory && result.Baseline != nil &&
+			result.Baseline.ObservedMariaDBTimestampHistory()
+		if c.Structure.ReconcileMariaDBTimestampHistory && !reconcileHistory {
+			owner.structure.Close()
+			return reject("unsupported", "The current table has no verified implicit timestamp system period in this scope.")
+		}
 		if result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.Advanced != nil && !result.Baseline.AdmitsMariaDBRangeAppend() &&
-			!result.Baseline.ObservedExplicitMariaDBCreate(storage) && !owner.mariaDBNativeStorageAppendLoaded {
+			!result.Baseline.ObservedExplicitMariaDBCreate(storage) && !owner.mariaDBNativeStorageAppendLoaded && !reconcileHistory {
 			owner.structure.Close()
 			return reject("unsupported", "This MariaDB storage, partition or history table requires a separately reviewed native SQL workflow; advanced structure authoring is deferred.")
 		}

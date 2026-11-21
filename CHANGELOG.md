@@ -21,6 +21,8 @@
   columns, including exact read-only range checks and locked Apply verification.
 - Review narrowing one eligible MariaDB signed `BIGINT` column to signed `INT`
   with exact range checks and a locked COPY receipt.
+- Review creation of a MariaDB InnoDB table with an implicit timestamp history
+  period, one numeric primary key and explicit historical storage disclosure.
 - Review creation of empty MyISAM and Aria tables with an explicit MariaDB
   storage engine and verified native creation evidence.
 - Review a forced native rebuild to move one non-primary numeric column in an

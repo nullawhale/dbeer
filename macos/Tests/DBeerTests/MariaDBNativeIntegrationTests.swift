@@ -34,6 +34,10 @@ import Testing
         try await exercise(explicitCreateWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperTimestampHistoryConfirmsEffectsAndReconcilesReadOnly() async throws {
+        try await exercise(timestampHistoryWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperNativeStorageAppendUsesOnlyTheDedicatedOwner() async throws {
         try await exercise(nativeStorageAppendWorkflow: true)
     }
@@ -90,7 +94,7 @@ import Testing
         try await exercise(collationWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -170,6 +174,9 @@ import Testing
             } else if explicitCreateWorkflow {
                 try await explicitCreate(workspace, target: sql, profile: profile, schema: settings.database,
                     stem: table, setAcceptance: { accept = $0 })
+            } else if timestampHistoryWorkflow {
+                try await createTimestampHistory(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_history",
+                    setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if nativeStorageAppendWorkflow {
                 try await appendNativeStorage(workspace, target: sql, profile: profile, schema: settings.database, stem: table)
             } else if integerNarrowingWorkflow {
@@ -832,6 +839,72 @@ import Testing
                 await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
                 throw error
             }
+        }
+    }
+
+    private func createTimestampHistory(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID,
+                                        schema: String, table: String, setAcceptance: (Bool) -> Void,
+                                        confirmations: () -> [OperationConfirmation]) async throws {
+        do {
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: schema, kind: .schema, schema: schema), create: true)
+            let model = try #require(workspace.structureEditor)
+            model.table = table
+            await model.load()
+            let baseline = try #require(model.baseline)
+            try #require(model.error == nil && model.mariaDBTimestampHistoryAvailable && !model.destructiveAvailable)
+            model.draft = .init(columns: [
+                .init(name: "id", type: .init(kind: "integer"), nullable: false, default: .init(kind: "none")),
+                .init(name: "amount", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "null"))
+            ], mariaDBTimestampHistory: true)
+            #expect(!model.canPreview)
+            model.draft.keys = [.init(action: "add", kind: "primary", name: "PRIMARY", columns: ["id"])]
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.matchesMariaDBTimestampHistory(model.draft, baseline: baseline))
+            #expect(plan.consequences.map(\.message) == [structureMariaDBTimestampHistoryEffect])
+
+            let confirmationCount = confirmations().count
+            setAcceptance(false)
+            await model.apply()
+            #expect(confirmations().count == confirmationCount + 1)
+            #expect(confirmations().last?.generatedPreview?.contains(structureMariaDBTimestampHistoryEffect) == true)
+            #expect(model.preview == plan && model.outcome == nil)
+            setAcceptance(true)
+            await workspace.run(sql, sql: "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(table)'")
+            #expect(sql.runtime?.result?.rows == [["0"]])
+
+            await model.apply()
+            let outcome = try #require(model.outcome)
+            try #require(outcome.state == "applied" && outcome.observed?.mariaDBTimestampHistory == true && outcome.refreshError == nil)
+            let created = StructureTarget(schema: schema, table: table, create: false)
+            #expect(outcome.observed?.observesMariaDBTimestampHistory(target: created, draft: model.draft) == true)
+            await model.checkExecutionStatus()
+            #expect(model.error == nil && model.outcome == outcome)
+
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES (1,9223372036854775807)")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.run(sql, sql: "UPDATE \(table) SET amount=NULL WHERE id=1")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.run(sql, sql: "SELECT amount,CAST(ROW_START AS CHAR),CAST(ROW_END AS CHAR) FROM \(table) FOR SYSTEM_TIME ALL ORDER BY ROW_END")
+            let rows = try #require(sql.runtime?.result?.rows)
+            try #require(rows.count == 2 && rows.allSatisfy { $0.count == 3 })
+            #expect(rows.map { $0[0] } == ["9223372036854775807", nil])
+            #expect(rows[0][2] == rows[1][1] && rows[0][2] != nil && (rows[1][2] ?? "") > (rows[0][2] ?? ""))
+
+            await model.load()
+            try #require(model.error == nil && model.baseline?.observesMariaDBTimestampHistory(target: created) == true && !model.create)
+            #expect(model.outcome == nil && model.historyReviews.last?.outcome == outcome)
+            model.draft = .init(columns: [.init(name: "later", type: .init(kind: "integer"), nullable: true, default: .init(kind: "none"))])
+            #expect(!model.canPreview)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
         }
     }
 

@@ -14,7 +14,16 @@ struct TableStructureDraftFields: View {
                     model.draft.mariaDBCreateEngine = $0 == "InnoDB" ? nil : $0
                 })) {
                     ForEach(["InnoDB", "MyISAM", "Aria"], id: \.self) { Text($0).tag($0) }
-                }.controlHover()
+                }.controlHover().disabled(model.draft.mariaDBTimestampHistory)
+            }
+            if model.mariaDBTimestampHistoryAvailable {
+                Toggle("Keep row history", isOn: Binding(get: { model.draft.mariaDBTimestampHistory }, set: {
+                    model.draft.mariaDBTimestampHistory = $0
+                })).controlHover().disabled(!canEdit || model.draft.mariaDBCreateEngine != nil)
+            }
+            if model.draft.mariaDBTimestampHistory {
+                Text("Updates and deletes retain previous rows and can increase storage usage.")
+                    .font(.caption).appSecondaryText()
             }
             if model.draft.mariaDBCreateEngine != nil {
                 Text("Use signed INT or BIGINT columns without explicit defaults, generated values, identity, keys or indexes.")
@@ -213,7 +222,7 @@ struct TableStructureDraftFields: View {
                 TableStructureNewColumnEditor(column: columnBinding(i), number: i + 1, engine: model.profile.engine,
                     create: model.create, authoringAvailable: model.authoringAvailable, mariaDBGeneratedColumnsAvailable: model.mariaDBGeneratedColumnsAvailable,
                     mariaDBAutoIncrementCreateAvailable: model.mariaDBAutoIncrementCreateAvailable,
-                    plainIntegerCreate: model.draft.mariaDBCreateEngine != nil, canRemove: !model.create || model.draft.columns.count > 1) {
+                    plainIntegerCreate: model.draft.mariaDBCreateEngine != nil || model.draft.mariaDBTimestampHistory, canRemove: !model.create || model.draft.columns.count > 1) {
                     guard canEdit, model.draft.columns.indices.contains(i) else { return }
                     let removed = model.draft.columns.remove(at: i)
                     let fills = (model.draft.backfills ?? []).filter { !StructureTarget.sameIdentifier($0.column, removed.name) }
@@ -232,7 +241,11 @@ struct TableStructureDraftFields: View {
                     model.draft.columns.append(TableStructureEditorModel.emptyColumn)
                 }.controlHover().disabled(!canEdit || model.draft.columns.count >= 128)
             }
-            if model.draft.mariaDBCreateEngine == nil { TableStructureIntentEditors(model: model, allowCrossDatabase: allowCrossDatabase) }
+            if model.draft.mariaDBTimestampHistory {
+                timestampHistoryPrimaryKey
+            } else if model.draft.mariaDBCreateEngine == nil {
+                TableStructureIntentEditors(model: model, allowCrossDatabase: allowCrossDatabase)
+            }
             if !model.create && model.permitsAdvanced("reconstruction") { TableStructureReconstructionEditor(model: model) }
             }.disabled(model.draft.dropTable)
             if model.draft.dropTable {
@@ -240,6 +253,25 @@ struct TableStructureDraftFields: View {
             }
         }
     }
+    @ViewBuilder
+    private var timestampHistoryPrimaryKey: some View {
+        let keys = model.draft.keys ?? []
+        if keys.isEmpty || (keys.count == 1 && keys[0].action == "add" && keys[0].kind == "primary" &&
+                            keys[0].name == "PRIMARY" && keys[0].columns?.count == 1) {
+            let names = model.draft.columns.filter { column in
+                column.valid && !column.nullable && column.default.kind == "none" && ["integer", "bigint"].contains(column.type.kind)
+            }.map(\.name)
+            StructureExactNamePicker(title: "Primary key", placeholder: "Choose a required column", names: names,
+                                     selection: Binding(get: { model.draft.keys?.first?.columns?.first ?? "" }, set: { name in
+                guard canEdit else { return }
+                model.draft.keys = name.isEmpty ? nil : [.init(action: "add", kind: "primary", name: "PRIMARY", columns: [name])]
+            })).disabled(!canEdit)
+        } else {
+            Text("Turn off Keep row history to revise the other key edits.")
+                .font(.caption).appSecondaryText()
+        }
+    }
+
     private func columnBinding(_ i: Int) -> Binding<StructureColumn> {
         Binding(get: { model.draft.columns.indices.contains(i) ? model.draft.columns[i] : TableStructureEditorModel.emptyColumn }, set: {
             guard canEdit, model.draft.columns.indices.contains(i) else { return }

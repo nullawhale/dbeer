@@ -63,6 +63,13 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 		}
 		storage = mariaDBExplicitCreateSuffix(d.MariaDBCreateEngine)
 	}
+	if d.MariaDBTimestampHistory {
+		if !mariaDBTimestampHistoryCreateReady(b) || !d.MariaDBTimestampHistoryCreate() {
+			return nil, nil, tableedit.ErrUnsupported
+		}
+		parts = append(parts, "PRIMARY KEY ("+mariaDBQuotedColumns(d.Keys[0].Columns)+")")
+		storage = "ENGINE=InnoDB WITH SYSTEM VERSIONING"
+	}
 	sql := "CREATE TABLE " + q + " (" + strings.Join(parts, ", ") + ") " + storage + ";"
 	if !b.Target.Create {
 		if len(parts) != 1 || !d.Columns[0].Nullable {
@@ -144,6 +151,12 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		out.Consequences = []tableedit.Consequence{{Kind: "typeConversion", Object: b.Target.Table + "." + d.Changes[0].Name, Message: "String comparisons and sort order use the new collation. The column retains its character set and stored bytes."}}
 		out.Risks = append(out.Risks, "Apply holds a bounded table write lock, verifies the original InnoDB dictionary identity and native definition, and compares up to 100,000 rows and 32 MiB of exact values. ALGORITHM=INSTANT forbids a rebuild.")
 		return out, nil
+	}
+	if d.MariaDBTimestampHistory {
+		if migration {
+			return out, tableedit.ErrUnsupported
+		}
+		return s.prepareMariaDBTimestampHistory(ctx, b, d)
 	}
 	if d.MariaDBCreateEngine != "" {
 		if migration {
@@ -540,6 +553,20 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				return err
 			}
 		}
+		if len(conditions) == 1 && conditions[0].MariaDBTimestampHistory {
+			condition := conditions[0]
+			if len(sql) != 1 || len(refs) != 0 || condition.Operation.Kind != "create" || condition.Operation.Key == nil {
+				return tableedit.ErrInvalid
+			}
+			draft := tableedit.Draft{AuthoringVersion: 3, MariaDBTimestampHistory: true, Columns: condition.Columns, Keys: []tableedit.KeyEdit{*condition.Operation.Key}}
+			exact, _, err := s.StructureRender(b, draft)
+			if err != nil || len(exact) != 1 || exact[0] != sql[0] {
+				return tableedit.ErrInvalid
+			}
+			if err := s.readMariaDBExplicitCreateEngine("InnoDB"); err != nil {
+				return err
+			}
+		}
 		var retained *mariaDBStructureRows
 		expectedAllocation := ""
 		var retainedPartitions map[string]*mariaDBStructureRows
@@ -910,6 +937,9 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 		return []tableedit.Execution{{State: "notStarted", Message: "The retained native reconstruction plan is invalid."}}
 	}
 	for _, condition := range p.Conditions {
+		if condition.MariaDBTimestampHistory && (len(p.Conditions) != 1 || !p.Destructive || p.Reconstruction != nil) {
+			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB system-versioned CREATE plan is invalid."}}
+		}
 		if condition.Operation.Change != nil && mariaDBIdentityChange(*condition.Operation.Change) &&
 			(len(p.Conditions) != 1 || p.Reconstruction != nil || !p.Destructive) {
 			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB AUTO_INCREMENT plan is invalid."}}
@@ -961,6 +991,10 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 				reason = "typed native transition"
 			}
 			out[i].Message = "DDL was acknowledged but " + reason + " did not match. Reconcile before further work; no rollback or retry is claimed."
+			break
+		}
+		if condition.MariaDBTimestampHistory {
+			out[i].Observation = &fresh
 			break
 		}
 		for j, ref := range refs {

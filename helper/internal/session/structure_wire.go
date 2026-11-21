@@ -11,19 +11,22 @@ import (
 // Project only a response copy: the Store retains its complete native facts,
 // original fingerprint, preservation conditions and execution acknowledgement.
 func structureWireReply(retained tableedit.Reply, request tableedit.Request) tableedit.Reply {
-	project := func(b *tableedit.Baseline, createEngine string, includeCandidates, nativeStorageAppend bool) *tableedit.Baseline {
-		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) &&
-			!(nativeStorageAppend && b.MariaDBNativeStorageAppendReady) {
-			return nil
-		}
+	project := func(b *tableedit.Baseline, createEngine string, includeCandidates, nativeStorageAppend, timestampHistory bool) *tableedit.Baseline {
 		if b == nil {
 			return nil
 		}
 		capabilities := adapter.Capabilities(b.Engine)
+		timestampHistory = timestampHistory && b.ObservedMariaDBTimestampHistory() &&
+			slices.Contains(capabilities, protocol.StructureMariaDBTimestampHistoryCapability)
+		if b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) &&
+			!(nativeStorageAppend && b.MariaDBNativeStorageAppendReady) && !timestampHistory {
+			return nil
+		}
 		if slices.Contains(capabilities, protocol.StructureDestructiveCapability) {
 			return b
 		}
 		projected := *b
+		projected.MariaDBTimestampHistory = timestampHistory
 		projected.MariaDBNumericRebuildAvailable = includeCandidates && request.ObserveMariaDBNumericRebuild && b.Engine == "mariadb" && !b.Target.Create &&
 			b.CandidateMariaDBNumericRebuild && slices.Contains(capabilities, protocol.StructureMariaDBNumericRebuildCapability)
 		if b.Columns != nil {
@@ -71,13 +74,16 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		}
 		return &projected
 	}
-	retained.Baseline = project(retained.Baseline, request.MariaDBCreateEngine, true, request.ObserveMariaDBNativeStorageAppend)
+	retained.Baseline = project(retained.Baseline, request.MariaDBCreateEngine, true, request.ObserveMariaDBNativeStorageAppend, request.ReconcileMariaDBTimestampHistory)
 	if retained.Outcome != nil {
 		outcome := *retained.Outcome
 		nativeStorageAppend := outcome.Observed != nil && outcome.Observed.MariaDBNativeStorageAppendReady &&
 			outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBNativeStorageAppend)
-		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false, nativeStorageAppend)
+		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false, nativeStorageAppend, outcome.MariaDBTimestampHistory && outcome.State == "applied")
 		if outcome.MariaDBNativeStorageAppend != "" && !nativeStorageAppend {
+			outcome.Observed = nil
+		}
+		if outcome.MariaDBTimestampHistory && (outcome.Observed == nil || !outcome.Observed.MariaDBTimestampHistory) {
 			outcome.Observed = nil
 		}
 		if outcome.MariaDBCreateEngine != "" && (outcome.Observed == nil || !outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBCreateEngine)) {

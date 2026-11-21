@@ -122,12 +122,13 @@ struct StructureDraft: Codable, Equatable, Sendable {
     var columnOrder: [String]? = nil
     var reconstruct: Bool? = nil
     var mariaDBCreateEngine: String? = nil
+    var mariaDBTimestampHistory = false
 }
 extension StructureDraft {
-    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine }
+    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([StructureColumn].self, forKey: .columns)
         if c.contains(.changes), try c.decodeNil(forKey: .changes) { throw BackendTransportError(.invalidMessage) }
@@ -155,6 +156,10 @@ extension StructureDraft {
             let engine = try c.decode(String.self, forKey: .mariaDBCreateEngine)
             guard authoringVersion == 2, ["MyISAM", "Aria"].contains(engine) else { throw BackendTransportError(.invalidMessage) }
             mariaDBCreateEngine = engine
+        }
+        if c.contains(.mariaDBTimestampHistory) {
+            guard authoringVersion == 3, try c.decode(Bool.self, forKey: .mariaDBTimestampHistory) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBTimestampHistory = true
         }
         if authoringVersion != 4 && authoringVersion != 5 {
             guard !c.contains(.dropTable) else { throw BackendTransportError(.invalidMessage) }
@@ -240,12 +245,13 @@ struct StructureBaseline: Codable, Equatable, Sendable {
     var dependencyProof: Bool?
     var advanced: StructureAdvancedKindSupport? = nil
     var mariaDBNumericRebuildAvailable: Bool? = nil
+    var mariaDBTimestampHistory: Bool? = nil
 }
 extension StructureBaseline {
-    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, advanced, mariaDBNumericRebuildAvailable }
+    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, advanced, mariaDBNumericRebuildAvailable, mariaDBTimestampHistory }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "advanced", "mariaDBNumericRebuildAvailable"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "advanced", "mariaDBNumericRebuildAvailable", "mariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         target = try c.decode(StructureTarget.self, forKey: .target)
@@ -261,6 +267,10 @@ extension StructureBaseline {
         dependencyProof = try c.decodeIfPresent(Bool.self, forKey: .dependencyProof)
         if c.contains(.advanced), try c.decodeNil(forKey: .advanced) { throw BackendTransportError(.invalidMessage) }
         advanced = try c.decodeIfPresent(StructureAdvancedKindSupport.self, forKey: .advanced)
+        if c.contains(.mariaDBTimestampHistory) {
+            guard try c.decode(Bool.self, forKey: .mariaDBTimestampHistory) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBTimestampHistory = true
+        }
         if c.contains(.mariaDBNumericRebuildAvailable) {
             guard try c.decode(Bool.self, forKey: .mariaDBNumericRebuildAvailable) else { throw BackendTransportError(.invalidMessage) }
             mariaDBNumericRebuildAvailable = true
@@ -340,12 +350,13 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var mariaDBCreateEngine: String? = nil
     var observeMariaDBNativeStorageAppend: Bool? = nil
     var observeMariaDBIntegerNarrowing: Bool? = nil
+    var reconcileMariaDBTimestampHistory: Bool? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing, reconcileMariaDBTimestampHistory }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing", "reconcileMariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -389,6 +400,10 @@ extension StructureRequest {
         if c.contains(.observeMariaDBIntegerNarrowing) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBIntegerNarrowing) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBIntegerNarrowing = true
+        }
+        if c.contains(.reconcileMariaDBTimestampHistory) {
+            guard try c.decode(Bool.self, forKey: .reconcileMariaDBTimestampHistory) else { throw BackendTransportError(.invalidMessage) }
+            reconcileMariaDBTimestampHistory = true
         }
         if c.contains(.observeMariaDBNativeStorageAppend) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBNativeStorageAppend) else { throw BackendTransportError(.invalidMessage) }
@@ -693,7 +708,8 @@ extension StructureDraft {
               Set((columns.map(\.name) + changes.map(\.name)).map { Data($0.utf8) }).count == columns.count + changes.count,
               Set(indexes.map { Data($0.name.utf8) }).count == indexes.count, Set(keys.map { Data($0.name.utf8) }).count == keys.count,
               !destructive || allowDestructive == true,
-              mariaDBCreateEngine == nil || hasMariaDBExplicitCreateShape else { return false }
+              mariaDBCreateEngine == nil || hasMariaDBExplicitCreateShape,
+              !mariaDBTimestampHistory || hasMariaDBTimestampHistoryShape else { return false }
         return columns.allSatisfy(\.valid) && changes.allSatisfy(\.valid) && indexes.allSatisfy(\.valid) && keys.allSatisfy(\.valid)
     }
 }
@@ -715,6 +731,8 @@ extension StructureRequest {
         if let observeMariaDBAutoIncrementEnable, !observeMariaDBAutoIncrementEnable || type != "structure.load" || target?.create != false || target?.reconcile == true { return false }
         if let observeMariaDBCollation, !observeMariaDBCollation || type != "structure.load" || target?.create != false { return false }
         if let observeMariaDBNumericRebuild, !observeMariaDBNumericRebuild || type != "structure.load" || target?.create != false { return false }
+        if let reconcileMariaDBTimestampHistory, !reconcileMariaDBTimestampHistory || type != "structure.load" ||
+            target?.create != true || target?.reconcile != true || mariaDBCreateEngine != nil { return false }
         if let engine = mariaDBCreateEngine {
             guard type == "structure.load", target?.create == true, target?.reconcile == true, ["MyISAM", "Aria"].contains(engine) else { return false }
         }
@@ -878,7 +896,7 @@ extension StructureColumn {
 }
 
 extension StructureDraft {
-    var minimumAuthoringVersion: Int? { hasReconstructionIntent ? 5 : hasDestructiveIntent ? 4 : requiresIndexAuthoring ? 3 : requiresAuthoringV2 ? 2 : nil }
+    var minimumAuthoringVersion: Int? { hasReconstructionIntent ? 5 : hasDestructiveIntent ? 4 : (requiresIndexAuthoring || mariaDBTimestampHistory) ? 3 : requiresAuthoringV2 ? 2 : nil }
     var requiresIndexAuthoring: Bool { (indexes ?? []).contains { $0.definition != nil } }
     var requiresAuthoringV2: Bool {
         mariaDBCreateEngine != nil || !(backfills ?? []).isEmpty || renameTable != nil || columns.contains { $0.type.reference != nil || $0.generated != nil || $0.identity != nil || $0.default.kind == "expression" } ||
@@ -1017,6 +1035,7 @@ extension StructureDraft {
         try c.encodeIfPresent(columnOrder, forKey: .columnOrder)
         try c.encodeIfPresent(reconstruct, forKey: .reconstruct)
         try c.encodeIfPresent(mariaDBCreateEngine, forKey: .mariaDBCreateEngine)
+        if mariaDBTimestampHistory { try c.encode(true, forKey: .mariaDBTimestampHistory) }
     }
 }
 
@@ -1313,7 +1332,7 @@ extension StructurePlan {
 // retains its narrower bound before a typed preview can be requested.
 extension StructureDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil || engine == .mariadb)
+        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory || engine == .mariadb)
     }
     func numericScalePermitted(for engine: DatabaseEngine?) -> Bool {
         let maximum = engine == .mariadb ? 38 : 30

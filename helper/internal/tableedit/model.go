@@ -69,7 +69,7 @@ func (t DataType) ValidForEngine(engine string) bool {
 	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
-	if d.MariaDBCreateEngine != "" && engine != "mariadb" {
+	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory) && engine != "mariadb" {
 		return ErrUnsupported
 	}
 	if err := d.Validate(); err != nil {
@@ -120,18 +120,19 @@ func (c Column) Valid() bool {
 }
 
 type Draft struct {
-	MariaDBCreateEngine string         `json:"mariaDBCreateEngine,omitempty"`
-	Backfills           []Backfill     `json:"backfills,omitempty"`
-	ColumnOrder         []string       `json:"columnOrder,omitempty"`
-	Reconstruct         bool           `json:"reconstruct,omitempty"`
-	DropTable           bool           `json:"dropTable,omitempty"`
-	AuthoringVersion    int            `json:"authoringVersion,omitempty"`
-	RenameTable         *string        `json:"renameTable,omitempty"`
-	Columns             []Column       `json:"columns"`
-	Changes             []ColumnChange `json:"changes,omitempty"`
-	Indexes             []IndexEdit    `json:"indexes,omitempty"`
-	Keys                []KeyEdit      `json:"keys,omitempty"`
-	AllowDestructive    bool           `json:"allowDestructive,omitempty"`
+	MariaDBTimestampHistory bool           `json:"mariaDBTimestampHistory,omitempty"`
+	MariaDBCreateEngine     string         `json:"mariaDBCreateEngine,omitempty"`
+	Backfills               []Backfill     `json:"backfills,omitempty"`
+	ColumnOrder             []string       `json:"columnOrder,omitempty"`
+	Reconstruct             bool           `json:"reconstruct,omitempty"`
+	DropTable               bool           `json:"dropTable,omitempty"`
+	AuthoringVersion        int            `json:"authoringVersion,omitempty"`
+	RenameTable             *string        `json:"renameTable,omitempty"`
+	Columns                 []Column       `json:"columns"`
+	Changes                 []ColumnChange `json:"changes,omitempty"`
+	Indexes                 []IndexEdit    `json:"indexes,omitempty"`
+	Keys                    []KeyEdit      `json:"keys,omitempty"`
+	AllowDestructive        bool           `json:"allowDestructive,omitempty"`
 }
 
 func (d Draft) Valid() bool { return d.Validate() == nil }
@@ -160,6 +161,8 @@ type ObservedColumn struct {
 	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
+	MariaDBTimestampHistoryObserved bool `json:"-"`
+	MariaDBTimestampHistory         bool `json:"mariaDBTimestampHistory,omitempty"`
 	CandidateMariaDBNumericRebuild  bool `json:"-"`
 	MariaDBNumericRebuildAvailable  bool `json:"mariaDBNumericRebuildAvailable,omitempty"`
 	MariaDBNativeStorageAppendReady bool `json:"-"`
@@ -237,6 +240,8 @@ type Request struct {
 	ObserveMariaDBIntegerNarrowing bool `json:"observeMariaDBIntegerNarrowing,omitempty"`
 
 	ObserveMariaDBAutoIncrementEnable bool `json:"observeMariaDBAutoIncrementEnable,omitempty"`
+
+	ReconcileMariaDBTimestampHistory  bool `json:"reconcileMariaDBTimestampHistory,omitempty"`
 	ObserveMariaDBNativeStorageAppend bool `json:"observeMariaDBNativeStorageAppend,omitempty"`
 
 	ObserveMariaDBCollation            bool              `json:"observeMariaDBCollation,omitempty"`
@@ -255,6 +260,10 @@ type Request struct {
 }
 
 func (r Request) Valid(command string) bool {
+	if r.ReconcileMariaDBTimestampHistory && (command != "structure.load" || r.Target == nil || !r.Target.Create ||
+		!r.Target.Reconcile || r.MariaDBCreateEngine != "") {
+		return false
+	}
 	if (r.ObserveMariaDBVirtualExpression || r.ObserveMariaDBAutoIncrementRemoval || r.ObserveMariaDBCollation || r.ObserveMariaDBNumericRebuild) && (command != "structure.load" || r.Target == nil || r.Target.Create) {
 		return false
 	}
@@ -306,6 +315,7 @@ type StepOutcome struct {
 	Message string `json:"message,omitempty"`
 }
 type Outcome struct {
+	MariaDBTimestampHistory    bool   `json:"-"`
 	MariaDBNativeStorageAppend string `json:"-"`
 
 	MariaDBCreateEngine string        `json:"-"`
@@ -495,7 +505,8 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 		return Reply{}, e
 	}
 	b := *s.baseline
-	s.outcome = &Outcome{MariaDBCreateEngine: p.MariaDBCreateEngine, ExecutionID: r.ExecutionID, PlanID: p.ID, State: "applying", Steps: make([]StepOutcome, len(p.SQL))}
+	timestampHistory := b.Engine == "mariadb" && len(p.Conditions) == 1 && p.Conditions[0].MariaDBTimestampHistory
+	s.outcome = &Outcome{MariaDBTimestampHistory: timestampHistory, MariaDBCreateEngine: p.MariaDBCreateEngine, ExecutionID: r.ExecutionID, PlanID: p.ID, State: "applying", Steps: make([]StepOutcome, len(p.SQL))}
 	if p.IsMariaDBNativeStorageAppend() {
 		s.outcome.MariaDBNativeStorageAppend = p.Conditions[0].MariaDBNativeStorageAppend
 	}
@@ -560,12 +571,17 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	storageEngine := s.outcome.MariaDBNativeStorageAppend
 	nativeRebuild := b.Engine == "mariadb" && len(p.Conditions) == 1 && (p.Conditions[0].Operation.Kind == "nativeRebuild" || p.IsMariaDBAutoIncrementEnable())
-	if storageEngine != "" || nativeRebuild || p.IsMariaDBIntegerNarrowing() {
+	if storageEngine != "" || nativeRebuild || p.IsMariaDBIntegerNarrowing() || timestampHistory {
 		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
 			fresh := *executions[0].Observation
 			storageVerified := storageEngine != "" && fresh.MariaDBNativeStorageAppendReady && fresh.ObservedExplicitMariaDBCreate(storageEngine)
 			rebuildVerified := (nativeRebuild && b.NativeTargetID != "" || p.IsMariaDBIntegerNarrowing() && fresh.Advanced == nil) && fresh.Engine == b.Engine && fresh.NativeTargetID != "" && fresh.NativeTargetID != b.NativeTargetID
-			if fresh.Target == b.Target && (storageVerified || rebuildVerified) && ValidBaseline(fresh) {
+			target := b.Target
+			if timestampHistory {
+				target = StepTarget(target, p.Conditions[0])
+			}
+			historyVerified := timestampHistory && fresh.ObservedMariaDBTimestampHistory()
+			if fresh.Target == target && (storageVerified || rebuildVerified || historyVerified) && ValidBaseline(fresh) {
 				fresh.ID = Token()
 				s.outcome.Observed = &fresh
 			}
@@ -574,6 +590,9 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 			s.outcome.RefreshError = "Reload the table explicitly to reconcile the current name with the retained MariaDB rebuild receipt."
 			if storageEngine != "" {
 				s.outcome.RefreshError = "Reload the table explicitly to reconcile current storage with the retained MariaDB COPY receipt."
+			}
+			if timestampHistory {
+				s.outcome.RefreshError = "The current system-versioned table was not verified. The retained MariaDB CREATE acknowledgement is unchanged."
 			}
 		}
 		return Reply{Outcome: s.outcome}, nil
