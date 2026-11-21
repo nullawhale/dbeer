@@ -176,20 +176,21 @@ func parseExportRequest(raw json.RawMessage) (*ExportRequest, bool) {
 }
 
 type CatalogRequest struct {
-	DuckDBProfileSample *DuckDBProfileSampleRequest `json:"duckdbProfileSample,omitempty"`
-	RelationshipScope   *SQLiteRelationshipScope    `json:"relationshipScope,omitempty"`
-	TypeChange          *TypeChange                 `json:"typeChange,omitempty"`
-	Kind                string                      `json:"kind"`
-	Schema              string                      `json:"schema,omitempty"`
-	Object              string                      `json:"object,omitempty"`
-	ObjectKind          string                      `json:"objectKind,omitempty"`
-	Identity            string                      `json:"identity,omitempty"`
-	Search              string                      `json:"search,omitempty"`
-	Cursor              string                      `json:"cursor,omitempty"`
-	Page                int                         `json:"page,omitempty"`
-	Sort                []CatalogSort               `json:"sort,omitempty"`
-	Filters             []CatalogFilter             `json:"filters,omitempty"`
-	FilterExpression    *CatalogFilterExpression    `json:"filterExpression,omitempty"`
+	DuckDBIncomingSourceQueryID string                      `json:"duckdbIncomingSourceQueryId,omitempty"`
+	DuckDBProfileSample         *DuckDBProfileSampleRequest `json:"duckdbProfileSample,omitempty"`
+	RelationshipScope           *SQLiteRelationshipScope    `json:"relationshipScope,omitempty"`
+	TypeChange                  *TypeChange                 `json:"typeChange,omitempty"`
+	Kind                        string                      `json:"kind"`
+	Schema                      string                      `json:"schema,omitempty"`
+	Object                      string                      `json:"object,omitempty"`
+	ObjectKind                  string                      `json:"objectKind,omitempty"`
+	Identity                    string                      `json:"identity,omitempty"`
+	Search                      string                      `json:"search,omitempty"`
+	Cursor                      string                      `json:"cursor,omitempty"`
+	Page                        int                         `json:"page,omitempty"`
+	Sort                        []CatalogSort               `json:"sort,omitempty"`
+	Filters                     []CatalogFilter             `json:"filters,omitempty"`
+	FilterExpression            *CatalogFilterExpression    `json:"filterExpression,omitempty"`
 }
 
 // TypeChange is a preview request, never an executable catalog operation.
@@ -247,6 +248,16 @@ type CatalogFilter struct {
 }
 
 func (request CatalogRequest) Valid() bool {
+	if request.Kind == DuckDBIncomingRelationsCatalogKind {
+		return (CatalogRelationTarget{Schema: request.Schema, Name: request.Object}).Valid() && request.ObjectKind == "table" &&
+			ValidID(request.DuckDBIncomingSourceQueryID) && !strings.ContainsRune(request.DuckDBIncomingSourceQueryID, 0) &&
+			request.Identity == "" && request.Search == "" && request.Cursor == "" && request.Page == 0 && request.Sort == nil &&
+			request.Filters == nil && request.FilterExpression == nil && request.RelationshipScope == nil && request.TypeChange == nil &&
+			request.DuckDBProfileSample == nil
+	}
+	if request.DuckDBIncomingSourceQueryID != "" {
+		return false
+	}
 	if request.Kind == DuckDBFreshSampleCatalogKind {
 		return request.Schema != "" && len(request.Schema) <= 1024 && utf8.ValidString(request.Schema) && !strings.ContainsRune(request.Schema, 0) &&
 			request.Object != "" && len(request.Object) <= 1024 && utf8.ValidString(request.Object) && !strings.ContainsRune(request.Object, 0) &&
@@ -632,7 +643,11 @@ func ParseCommand(frame []byte) (Command, error) {
 		failure.Message = "Unknown protocol command."
 		return command, failure
 	}
-	if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBFreshSampleCatalogKind {
+	if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBIncomingRelationsCatalogKind {
+		if !command.ValidDuckDBIncomingRelations() || !uniqueObjectKeys(frame) || !JSONUnicodeValid(frame) {
+			return command, failure
+		}
+	} else if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBFreshSampleCatalogKind {
 		if !command.ValidDuckDBProfileSample() || !uniqueObjectKeys(frame) {
 			return command, failure
 		}
@@ -656,6 +671,12 @@ func parseCatalog(raw json.RawMessage) (CatalogRequest, bool) {
 	var fields map[string]json.RawMessage
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &fields) != nil || fields == nil || !stringField(fields, "kind", &request.Kind) {
 		return request, false
+	}
+	if request.Kind == DuckDBIncomingRelationsCatalogKind {
+		valid := len(fields) == 5 && stringField(fields, "schema", &request.Schema) &&
+			stringField(fields, "object", &request.Object) && stringField(fields, "objectKind", &request.ObjectKind) &&
+			stringField(fields, "duckdbIncomingSourceQueryId", &request.DuckDBIncomingSourceQueryID) && request.Valid()
+		return request, valid
 	}
 	if request.Kind == DuckDBFreshSampleCatalogKind {
 		if len(fields) != 5 || !stringField(fields, "schema", &request.Schema) ||

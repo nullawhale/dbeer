@@ -30,6 +30,7 @@ const DuckDBPayloadWidenPurpose = "duckdbPayloadWiden"
 const DuckDBRunToFileCapability = "duckdbRunToFileV1"
 const DuckDBParquetRunToFileCapability = "duckdbParquetRunToFileV1"
 const DuckDBBrowseFiltersCapability = "duckdbBrowseFiltersV1"
+const DuckDBBrowseSortCapability = "duckdbBrowseSortV1"
 const DuckDBFreshSampleCapability = "duckdbFreshSampleV1"
 const DuckDBFreshSampleCatalogKind = "duckdbProfileSample"
 const DuckDBFreshSampleMaxRows = 1000
@@ -50,6 +51,15 @@ func (c Command) ValidDuckDBProfileSample() bool {
 	return c.Type == "catalog" && c.Catalog != nil && c.Catalog.Kind == DuckDBFreshSampleCatalogKind && c.Catalog.Valid() &&
 		ValidID(c.SessionID) && ValidID(c.QueryID) && c.QueryID != c.Catalog.DuckDBProfileSample.SourceQueryID &&
 		c.ResultValues == NativeResultValuesFormat && !c.Stream && c.SQL == "" && c.Parameters == nil && c.Export == nil
+}
+
+const DuckDBIncomingRelationsCapability = "duckdbIncomingRelationsV1"
+const DuckDBIncomingRelationsCatalogKind = "duckdbIncomingRelations"
+
+func (c Command) ValidDuckDBIncomingRelations() bool {
+	return c.Type == "catalog" && c.Catalog != nil && c.Catalog.Kind == DuckDBIncomingRelationsCatalogKind && c.Catalog.Valid() &&
+		ValidID(c.SessionID) && ValidID(c.QueryID) && c.QueryID != c.Catalog.DuckDBIncomingSourceQueryID &&
+		c.ResultValues == "" && !c.Stream && c.SQL == "" && c.Parameters == nil && c.Export == nil
 }
 
 const DuckDBIndexCatalogCapability = "duckdbIndexCatalogV1"

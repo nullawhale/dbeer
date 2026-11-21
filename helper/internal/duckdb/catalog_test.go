@@ -194,9 +194,9 @@ func TestDuckDBNativeCatalogBrowseAndBoundaries(t *testing.T) {
 			t.Fatalf("unsupported continuation was not refused: %s %s", kind, page.Type)
 		}
 	}
-	request.Sort = []protocol.CatalogSort{{Column: "p", Direction: "asc"}}
+	request.Sort = []protocol.CatalogSort{{Column: "P", Direction: "asc"}}
 	if reply := requestCatalog(t, session, request); reply.Type != "error" || !reply.SQLNotExecuted {
-		t.Fatal("unnegotiated sort was not refused")
+		t.Fatal("sort using a different stored column spelling was not refused")
 	}
 	modified := protocol.CatalogRequest{Kind: "columns", Schema: fixtureCatalogSchema, Object: "parent %?", ObjectKind: "view"}
 	if reply := requestCatalog(t, session, modified); reply.Type != "error" {

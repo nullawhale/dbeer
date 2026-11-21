@@ -141,11 +141,13 @@ struct CatalogRequest: Codable, Sendable, Equatable {
     var typeChange: TypeChange?
     var relationshipScope: SQLiteRelationshipScope? = nil
     var duckDBProfileSample: DuckDBProfileSampleRequest? = nil
+    var duckDBIncomingSourceQueryId: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case kind, schema, object, objectKind, identity, search, page, cursor, sort, filters
         case filterExpression, typeChange, relationshipScope
         case duckDBProfileSample = "duckdbProfileSample"
+        case duckDBIncomingSourceQueryId = "duckdbIncomingSourceQueryId"
     }
 }
 
@@ -199,6 +201,13 @@ extension CatalogRequest {
         }
         relationshipScope = values.contains(.relationshipScope) ? try values.decode(SQLiteRelationshipScope.self, forKey: .relationshipScope) : nil
         duckDBProfileSample = values.contains(.duckDBProfileSample) ? try values.decode(DuckDBProfileSampleRequest.self, forKey: .duckDBProfileSample) : nil
+        duckDBIncomingSourceQueryId = values.contains(.duckDBIncomingSourceQueryId)
+            ? try values.decode(String.self, forKey: .duckDBIncomingSourceQueryId) : nil
+        if kind == DuckDBIncomingRelationsAdmission.kind || duckDBIncomingSourceQueryId != nil {
+            let fields = try decoder.container(keyedBy: RelationshipSelectorCodingKey.self)
+            guard Set(fields.allKeys.map(\.stringValue)) == ["kind", "schema", "object", "objectKind", "duckdbIncomingSourceQueryId"],
+                  DuckDBIncomingRelationsAdmission.admits(self) else { throw BackendTransportError(.invalidMessage) }
+        }
         if kind == DuckDBCatalogAdmission.sampleKind || duckDBProfileSample != nil {
             let fields = try decoder.container(keyedBy: RelationshipSelectorCodingKey.self)
             guard Set(fields.allKeys.map(\.stringValue)) == ["kind", "schema", "object", "objectKind", "duckdbProfileSample"],

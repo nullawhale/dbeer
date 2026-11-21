@@ -36,8 +36,12 @@ private struct IncomingRelationsContent: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if model.isBusy { ProgressView().controlSize(.small) }
-                Text("\(model.sourcesChecked) / \(model.sourceCount) source tables inspected · \(model.relationships.count) relations")
-                    .font(.caption).monospacedDigit()
+                if document.runtime?.engine == .duckdb {
+                    Text("\(model.relationships.count) relations").font(.caption).monospacedDigit()
+                } else {
+                    Text("\(model.sourcesChecked) / \(model.sourceCount) source tables inspected · \(model.relationships.count) relations")
+                        .font(.caption).monospacedDigit()
+                }
                 Spacer()
                 if model.isBusy { Button("Stop") { model.stop() }.controlHover() }
                 else { Button("Refresh") { Task { await workspace.discoverIncomingRows(document) } }.controlHover() }
@@ -51,10 +55,12 @@ private struct IncomingRelationsContent: View {
                             Text(relationship.key.columns.map { $0.source + " → " + $0.target }.joined(separator: ", "))
                                 .font(.caption).appSecondaryText().textSelection(.enabled)
                             HStack {
-                                Button("Open Child Rows in New Tab") {
-                                    guard let rowID else { return }
-                                    Task { await workspace.followIncomingRelationship(relationship, rowID: rowID, in: document) }
-                                }.controlHover()
+                                if document.runtime?.engine != .duckdb && grid.columns.first?.engine != .duckdb {
+                                    Button("Open Child Rows in New Tab") {
+                                        guard let rowID else { return }
+                                        Task { await workspace.followIncomingRelationship(relationship, rowID: rowID, in: document) }
+                                    }.controlHover()
+                                }
                                 Button("Open in This Tab") {
                                     guard let rowID else { return }
                                     Task { await workspace.followIncomingRelationship(relationship, rowID: rowID, in: document, inNewTab: false) }

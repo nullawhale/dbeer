@@ -31,6 +31,8 @@ type rawShape struct {
 	count          uint64
 	fields         []rawField
 	fixedNodes     int
+	enumLabels     []string
+	typeIdentity   string
 }
 
 type rawField struct {
@@ -113,8 +115,7 @@ func describeRawType(typ db.LogicalType, depth int) (*rawShape, error) {
 		}
 		s.name = "MAP(" + s.key.name + ", " + s.child.name + ")"
 	case db.TypeEnum:
-		// The dictionary C string truncates embedded NUL. The native BLOB
-		// getter casts and can throw across C. Require an explicit VARCHAR cast.
+		// Only the separately bounded top-level result codec admits ENUM.
 		return nil, errRawShape
 	default:
 		return nil, errRawShape
@@ -234,6 +235,8 @@ func decodeRawValue(vec db.Vector, typ *rawShape, index, extent uint64, budget *
 
 func decodeRawNonNull(vec db.Vector, typ *rawShape, index, extent uint64, budget *rawValueBudget) (protocol.NativeValue, error) {
 	switch typ.kind {
+	case db.TypeEnum:
+		return decodeRawEnum(vec, typ, index, extent, budget)
 	case db.TypeList, db.TypeMap:
 		return rawCollection(vec, typ, index, extent, budget)
 	case db.TypeArray:

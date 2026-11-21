@@ -31,8 +31,19 @@ extension ApplicationWorkspace {
         })
     }
 
+    func supportsIncomingRows(_ document: SQLDocument) -> Bool {
+        if document.runtime?.engine == .duckdb || document.grid?.columns.first?.engine == .duckdb {
+            return duckDBIncomingContext(document) != nil
+        }
+        return supportsRelationshipDiscovery(profileID: document.profileID)
+    }
+
     /// This action never creates a connection or starts on document restoration.
     func discoverIncomingRows(_ document: SQLDocument) async {
+        if document.runtime?.engine == .duckdb || document.grid?.columns.first?.engine == .duckdb {
+            await discoverDuckDBIncomingRows(document)
+            return
+        }
         guard canStartOperation(document), document.canNavigateTable,
               document.incomingRelationships?.isBusy != true,
               let profileID = document.profileID, let table = document.table,
@@ -92,6 +103,14 @@ extension ApplicationWorkspace {
 
     func followIncomingRelationship(_ relationship: DiscoveredTableRelationship, rowID: UUID,
                                     in document: SQLDocument, inNewTab: Bool = true) async {
+        if document.runtime?.engine == .duckdb || document.grid?.columns.first?.engine == .duckdb {
+            guard !inNewTab else {
+                document.tableNavigationError = "Open DuckDB child rows in the original table tab."
+                return
+            }
+            await followDuckDBIncomingRelationship(relationship, rowID: rowID, in: document)
+            return
+        }
         guard canStartOperation(document), document.canNavigateTable,
               let discovery = document.incomingRelationships, !discovery.isBusy, discovery.reader.contextIsCurrent,
               discovery.relationships.contains(where: { $0.id == relationship.id && $0.key == relationship.key }),

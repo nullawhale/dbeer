@@ -35,8 +35,11 @@ The preview supports `SELECT`, `VALUES`, read-only CTEs and simple `SHOW` and
 binary values, original JSON text, ordered maps, lists, fixed arrays, structs and
 unions within its decoding limits. Dates and times retain their native precision,
 including nanosecond timestamps and temporal infinity. Zoned timestamps display
-in UTC. Times with a stored offset retain it, including offset seconds. Cast ENUM
-values to `VARCHAR` for display. The grid retains up to 1,000 rows within its result
+in UTC. Times with a stored offset retain it, including offset seconds.
+Ordinary read-only SQL captures up to four top-level ENUM columns with at most
+128 labels per column and 512 UTF-8 bytes per label. Use an explicit VARCHAR
+cast in parameterized queries, table Browse, exports or nested results.
+The grid retains up to 1,000 rows within its result
 size limits. DuckDB runs with read-only
 file access, external data reads and extension loading disabled, and no disk
 spill. The preview accepts single read statements. Ordinary read-only tabs
@@ -49,8 +52,15 @@ open additional pages. Views and keyless tables display their first page.
 Use the grid filters on an ordinary read-only table to combine supported
 conditions with AND or OR. The filters support null checks, exact BIGINT and
 DECIMAL comparisons, literal text matching, BLOB equality and UUID equality.
+On a read-only table with a primary key, choose up to eight stored integer,
+DECIMAL or text columns to sort. Apply sorting and filters together. DuckDB
+orders text by UTF-8 bytes, puts NULL values last and uses the primary key
+to resolve ties across pages.
 Follow a declared foreign key from a loaded row to open matching rows on the
-same table tab and connection. Use **New Local Relationship** to map supported
+same table tab and connection. Use **Incoming Relations** on a loaded primary
+key row to find eligible tables that reference it. Matching rows use the
+original connection. The list flags partial discovery when a reference lacks
+an exact supported key or stable paging order. Use **New Local Relationship** to map supported
 columns of the same type on two tables in the same read-only profile. Follow a
 confirmed mapping from **Local Links** in the grid or see it in the ER diagram.
 Expand **Indexes** under a stored table to see explicitly created secondary

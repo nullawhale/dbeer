@@ -28,6 +28,8 @@
   JSON text, variable-length lists and ordered maps within the result limits.
 - Preserve DuckDB date and time values, temporal infinity, nanosecond precision,
   and stored time-of-day offsets in streamed results.
+- Preserve exact DuckDB ENUM labels, including embedded NUL bytes, in
+  eligible ordinary read-only SQL results.
 - Build DuckDB ER diagrams from declared foreign keys, including composite and
   self-referencing keys, bound to the selected local file.
 - Read explicitly shared DuckDB files through MCP with a native file identity
@@ -56,6 +58,10 @@
   on PostgreSQL, MySQL, or MariaDB.
 - Filter read-only DuckDB tables with typed conditions and follow declared
   foreign keys to matching rows in the same file.
+- Find incoming declared DuckDB relationships from a loaded primary-key row
+  and follow them on the original read-only connection.
+- Sort eligible DuckDB table pages by stored integer, DECIMAL or text
+  columns with primary-key tie-breaks.
 - Export supported DuckDB schema definitions for version control. Compare an
   unchanged export against a live read-only file.
 - Review creation of an eligible two-column BIGINT table in an opted-in

@@ -4,6 +4,8 @@ enum DuckDBCatalogAdmission {
     static let catalogCapability = "duckdbCatalogV1"
     static let browseCapability = "duckdbBrowseV1"
     static let filterCapability = "duckdbBrowseFiltersV1"
+    static let sortCapability = "duckdbBrowseSortV1"
+    static let maximumSortColumns = 8
     static let metadataCapability = "duckdbCatalogMetadataV1"
     static let indexCapability = "duckdbIndexCatalogV1"
     static let capabilities: Set<String> = [catalogCapability, browseCapability, filterCapability]
@@ -11,7 +13,9 @@ enum DuckDBCatalogAdmission {
     static let sampleKind = "duckdbProfileSample"
     static let sampleRowLimit = 1_000
     static let sampleCapabilities: Set<String> = [catalogCapability, browseCapability, sampleCapability, NativeValue.capability]
-    static let negotiatedCapabilities = capabilities.union([indexCapability, metadataCapability, sampleCapability])
+    static let negotiatedCapabilities = capabilities.union([
+        indexCapability, metadataCapability, sampleCapability, sortCapability, DuckDBIncomingRelationsAdmission.capability,
+    ])
 
     static func validSampleIdentifier(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 1_024 && !name.contains("\0")
@@ -52,14 +56,42 @@ enum DuckDBCatalogAdmission {
         Self.capabilities.isSubset(of: capabilities) && capabilities.contains("browseFilterTreeV1")
     }
 
+    static func supportsSorting(_ capabilities: Set<String>) -> Bool {
+        capabilities.isSuperset(of: [catalogCapability, browseCapability, sortCapability])
+    }
+
+    private static func validSort(_ sort: [CatalogSort]) -> Bool {
+        sort.count <= maximumSortColumns && Set(sort.map { Data($0.column.utf8) }).count == sort.count &&
+            sort.allSatisfy { validSampleIdentifier($0.column) && ["asc", "desc"].contains($0.direction) }
+    }
+
+    static func isSortable(_ name: String, columns: [[String: String]]) -> Bool {
+        let matches = columns.filter { $0["name"] == name }
+        guard matches.count == 1, let column = matches.first, column["name"]?.utf8.elementsEqual(name.utf8) == true,
+              (column["generated"] ?? "").isEmpty,
+              let type = column["nativeType"] else { return false }
+        return type == "VARCHAR" || integerWidths[type] != nil || decimalType(type) != nil
+    }
+
+    static func sortsMatchColumns(_ sorts: [CatalogSort], table: TableReference, columns: [[String: String]]) -> Bool {
+        sorts.isEmpty || validSort(sorts) && hasStablePageOrder(table, columns: columns) &&
+            sorts.allSatisfy { isSortable($0.column, columns: columns) }
+    }
+
     static func admits(_ request: CatalogRequest, capabilities: Set<String>) -> Bool {
+        if request.kind == DuckDBIncomingRelationsAdmission.kind {
+            return DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: capabilities) &&
+                DuckDBIncomingRelationsAdmission.admits(request)
+        }
         if request.kind == sampleKind {
             return sampleCapabilities.isSubset(of: capabilities) && admitsSample(request)
         }
-        guard request.duckDBProfileSample == nil, capabilities.contains(catalogCapability), request.cursor == nil, request.typeChange == nil,
+        guard request.duckDBIncomingSourceQueryId == nil, request.duckDBProfileSample == nil, capabilities.contains(catalogCapability), request.cursor == nil, request.typeChange == nil,
               request.relationshipScope == nil, request.identity?.isEmpty != false,
-              request.sort?.isEmpty != false,
               (request.kind == "search") == (request.search?.isEmpty == false) else { return false }
+        if let sort = request.sort, !sort.isEmpty {
+            guard request.kind == "browse", request.objectKind == "table", supportsSorting(capabilities), validSort(sort) else { return false }
+        }
         let hasFilters = request.filters?.isEmpty == false || request.filterExpression != nil
         if hasFilters {
             guard request.kind == "browse", request.objectKind == "table", supportsFilters(capabilities),
@@ -92,7 +124,8 @@ enum DuckDBCatalogAdmission {
 
     static func allowsConfiguration(_ configuration: TableBrowseConfiguration, tableKind: String? = nil,
                                     capabilities: Set<String> = []) -> Bool {
-        guard configuration.relationshipScope == nil, configuration.sort.isEmpty else { return false }
+        guard configuration.relationshipScope == nil,
+              configuration.sort.isEmpty || tableKind == "table" && supportsSorting(capabilities) && validSort(configuration.sort) else { return false }
         guard let expression = configuration.filterExpression else { return true }
         return tableKind == "table" && supportsFilters(capabilities) && allowsExpression(expression)
     }

@@ -2049,7 +2049,7 @@ final class ApplicationWorkspace: ObservableObject {
                     guard runtime.capabilities.contains(DuckDBCatalogAdmission.browseCapability),
                           DuckDBCatalogAdmission.allowsConfiguration(document.browseConfiguration, tableKind: table.kind,
                             capabilities: runtime.capabilities) else {
-                        document.localError = "This DuckDB view requires supported table filters and the default order. Reconnect with a compatible helper or edit the saved view."
+                        document.localError = "This DuckDB view requires a helper that supports its saved filters and sorting. Reconnect with a compatible helper or edit the saved view."
                         return
                     }
                 }
@@ -2084,8 +2084,9 @@ final class ApplicationWorkspace: ObservableObject {
                 let configuration = document.browseConfiguration
                 if runtime.engine == .duckdb {
                     guard DuckDBCatalogAdmission.allowsConfiguration(configuration, tableKind: table.kind, capabilities: runtime.capabilities),
-                          DuckDBCatalogAdmission.filtersMatchColumns(configuration.filterExpression, columns: metadata) else {
-                        document.localError = "Choose supported DuckDB columns and exact filter values using the default order."
+                          DuckDBCatalogAdmission.filtersMatchColumns(configuration.filterExpression, columns: metadata),
+                          DuckDBCatalogAdmission.sortsMatchColumns(configuration.sort, table: table, columns: metadata) else {
+                        document.localError = "Choose supported DuckDB filter and sorting columns. Custom sorting requires a primary key."
                         return
                     }
                 }

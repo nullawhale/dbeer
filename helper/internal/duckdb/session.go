@@ -64,7 +64,7 @@ type Session struct {
 	searchMatchTokens      []string
 	schemaWatch            *duckDBSchemaWatchLease
 	changesReview          *reviewedChangeLease
-	profileSample          *profileSampleLease
+	loadedBrowse           *loadedBrowseLease
 }
 
 func Available() bool { return true }
@@ -329,7 +329,7 @@ func (s *Session) TransactionStatus() string {
 
 func (s *Session) Close() {
 	s.changesReview = nil
-	s.profileSample = nil
+	s.loadedBrowse = nil
 	if s.conn.Ptr == nil {
 		return
 	}

@@ -10,7 +10,7 @@ import (
 	"dbeer/helper/internal/protocol"
 )
 
-type profileSampleLease struct {
+type loadedBrowseLease struct {
 	sessionID, queryID, schema, table string
 	relation                          catalogRelation
 	columns                           []protocol.Column
@@ -31,7 +31,7 @@ func (s *Session) readProfileSample(ctx context.Context, c protocol.Command) pro
 	}
 	request := c.Catalog
 	sample := request.DuckDBProfileSample
-	lease := s.profileSample
+	lease := s.loadedBrowse
 	if lease == nil || lease.sessionID != c.SessionID || lease.queryID != sample.SourceQueryID || lease.schema != request.Schema || lease.table != request.Object {
 		return stale()
 	}
@@ -50,9 +50,7 @@ func (s *Session) readProfileSample(ctx context.Context, c protocol.Command) pro
 	if ctx.Err() != nil {
 		return s.failure(ctx, c, "cancelled", "DuckDB sample was cancelled.", false)
 	}
-	if err != nil || relation.database != lease.relation.database || relation.schemaOID != lease.relation.schemaOID ||
-		relation.oid != lease.relation.oid || relation.primaryKey != lease.relation.primaryKey ||
-		relation.definition == nil || *relation.definition != *lease.relation.definition {
+	if err != nil || !sameLoadedBrowseRelation(relation, lease.relation) {
 		return stale()
 	}
 	sql := "SELECT " + quoteCatalogIdentifier(expected.Name) + " FROM " + relation.name(request.Schema, request.Object, true)

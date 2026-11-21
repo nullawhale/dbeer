@@ -45,6 +45,7 @@ type rawReadReceipt struct {
 }
 
 type rawReadCallbacks struct {
+	enumValues   bool
 	Begin        func([]protocol.Column) error
 	BeforeFetch  func(context.Context) error
 	ReceiveChunk func(rawChunk) error
@@ -72,7 +73,7 @@ func (c rawChunk) Row(index uint64) ([]protocol.NativeValue, error) {
 		if err != nil {
 			return nil, err
 		}
-		value.Engine, value.NativeType = "duckdb", c.columns[i].NativeType
+		value.Engine, value.NativeType, value.TypeIdentity = "duckdb", c.columns[i].NativeType, c.columns[i].TypeIdentity
 		row[i] = value
 	}
 	var wire protocol.NativeMatrixBudget
@@ -107,21 +108,28 @@ func interruptRawRead(ctx context.Context, conn db.Connection) func() {
 	return func() { close(done); <-joined }
 }
 
-func rawColumns(stmt db.PreparedStatement) ([]protocol.Column, []*rawShape, error) {
+func rawColumns(stmt db.PreparedStatement, enums *rawEnumConverter) ([]protocol.Column, []*rawShape, error) {
 	count := db.PreparedStatementColumnCount(stmt)
 	if count == 0 || count > 4096 {
 		return nil, nil, errRawShape
 	}
 	columns := make([]protocol.Column, count)
 	shapes := make([]*rawShape, count)
-	var bytes int
+	var bytes, enumColumns int
 	for i := range columns {
 		name := db.PreparedStatementColumnName(stmt, db.IdxT(i))
 		if !utf8.ValidString(name) || len(name) > 65536 || strings.ContainsRune(name, 0) {
 			return nil, nil, errRawShape
 		}
 		typ := db.PreparedStatementColumnLogicalType(stmt, db.IdxT(i))
-		shape, err := describeRawType(typ, 0)
+		if enums != nil && typ.Ptr != nil && db.GetTypeId(typ) == db.TypeEnum {
+			enumColumns++
+			if enumColumns > rawEnumMaxColumns {
+				db.DestroyLogicalType(&typ)
+				return nil, nil, errRawLimit
+			}
+		}
+		shape, err := enums.describe(typ)
 		db.DestroyLogicalType(&typ)
 		if err != nil {
 			return nil, nil, err
@@ -131,12 +139,12 @@ func rawColumns(stmt db.PreparedStatement) ([]protocol.Column, []*rawShape, erro
 			return nil, nil, errRawLimit
 		}
 		shapes[i] = shape
-		columns[i] = protocol.Column{Index: i, Name: name, Engine: "duckdb", NativeType: shape.name}
+		columns[i] = protocol.Column{Index: i, Name: name, Engine: "duckdb", NativeType: shape.name, TypeIdentity: shape.typeIdentity}
 	}
 	return columns, shapes, nil
 }
 
-func checkRawResult(result *db.Result, columns []protocol.Column, shapes []*rawShape) error {
+func checkRawResult(result *db.Result, columns []protocol.Column, shapes []*rawShape, enums *rawEnumConverter) error {
 	if db.ColumnCount(result) != db.IdxT(len(columns)) || db.ResultReturnType(*result) != db.ResultTypeQueryResult {
 		return errRawShape
 	}
@@ -145,7 +153,7 @@ func checkRawResult(result *db.Result, columns []protocol.Column, shapes []*rawS
 			return errRawShape
 		}
 		typ := db.ColumnLogicalType(result, db.IdxT(i))
-		current, err := describeRawType(typ, 0)
+		current, err := enums.describe(typ)
 		db.DestroyLogicalType(&typ)
 		if err != nil || !reflect.DeepEqual(current, shapes[i]) {
 			return errRawShape
@@ -232,7 +240,12 @@ func runRawBoundSelect(ctx context.Context, conn db.Connection, sql string, call
 	if db.PreparedStatementType(stmt) != db.StatementTypeSelect || !bind(stmt) {
 		return receipt, errRawAdmission
 	}
-	columns, shapes, err := rawColumns(stmt)
+	var enums *rawEnumConverter
+	if callbacks.enumValues {
+		enums = &rawEnumConverter{ctx: ctx}
+		defer enums.close()
+	}
+	columns, shapes, err := rawColumns(stmt, enums)
 	if err != nil {
 		return receipt, err
 	}
@@ -258,7 +271,7 @@ func runRawBoundSelect(ctx context.Context, conn db.Connection, sql string, call
 	if !db.ResultIsStreaming(result) {
 		return receipt, errRawUnstreamed
 	}
-	if err := checkRawResult(&result, columns, shapes); err != nil {
+	if err := checkRawResult(&result, columns, shapes, enums); err != nil {
 		return receipt, err
 	}
 	if callbacks.Begin != nil {

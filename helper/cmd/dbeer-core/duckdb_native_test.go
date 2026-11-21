@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"dbeer/helper/internal/protocol"
+	_ "github.com/duckdb/duckdb-go/v2"
 )
 
 func TestDuckDBFramedCreateUsesExplicitLocalDestination(t *testing.T) {
@@ -98,6 +100,17 @@ func TestDuckDBFramedStreamingCreditAndIndependentCancellation(t *testing.T) {
 	if read().Type != "duckdb.create.result" {
 		t.Fatal("DuckDB test file could not be created")
 	}
+	database, err := sql.Open("duckdb", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.ExecContext(t.Context(), `CREATE TYPE exact_enum AS ENUM (SELECT * FROM (VALUES (''), ('a'), ('a' || chr(0) || 'b')));
+		CREATE TABLE enum_fixture AS SELECT i AS id, CASE WHEN i = 0 THEN NULL::exact_enum
+		WHEN i = 1 THEN ''::exact_enum ELSE ('a' || chr(0) || 'b')::exact_enum END AS label
+		FROM system.main.range(3) t(i); CHECKPOINT`)
+	if closeErr := database.Close(); err != nil || closeErr != nil {
+		t.Fatal("native enum fixture unavailable", err, closeErr)
+	}
 	connect := func(id string) string {
 		t.Helper()
 		send(protocol.Command{Type: "connect", RequestID: id, Connection: &settings})
@@ -130,6 +143,31 @@ func TestDuckDBFramedStreamingCreditAndIndependentCancellation(t *testing.T) {
 		}
 	}
 	assertPeerRead("peer-read", peer)
+	enumQuery := protocol.Command{Type: "execute", RequestID: "enum", QueryID: "enum-q", SessionID: peer,
+		SQL: `SELECT label FROM enum_fixture ORDER BY id`, Stream: true, ResultValues: protocol.NativeResultValuesFormat}
+	send(enumQuery)
+	if started := read(); started.Type != "query.started" || started.RequestID != enumQuery.RequestID ||
+		started.SessionID != peer || started.QueryID != enumQuery.QueryID {
+		t.Fatal("paused native read displaced the original peer enum execution")
+	}
+	enumHeader := read()
+	if enumHeader.Type != "query.chunk" || enumHeader.Sequence != 1 || len(enumHeader.Columns) != 1 ||
+		enumHeader.Columns[0].NativeType != "ENUM" || !strings.HasPrefix(enumHeader.Columns[0].TypeIdentity, "duckdb:enum:") ||
+		len(enumHeader.Rows) != 0 {
+		t.Fatal("native enum metadata bypassed original stream credit")
+	}
+	send(protocol.Command{Type: "stream.ack", RequestID: "enum-metadata-credit", SessionID: peer, QueryID: enumQuery.QueryID, Sequence: 1})
+	enumRows := read()
+	if enumRows.Type != "query.chunk" || enumRows.RequestID != enumQuery.RequestID || len(enumRows.NativeValues) != 3 ||
+		enumRows.NativeValues[0][0].Kind != "null" || *enumRows.NativeValues[1][0].Value != "" ||
+		*enumRows.NativeValues[2][0].Value != "a\x00b" || enumRows.NativeValues[2][0].TypeIdentity != enumHeader.Columns[0].TypeIdentity {
+		t.Fatal("streamed enum rows lost native NULL, labels, or dictionary")
+	}
+	send(protocol.Command{Type: "stream.ack", RequestID: "enum-values-credit", SessionID: peer, QueryID: enumQuery.QueryID, Sequence: 2})
+	if terminal := read(); terminal.Type != "query.result" || terminal.SessionID != peer ||
+		terminal.RequestID != enumQuery.RequestID || terminal.QueryID != enumQuery.QueryID || !terminal.Streamed || terminal.RowCount != 3 {
+		t.Fatal("native enum stream did not settle on the original owner")
+	}
 	send(protocol.Command{Type: "stream.ack", RequestID: "metadata-credit", SessionID: primary, QueryID: long.QueryID, Sequence: 1})
 	chunk := read()
 	if chunk.Type != "query.chunk" || chunk.Sequence != 2 || chunk.RequestID != long.RequestID || len(chunk.Rows) == 0 ||

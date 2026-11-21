@@ -181,6 +181,11 @@ struct DataGridView: View {
             view.onSortColumn = { index in
                 TableBrowseNavigation.sort(column: grid.columns[index].name, document: document, workspace: workspace)
             }
+            if document.runtime?.engine == .duckdb {
+                view.sortableColumns = IndexSet(grid.columns.indices.filter {
+                    DuckDBCatalogAdmission.isSortable(grid.columns[$0].name, columns: document.tableColumns)
+                })
+            }
         }
         if document.table != nil && customConfiguration {
             view.onCellFilter = { request in
@@ -278,7 +283,7 @@ struct DataGridView: View {
             } else if let error = document.foreignKeysError {
                 Text(error)
             } else if document.tableForeignKeys.isEmpty {
-                Text("No foreign keys")
+                Text("No outgoing foreign keys")
             } else if let rowID = selectedRelationshipRowID {
                 ForEach(document.tableForeignKeys) { key in
                     Menu(key.displayLabel) {
@@ -295,12 +300,12 @@ struct DataGridView: View {
             } else {
                 Text("Select one row to follow a foreign key")
             }
-            if grid.columns.first?.engine != .duckdb {
+            if grid.columns.first?.engine != .duckdb || workspace.supportsIncomingRows(document) || document.incomingRelationships != nil {
                 Divider()
                 Button("Find Incoming Relations…") {
                     showingIncoming.wrappedValue = true
                     Task { await workspace.discoverIncomingRows(document) }
-                }.disabled(!workspace.supportsRelationshipDiscovery(profileID: document.profileID) || document.incomingRelationships?.isBusy == true)
+                }.disabled(!workspace.supportsIncomingRows(document) || document.incomingRelationships?.isBusy == true)
                 if document.incomingRelationships != nil {
                     Button("Show Incoming Relations…") { showingIncoming.wrappedValue = true }
                 }
@@ -313,7 +318,7 @@ struct DataGridView: View {
         .fixedSize().controlHover()
         .disabled(!canFollowRelationship)
         .help(grid.columns.first?.engine == .duckdb ?
-              "Follow a selected row's foreign key on this connection" :
+              "Follow a selected row's declared relationships on this connection" :
               "Follow a selected row's foreign key in this view or an independent tab")
         .accessibilityIdentifier("gridRelatedRows")
     }

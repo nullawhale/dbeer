@@ -260,7 +260,7 @@ final class IncomingRelationshipDiscoveryModel: ObservableObject {
         self.reader = reader
     }
 
-    func discover(includeOutgoing: Bool = false) async {
+    func discover(includeOutgoing: Bool = false, duckDBSourceQueryId: String? = nil) async {
         guard !isBusy else { return }
         isBusy = true
         complete = false
@@ -273,6 +273,10 @@ final class IncomingRelationshipDiscoveryModel: ObservableObject {
         defer { isBusy = false; reader.finish() }
         do {
             try reader.begin()
+            if let duckDBSourceQueryId {
+                try await discoverDuckDB(sourceQueryId: duckDBSourceQueryId)
+                return
+            }
             var sources: [ERTableID] = []
             var seen = Set<ERTableID>()
             do {
@@ -334,6 +338,19 @@ final class IncomingRelationshipDiscoveryModel: ObservableObject {
             notice = limit.message
         } catch is CancellationError { notice = "Relationship discovery stopped or its connection context changed. The retained list is partial." }
         catch { notice = "Incoming relationship discovery is unavailable. Check the target table and metadata permissions." }
+    }
+
+    private func discoverDuckDB(sourceQueryId: String) async throws {
+        let request = CatalogRequest(kind: DuckDBIncomingRelationsAdmission.kind, schema: target.schema, object: target.name,
+                                     objectKind: "table", duckDBIncomingSourceQueryId: sourceQueryId)
+        let reply = try await reader.read(request)
+        relationships = try DuckDBIncomingRelationsAdmission.relationships(reply, request: request, target: target)
+        resolvedTarget = target
+        sourceCount = Set(relationships.map(\.source)).count
+        sourcesChecked = sourceCount
+        complete = reply.truncated != true
+        notice = complete ? "Declared incoming relationships on the original DuckDB connection were inspected."
+            : reply.displayNotice
     }
 
     private func add(_ relationship: DiscoveredTableRelationship) throws {

@@ -213,13 +213,17 @@ func (s *Session) lookupCatalogRelation(ctx context.Context, request protocol.Ca
 func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Response {
 	browse := c.Catalog != nil && c.Catalog.Kind == "browse"
 	if browse {
-		s.profileSample = nil
+		s.loadedBrowse = nil
 	}
 	result := s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
 		return s.executeCatalog(ctx, c)
 	})
+	if c.ValidDuckDBIncomingRelations() && result.Type == "query.result" && !s.sameFile() {
+		s.Close()
+		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), true)
+	}
 	if browse && (result.Type != "query.result" || ctx.Err() != nil) {
-		s.profileSample = nil
+		s.loadedBrowse = nil
 	}
 	return result
 }
@@ -244,11 +248,17 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 		(request.ObjectKind != "" && request.ObjectKind != "table" && request.ObjectKind != "view") {
 		return s.failure(ctx, c, "validation", "Invalid DuckDB catalog request.", false)
 	}
+	if request.Kind == protocol.DuckDBIncomingRelationsCatalogKind {
+		return s.readIncomingRelations(ctx, c)
+	}
 	if request.Kind == protocol.DuckDBFreshSampleCatalogKind {
 		return s.readProfileSample(ctx, c)
 	}
-	if request.Cursor != "" || len(request.Sort) != 0 || request.RelationshipScope != nil {
-		return s.failure(ctx, c, "capability", "Use DuckDB's default table order and offset pages.", false)
+	if request.Cursor != "" || request.RelationshipScope != nil {
+		return s.failure(ctx, c, "capability", "DuckDB uses offset pages for this table browser.", false)
+	}
+	if len(request.Sort) != 0 && (!s.SupportsDuckDBBrowseSort() || request.Kind != "browse" || request.ObjectKind != "table") {
+		return s.failure(ctx, c, "capability", "DuckDB sorting requires an ordinary read-only table browser.", false)
 	}
 	if ctx.Err() != nil {
 		return s.failure(ctx, c, "cancelled", "DuckDB catalog inspection was cancelled.", false)
@@ -378,6 +388,9 @@ func (s *Session) readCatalog(ctx context.Context, c protocol.Command, sql strin
 }
 
 func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request protocol.CatalogRequest, relation catalogRelation) (protocol.Response, error) {
+	if len(request.Sort) != 0 && (relation.kind != "table" || !relation.primaryKey) {
+		return s.failure(ctx, c, "capability", "DuckDB sorting requires a stored table with a primary key.", false), nil
+	}
 	if request.Page != 0 && (relation.kind != "table" || !relation.primaryKey) {
 		return s.failure(ctx, c, "capability", "DuckDB views and tables without a primary key support only the first page.", false), nil
 	}
@@ -403,7 +416,10 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		args = bound
 	}
 	if relation.primaryKey && !s.valueSearch {
-		order, err := s.catalogPrimaryKeyOrder(ctx, relation)
+		order, err := s.catalogBrowseOrder(ctx, relation, request.Sort)
+		if errors.Is(err, errDuckDBBrowseSort) {
+			return s.failure(ctx, c, "validation", err.Error(), false), nil
+		}
 		if err != nil {
 			return protocol.Response{}, err
 		}
@@ -420,7 +436,7 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 	c.Type, c.SQL, c.Catalog, c.Stream = "execute", sql, nil, false
 	var result protocol.Response
 	if expression == nil {
-		result = s.Execute(ctx, c)
+		result = s.executeRead(ctx, c, nil, false)
 	} else {
 		if !s.sameFile() {
 			s.Close()
@@ -439,7 +455,7 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		}
 		if s.SupportsDuckDBFreshSample() && relation.kind == "table" && relation.definition != nil &&
 			c.ResultValues == protocol.NativeResultValuesFormat && result.NativeValues != nil && !result.Truncated {
-			s.profileSample = &profileSampleLease{
+			s.loadedBrowse = &loadedBrowseLease{
 				sessionID: c.SessionID, queryID: c.QueryID, schema: request.Schema, table: request.Object,
 				relation: relation, columns: slices.Clone(result.Columns),
 			}
@@ -459,6 +475,10 @@ func (s *Session) catalogPrimaryKeyOrder(ctx context.Context, relation catalogRe
 	if err != nil {
 		return nil, err
 	}
+	return duckDBCatalogPrimaryKeyOrder(rows)
+}
+
+func duckDBCatalogPrimaryKeyOrder(rows [][]any) ([]string, error) {
 	var order [1000]string
 	count := 0
 	for _, values := range rows {

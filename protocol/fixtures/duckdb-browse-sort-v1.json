@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "capability": "duckdbBrowseSortV1",
+  "command": {
+    "type": "catalog",
+    "requestId": "ordered-request",
+    "sessionId": "original-read-owner",
+    "queryId": "sorted-browse",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "ordered",
+      "objectKind": "table",
+      "page": 1,
+      "sort": [
+        {"column": "sort\"amount", "direction": "desc"},
+        {"column": "label", "direction": "asc"}
+      ],
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {"column": "id", "operator": "eq", "value": "-9223372036854775808"}
+      }
+    }
+  }
+}

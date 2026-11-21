@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "capability": "duckdbIncomingRelationsV1",
+  "command": {
+    "type": "catalog",
+    "requestId": "find-relations",
+    "sessionId": "browse-owner",
+    "queryId": "incoming-query",
+    "catalog": {
+      "kind": "duckdbIncomingRelations",
+      "schema": "main",
+      "object": "Parent Record",
+      "objectKind": "table",
+      "duckdbIncomingSourceQueryId": "parent-browse"
+    }
+  },
+  "reply": {
+    "type": "query.result",
+    "requestId": "find-relations",
+    "sessionId": "browse-owner",
+    "queryId": "incoming-query",
+    "durationMs": 0,
+    "truncated": false,
+    "transactionStatus": "idle",
+    "commandTag": "SELECT",
+    "columns": [
+      {"index": 0, "name": "sourceSchema", "engine": "duckdb", "nativeType": "VARCHAR"},
+      {"index": 1, "name": "sourceTable", "engine": "duckdb", "nativeType": "VARCHAR"},
+      {"index": 2, "name": "name", "engine": "duckdb", "nativeType": "VARCHAR"},
+      {"index": 3, "name": "targetSchema", "engine": "duckdb", "nativeType": "VARCHAR"},
+      {"index": 4, "name": "targetTable", "engine": "duckdb", "nativeType": "VARCHAR"},
+      {"index": 5, "name": "sourceColumn", "engine": "duckdb", "nativeType": "VARCHAR"},
+      {"index": 6, "name": "targetColumn", "engine": "duckdb", "nativeType": "VARCHAR"},
+      {"index": 7, "name": "position", "engine": "duckdb", "nativeType": "VARCHAR"}
+    ],
+    "rows": [
+      ["main", "Child Record", "child_fk", "main", "Parent Record", "Ref B", "Key B", "1"],
+      ["main", "Child Record", "child_fk", "main", "Parent Record", "Ref A", "Key A", "2"]
+    ],
+    "rowCount": 2,
+    "displayedRowCount": 2
+  }
+}

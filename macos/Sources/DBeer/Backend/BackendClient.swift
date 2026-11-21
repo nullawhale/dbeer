@@ -1611,6 +1611,9 @@ actor BackendClient {
                   command.operations == nil, command.authorization == nil, command.sequence == nil,
                   command.sshTrust == nil, command.insert == nil else { throw BackendRequestError.invalidCommand }
         } else if command.comparison != nil { throw BackendRequestError.invalidCommand }
+        if let catalog = command.catalog, catalog.kind == DuckDBIncomingRelationsAdmission.kind || catalog.duckDBIncomingSourceQueryId != nil {
+            try validateDuckDBIncomingCommand(command, catalog: catalog)
+        }
         if let catalog = command.catalog, catalog.kind == DuckDBCatalogAdmission.sampleKind || catalog.duckDBProfileSample != nil {
             guard duckDBCatalogCapabilities.contains(DuckDBCatalogAdmission.sampleCapability), nativeResultValuesSupported,
                   let session = command.sessionId, let query = command.queryId, BackendMessage.validID(query),
@@ -1929,11 +1932,15 @@ actor BackendClient {
             (!boundQueries || queryParametersSupported && ordinaryReadOnly) &&
             (!boundPlans || boundQueries && explains && explainParametersSupported) &&
             (!workingCopy || ordinaryReadOnly && explains && duckDBWorkingCopyExplainSupported) &&
+            (!capabilities.contains(DuckDBCatalogAdmission.sortCapability) ||
+                ordinaryReadOnly && DuckDBCatalogAdmission.supportsSorting(capabilities)) &&
             pagedCatalog == capabilities.contains("catalogMetadataV1") &&
             (!pagedCatalog || duckDBCatalogMetadataSupported && ordinaryReadOnly &&
                 capabilities.contains(DuckDBCatalogAdmission.catalogCapability)) &&
             (!capabilities.contains(DuckDBCatalogAdmission.indexCapability) || !expectsAgentIdentity &&
                 connection?.sessionPurpose == nil && capabilities.contains(DuckDBCatalogAdmission.catalogCapability)) &&
+            (!capabilities.contains(DuckDBIncomingRelationsAdmission.capability) || ordinaryReadOnly &&
+                DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: capabilities)) &&
             (!capabilities.contains(DuckDBCatalogAdmission.sampleCapability) || !expectsAgentIdentity &&
                 connection?.sessionPurpose == nil && reply.transactionStatus == .idle && nativeResultValuesSupported &&
                 DuckDBCatalogAdmission.sampleCapabilities.isSubset(of: capabilities)) &&
@@ -2579,8 +2586,26 @@ actor BackendClient {
     }
 
     @inline(never)
+    private func validateDuckDBIncomingCommand(_ command: BackendCommand, catalog: CatalogRequest) throws {
+        guard duckDBCatalogCapabilities.contains(DuckDBIncomingRelationsAdmission.capability),
+              let session = command.sessionId, let query = command.queryId, BackendMessage.validID(query),
+              sessionEngines[session] == .duckdb, sessionTuningTransaction[session] == .idle,
+              catalog.duckDBIncomingSourceQueryId != query, DuckDBIncomingRelationsAdmission.admits(catalog),
+              DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: sessionCapabilities[session] ?? []),
+              command == BackendCommand(type: "catalog", requestId: command.requestId, sessionId: session,
+                                        queryId: query, catalog: catalog) else {
+            throw BackendRequestError.invalidCommand
+        }
+    }
+
+    @inline(never)
     private func validateOwnedTerminalPayload(_ reply: BackendMessage, request: Pending) throws {
         let command = request.command
+        if let catalog = command.catalog, catalog.kind == DuckDBIncomingRelationsAdmission.kind, reply.type != "error" {
+            guard request.started, DuckDBIncomingRelationsAdmission.validReply(reply, request: catalog) else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         if let sample = command.catalog?.duckDBProfileSample, reply.type != "error" {
             guard request.started, reply.type == "query.result", reply.connected != false, reply.transactionStatus == .idle,
                   reply.commandTag == "SELECT", reply.streamed != true, reply.sqliteValues == nil, reply.storageTokens == nil,

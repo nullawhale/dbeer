@@ -13,7 +13,8 @@ import (
 // Ordinary reads on a writable profile still run in a native read-only
 // transaction. This includes stored macros that can expand built-in spellings.
 func (s *Session) withReadOnlyTransaction(ctx context.Context, c protocol.Command, operation func() protocol.Response) protocol.Response {
-	if !s.managedWrites || s.readOnlyActive || s.conn.Ptr == nil || !s.sameFile() || ctx.Err() != nil {
+	requiresSnapshot := s.managedWrites || c.ValidDuckDBIncomingRelations() && s.SupportsDuckDBIncomingRelations()
+	if !requiresSnapshot || s.readOnlyActive || s.conn.Ptr == nil || !s.sameFile() || ctx.Err() != nil {
 		return operation()
 	}
 	if !runReadTransactionCommand(ctx, s.conn, "BEGIN TRANSACTION READ ONLY") {

@@ -719,12 +719,23 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func sendDuckDBProfileSample(_ command: BackendCommand) async throws -> BackendMessage {
+        try await sendDuckDBOwnedCatalog(command, kinds: [DuckDBCatalogAdmission.sampleKind])
+    }
+
+    func sendDuckDBIncomingCatalog(_ command: BackendCommand) async throws -> BackendMessage {
+        guard policy.readOnly, DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: capabilities) else {
+            throw BackendTransportError(.notReady)
+        }
+        return try await sendDuckDBOwnedCatalog(command, kinds: [DuckDBIncomingRelationsAdmission.kind, "columns"])
+    }
+
+    private func sendDuckDBOwnedCatalog(_ command: BackendCommand, kinds: Set<String>) async throws -> BackendMessage {
         guard engine == .duckdb, let sessionId, command.sessionId == sessionId,
               let helper, let query = command.queryId else { throw BackendTransportError(.notReady) }
         if command.type == "cancel", activeQueryId == query {
             return try await helper.request(command)
         }
-        guard command.catalog?.kind == DuckDBCatalogAdmission.sampleKind, !stopping, !isExecuting,
+        guard command.type == "catalog", let kind = command.catalog?.kind, kinds.contains(kind), !stopping, !isExecuting,
               connectionState == .connected, transactionStatus == .idle else {
             throw GridProfileFailure("The original DuckDB table session is busy or unavailable.")
         }

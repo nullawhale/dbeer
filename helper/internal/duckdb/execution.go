@@ -42,11 +42,11 @@ func (s *Session) ExecuteWithSink(ctx context.Context, c protocol.Command, sink 
 		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
 	}
 	return s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
-		return s.executeRead(ctx, c, sink)
+		return s.executeRead(ctx, c, sink, true)
 	})
 }
 
-func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adapter.ResultSink) protocol.Response {
+func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adapter.ResultSink, explicitSQL bool) protocol.Response {
 	if s.conn.Ptr == nil || !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), false)
@@ -60,6 +60,8 @@ func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adap
 		if c.Parameters != nil {
 			return runRawTypedRead(ctx, s.conn, c.SQL, c.Parameters, callbacks)
 		}
+		callbacks.enumValues = explicitSQL && c.ResultValues == protocol.NativeResultValuesFormat &&
+			c.Export == nil && !s.managedWrites && !s.agentIdentityVerified && !s.transferSourceVerified
 		return runRawRead(ctx, s.conn, c.SQL, callbacks)
 	})
 }

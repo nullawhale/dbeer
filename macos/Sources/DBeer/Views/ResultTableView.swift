@@ -562,6 +562,7 @@ struct ResultTableView: NSViewRepresentable {
     var sortAscending = true
     var sortOrders: [CatalogSort] = []
     var onSortColumn: ((Int) -> Void)?
+    var sortableColumns: IndexSet? = nil
     var onCellFilter: ((TableCellFilterRequest) -> Void)?
     var cellFilterUnavailableReason: ((TableCellFilterRequest) -> String?)?
     var onCoordinatorReady: ((Coordinator) -> Void)?
@@ -614,6 +615,7 @@ struct ResultTableView: NSViewRepresentable {
         coordinator.onShowRowDetails = onShowRowDetails
         coordinator.onToggleRowDetails = onToggleRowDetails
         coordinator.onSortColumn = onSortColumn
+        coordinator.sortableColumns = sortableColumns
         coordinator.onCellFilter = onCellFilter
         coordinator.cellFilterUnavailableReason = cellFilterUnavailableReason
         coordinator.sortColumn = sortColumn
@@ -709,6 +711,7 @@ struct ResultTableView: NSViewRepresentable {
         var sortAscending = true
         var sortOrders: [CatalogSort] = []
         var onSortColumn: ((Int) -> Void)?
+        var sortableColumns: IndexSet?
         var onCellFilter: ((TableCellFilterRequest) -> Void)?
         var cellFilterUnavailableReason: ((TableCellFilterRequest) -> String?)?
         private var previousSelection: IndexSet = []
@@ -1010,7 +1013,7 @@ struct ResultTableView: NSViewRepresentable {
         private func updateSortIndicators(in table: NSTableView) {
             var descriptors: [NSSortDescriptor] = []
             for (index, column) in table.tableColumns.enumerated() {
-                column.sortDescriptorPrototype = onSortColumn == nil ? nil :
+                column.sortDescriptorPrototype = onSortColumn == nil || sortableColumns?.contains(index) == false ? nil :
                     NSSortDescriptor(key: column.identifier.rawValue, ascending: true)
                 let orderIndex = sortOrders.firstIndex { $0.column == columns[index].name }
                 if let orderIndex {
@@ -1042,7 +1045,7 @@ struct ResultTableView: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
-            guard let index = columnOrdinals[tableColumn.identifier] else { return }
+            guard let index = columnOrdinals[tableColumn.identifier], sortableColumns?.contains(index) != false else { return }
             finishInlineEdit()
             onSortColumn?(index)
         }

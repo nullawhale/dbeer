@@ -167,11 +167,16 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 		if _, ok := physical.(adapter.DuckDBCatalogSession); !ok || command.Catalog == nil {
 			return false
 		}
-		if command.Catalog.Kind != protocol.DuckDBFreshSampleCatalogKind {
+		switch command.Catalog.Kind {
+		case protocol.DuckDBFreshSampleCatalogKind:
+			sample, ok := physical.(interface{ SupportsDuckDBFreshSample() bool })
+			return ok && sample.SupportsDuckDBFreshSample() && command.ValidDuckDBProfileSample()
+		case protocol.DuckDBIncomingRelationsCatalogKind:
+			incoming, ok := physical.(interface{ SupportsDuckDBIncomingRelations() bool })
+			return ok && incoming.SupportsDuckDBIncomingRelations() && command.ValidDuckDBIncomingRelations()
+		default:
 			return true
 		}
-		sample, ok := physical.(interface{ SupportsDuckDBFreshSample() bool })
-		return ok && sample.SupportsDuckDBFreshSample() && command.ValidDuckDBProfileSample()
 	case "catalog.page", "catalog.batch", "catalog.close":
 		reader, ok := physical.(adapter.DuckDBCatalogMetadataReader)
 		return ok && reader.SupportsDuckDBCatalogMetadata() && command.ValidDuckDBCatalogMetadataCommand()
@@ -871,11 +876,19 @@ func (owner *owner) run(connectCommand protocol.Command) {
 								sample.SupportsDuckDBFreshSample() && txStatus == "idle" {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBFreshSampleCapability)
 							}
+							if incoming, ok := physical.(interface{ SupportsDuckDBIncomingRelations() bool }); ok &&
+								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && incoming.SupportsDuckDBIncomingRelations() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBIncomingRelationsCapability)
+							}
 							if indexes, ok := physical.(interface{ SupportsDuckDBIndexCatalog() bool }); ok && indexes.SupportsDuckDBIndexCatalog() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBIndexCatalogCapability)
 							}
 							if filters, ok := physical.(adapter.DuckDBBrowseFilterSession); ok && filters.SupportsDuckDBBrowseFilters() {
 								response.Capabilities = append(response.Capabilities, protocol.BrowseFilterTreeCapability, protocol.DuckDBBrowseFiltersCapability)
+							}
+							if sorting, ok := physical.(interface{ SupportsDuckDBBrowseSort() bool }); ok &&
+								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && sorting.SupportsDuckDBBrowseSort() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBBrowseSortCapability)
 							}
 						}
 						if reader, ok := physical.(adapter.DuckDBCatalogMetadataReader); ok &&
@@ -990,6 +1003,14 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			default:
 			}
+			if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBIncomingRelationsCatalogKind &&
+				(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") {
+				owner.manager.forgetPending(command)
+				response := rejectedCommand(command, "capability", "DuckDB incoming relations require the original read-only table session.")
+				response.Connected, response.TransactionStatus = physical != nil, txStatus
+				outgoing = append(outgoing, response)
+				continue
+			}
 			if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind &&
 				(engine != "duckdb" || txStatus != "idle") {
 				owner.manager.forgetPending(command)
@@ -1087,7 +1108,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					duration := owner.manager.timeout
 					if command.Type == "structure.physical.apply" || isDuckDBFileBackup(command.Type) {
 						duration = 30 * time.Minute
-					} else if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind {
+					} else if command.Catalog != nil && (command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind ||
+						command.Catalog.Kind == protocol.DuckDBIncomingRelationsCatalogKind) {
 						duration = min(duration, 30*time.Second)
 					}
 					ctx, cancel = context.WithTimeout(context.Background(), duration)
