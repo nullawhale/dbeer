@@ -147,7 +147,7 @@ func (d Draft) ValidMariaDBTimestampHistoryAppend() bool {
 	if !d.MariaDBTimestampHistoryAppend || d.AuthoringVersion != 2 || len(d.Columns) != 1 ||
 		len(d.Changes)+len(d.Indexes)+len(d.Keys) != 0 || d.RenameTable != nil || d.DropTable ||
 		d.AllowDestructive || d.NeedsAuthoringV5() || d.MariaDBCreateEngine != "" ||
-		d.MariaDBTimestampHistory || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBMixedRebuild {
+		d.MariaDBTimestampHistory || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBDecimalNarrowing || d.MariaDBMixedRebuild {
 		return false
 	}
 	column := d.Columns[0]
@@ -157,15 +157,22 @@ func (d Draft) ValidMariaDBTimestampHistoryAppend() bool {
 }
 
 func (d Draft) Validate() error {
-	if d.MariaDBVarcharNarrowing {
+	if d.MariaDBVarcharNarrowing || d.MariaDBDecimalNarrowing {
+		if d.MariaDBVarcharNarrowing && d.MariaDBDecimalNarrowing {
+			return ErrInvalid
+		}
 		if d.AuthoringVersion != 4 || !d.AllowDestructive || len(d.Changes) != 1 ||
 			len(d.Columns)+len(d.Keys)+len(d.Indexes) != 0 || d.RenameTable != nil || d.DropTable ||
 			d.Reconstruct || d.ColumnOrder != nil || d.Backfills != nil || d.MariaDBCreateEngine != "" ||
-			d.MariaDBStoredAppend || d.MariaDBTimestampHistory || d.MariaDBVarcharWiden || d.MariaDBMixedRebuild {
+			d.MariaDBStoredAppend || d.MariaDBTimestampHistory || d.MariaDBTimestampHistoryAppend || d.MariaDBVarcharWiden || d.MariaDBMixedRebuild {
 			return ErrInvalid
 		}
 		change := d.Changes[0]
-		if change.Type == nil || change.Type.Kind != "varchar" || change.Type.Reference != nil ||
+		kind := "varchar"
+		if d.MariaDBDecimalNarrowing {
+			kind = "numeric"
+		}
+		if change.Type == nil || change.Type.Kind != kind || change.Type.Reference != nil ||
 			change != (ColumnChange{Name: change.Name, Type: change.Type}) {
 			return ErrInvalid
 		}

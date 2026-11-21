@@ -161,10 +161,11 @@ actor BackendClient {
     private var mariaDBIntegerNarrowingSupported = false
     private var mariaDBCharsetSupported = false
     private var mariaDBVarcharWidenSupported = false
+    private var mariaDBDecimalNarrowingSupported = false
     private var mariaDBVarcharNarrowingSupported = false
     private var mariaDBVarcharWidenPlans: [String: (plan: StructurePlan, change: StructureColumnChange)] = [:]
     private var mariaDBVarcharWidenExecutions: [String: (receipt: MariaDBVarcharWidenReceipt, outcome: StructureOutcome?)] = [:]
-    private var mariaDBColumnConversionPlans: [String: (plan: StructurePlan, column: String, checkID: String, newVarcharLength: Int?)] = [:]
+    private var mariaDBColumnConversionPlans: [String: (plan: StructurePlan, column: String, checkID: String, targetType: StructureDataType?)] = [:]
     private var mariaDBColumnConversionExecutions: [String: MariaDBColumnConversionReceipt] = [:]
     private var mariaDBColumnConversionValidations: [String: StructureValidationOutcome] = [:]
     private var mariaDBNativeStorageAppendSupported = false
@@ -204,6 +205,7 @@ actor BackendClient {
     private var mariaDBRangeInteriorDropSupported = false
     private var mariaDBHashResizeSupported = false
     private var mariaDBHashCreateSupported = false
+    private var mariaDBListSupported = false
     private var mariaDBFiniteRangeLeases: [String: MariaDBFiniteRangeLease] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -460,6 +462,13 @@ actor BackendClient {
             (retainedStatus || sessionEngines[sessionId] == .mariadb)
     }
 
+    func supportsMariaDBList(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBListSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBListCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
     private func supportsMariaDBFiniteRangeScope(_ intent: StructurePhysicalIntent, session: String, retained: Bool = false) -> Bool {
         switch intent.kind {
         case structureMariaDBFiniteRangeCreateOperation: supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained)
@@ -469,6 +478,7 @@ actor BackendClient {
         case structureMariaDBRangeInteriorDropOperation: supportsMariaDBRangeInteriorDrop(sessionId: session, retainedStatus: retained)
         case structureMariaDBHashResizeOperation: supportsMariaDBHashResize(sessionId: session, retainedStatus: retained)
         case structureMariaDBHashCreateOperation: supportsMariaDBHashCreate(sessionId: session, retainedStatus: retained)
+        case structureMariaDBListCreateOperation, structureMariaDBListAppendOperation: supportsMariaDBList(sessionId: session, retainedStatus: retained)
         default: false
         }
     }
@@ -677,10 +687,21 @@ actor BackendClient {
             sessionCapabilities[sessionId]?.contains(structureMariaDBVarcharNarrowingCapability) == true
     }
 
+    func supportsMariaDBDecimalNarrowing(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBDecimalNarrowingSupported, let sessionId,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBDecimalNarrowingCapability) == true else { return false }
+        return retainedStatus || sessionEngines[sessionId] == .mariadb &&
+            sessionCapabilities[sessionId]?.contains(structureMariaDBDecimalNarrowingCapability) == true
+    }
+
     private func mariaDBColumnConversionPreview(_ command: BackendCommand) -> (StructureDraft, StructureBaseline)? {
         guard command.type == "structure.preview", let session = command.sessionId,
               let baseline = mariaDBStructureBaselines[session], command.structure?.baselineId?.utf8.elementsEqual(baseline.id.utf8) == true,
               let draft = command.structure?.draft, draft.allowDestructive == true else { return nil }
+        if draft.mariaDBDecimalNarrowing {
+            guard supportsMariaDBDecimalNarrowing(sessionId: session), draft.mariaDBDecimalNarrowingColumn(in: baseline) != nil else { return nil }
+            return (draft, baseline)
+        }
         if draft.mariaDBVarcharNarrowing {
             guard supportsMariaDBVarcharNarrowing(sessionId: session), draft.mariaDBVarcharNarrowingColumn(in: baseline) != nil else { return nil }
             return (draft, baseline)
@@ -697,6 +718,8 @@ actor BackendClient {
         switch reviewed.checkID {
         case mariaDBCharsetCheckID:
             guard supportsMariaDBCharset(sessionId: sessionId) else { return nil }
+        case mariaDBDecimalNarrowingCheckID:
+            guard supportsMariaDBDecimalNarrowing(sessionId: sessionId) else { return nil }
         case mariaDBVarcharNarrowingCheckID:
             guard supportsMariaDBVarcharNarrowing(sessionId: sessionId) else { return nil }
         case mariaDBIntegerNarrowingCheckID:
@@ -704,7 +727,7 @@ actor BackendClient {
         default: return nil
         }
         return .init(invocation: invocation, baseline: baseline, column: reviewed.column, checkID: reviewed.checkID,
-                     newVarcharLength: reviewed.newVarcharLength)
+                     targetType: reviewed.targetType)
     }
 
     private func supportsMariaDBSignedness(sessionId: String?, retainedStatus: Bool = false) -> Bool {
@@ -1239,6 +1262,10 @@ actor BackendClient {
                   command.insert == nil, command.sshTrust == nil else { throw BackendRequestError.invalidCommand }
         } else if command.explain != nil { throw BackendRequestError.invalidCommand }
         if command.type.hasPrefix("structure.") {
+            if command.structure?.observeMariaDBDecimalNarrowing == true,
+               !supportsMariaDBDecimalNarrowing(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
+            if command.structure?.draft?.mariaDBDecimalNarrowing == true,
+               mariaDBColumnConversionPreview(command) == nil { throw BackendRequestError.invalidCommand }
             if command.structure?.observeMariaDBVarcharNarrowing == true,
                !supportsMariaDBVarcharNarrowing(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
             if command.structure?.draft?.mariaDBVarcharNarrowing == true,
@@ -1791,6 +1818,7 @@ actor BackendClient {
             mariaDBIntegerNarrowingSupported = reply.capabilities?.contains(structureMariaDBIntegerNarrowingCapability) == true
             mariaDBCharsetSupported = reply.capabilities?.contains(structureMariaDBCharsetCapability) == true
             mariaDBVarcharWidenSupported = reply.capabilities?.contains(structureMariaDBVarcharWidenCapability) == true
+            mariaDBDecimalNarrowingSupported = reply.capabilities?.contains(structureMariaDBDecimalNarrowingCapability) == true
             mariaDBVarcharNarrowingSupported = reply.capabilities?.contains(structureMariaDBVarcharNarrowingCapability) == true
             mariaDBNativeStorageAppendSupported = reply.capabilities?.contains(structureMariaDBNativeStorageAppendCapability) == true
             mariaDBExplicitCreateSupported = reply.capabilities?.contains(structureMariaDBExplicitCreateEngineCapability) == true
@@ -1819,6 +1847,7 @@ actor BackendClient {
             mariaDBRangeInteriorDropSupported = reply.capabilities?.contains(structureMariaDBRangeInteriorDropCapability) == true
             mariaDBHashResizeSupported = reply.capabilities?.contains(structureMariaDBHashResizeCapability) == true
             mariaDBHashCreateSupported = reply.capabilities?.contains(structureMariaDBHashCreateCapability) == true
+            mariaDBListSupported = reply.capabilities?.contains(structureMariaDBListCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -1893,6 +1922,10 @@ actor BackendClient {
                 capabilities.contains(structureMariaDBIntegerNarrowingCapability) {
                 structureCapabilities.insert(structureMariaDBIntegerNarrowingCapability)
             }
+            if mariaDBDecimalNarrowingSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBDecimalNarrowingCapability) {
+                structureCapabilities.insert(structureMariaDBDecimalNarrowingCapability)
+            }
             if mariaDBVarcharNarrowingSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                 capabilities.contains(structureMariaDBVarcharNarrowingCapability) {
                 structureCapabilities.insert(structureMariaDBVarcharNarrowingCapability)
@@ -1956,6 +1989,10 @@ actor BackendClient {
             if mariaDBRangeInteriorDropSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                capabilities.contains(structureMariaDBRangeInteriorDropCapability) {
                 structureCapabilities.insert(structureMariaDBRangeInteriorDropCapability)
+            }
+            if mariaDBListSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBListCapability) {
+                structureCapabilities.insert(structureMariaDBListCapability)
             }
             if mariaDBHashResizeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                capabilities.contains(structureMariaDBHashResizeCapability) {
@@ -2213,13 +2250,13 @@ actor BackendClient {
             mariaDBColumnConversionPlans.removeValue(forKey: session)
             mariaDBColumnConversionValidations.removeValue(forKey: session)
             if command.structure?.observeMariaDBIntegerNarrowing == true || command.structure?.observeMariaDBCharset == true ||
-                command.structure?.observeMariaDBVarcharNarrowing == true, reply.type == "error" {
+                command.structure?.observeMariaDBVarcharNarrowing == true || command.structure?.observeMariaDBDecimalNarrowing == true, reply.type == "error" {
                 mariaDBStructureBaselines.removeValue(forKey: session)
             }
             if admission.columnConversionPreview, let plan = reply.structure?.plan, let draft = command.structure?.draft,
-               let column = (draft.mariaDBIntegerNarrowingChange ?? draft.mariaDBCharsetChange ?? draft.mariaDBVarcharNarrowingChange)?.name,
+               let column = (draft.mariaDBIntegerNarrowingChange ?? draft.mariaDBCharsetChange ?? draft.mariaDBVarcharNarrowingChange ?? draft.mariaDBDecimalNarrowingChange)?.name,
                let checkID = plan.validationChecks.first?.id {
-                mariaDBColumnConversionPlans[session] = (plan, column, checkID, draft.mariaDBVarcharNarrowingChange?.type?.length)
+                mariaDBColumnConversionPlans[session] = (plan, column, checkID, (draft.mariaDBVarcharNarrowingChange ?? draft.mariaDBDecimalNarrowingChange)?.type)
             }
         case "structure.validate":
             if let validation = reply.structure?.validation, let id = validation.checks.first?.id, isMariaDBColumnConversionCheck(id) {
@@ -2474,18 +2511,27 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
+        if let baseline = reply.structure?.baseline, baseline.hasMariaDBDecimalNarrowingEvidence {
+            guard command.type == "structure.load", command.structure?.observeMariaDBDecimalNarrowing == true,
+                  supportsMariaDBDecimalNarrowing(sessionId: command.sessionId), let target = command.structure?.target,
+                  baseline.target == .init(schema: target.schema, table: target.table, create: false),
+                  !baseline.mariaDBDecimalNarrowingColumns.isEmpty else { throw BackendTransportError(.invalidMessage) }
+        }
         if let baseline = reply.structure?.baseline, baseline.hasMariaDBVarcharNarrowingEvidence {
             guard command.type == "structure.load", command.structure?.observeMariaDBVarcharNarrowing == true,
                   supportsMariaDBVarcharNarrowing(sessionId: command.sessionId), let target = command.structure?.target,
                   baseline.target == .init(schema: target.schema, table: target.table, create: false),
                   !baseline.mariaDBVarcharNarrowingColumns.isEmpty else { throw BackendTransportError(.invalidMessage) }
         }
-        guard reply.structure?.outcome?.observed?.hasMariaDBVarcharNarrowingEvidence != true,
+        guard reply.structure?.outcome?.observed?.hasMariaDBDecimalNarrowingEvidence != true,
+              reply.structure?.outcome?.observed?.hasMariaDBVarcharNarrowingEvidence != true,
               reply.structure?.outcome?.observed?.hasMariaDBIntegerNarrowingEvidence != true,
               reply.structure?.outcome?.observed?.hasMariaDBCharsetEvidence != true else { throw BackendTransportError(.invalidMessage) }
         if let (draft, baseline) = mariaDBColumnConversionPreview(command) {
             let plan = reply.structure?.plan
-            let matches: Bool? = if draft.mariaDBVarcharNarrowing {
+            let matches: Bool? = if draft.mariaDBDecimalNarrowing {
+                plan?.matchesMariaDBDecimalNarrowing(draft, baseline: baseline)
+            } else if draft.mariaDBVarcharNarrowing {
                 plan?.matchesMariaDBVarcharNarrowing(draft, baseline: baseline)
             } else if draft.mariaDBCharsetChange != nil {
                 plan?.matchesMariaDBCharset(draft, baseline: baseline)
@@ -2503,7 +2549,8 @@ actor BackendClient {
         }
         let isStatus = command.type == "structure.status" && (supportsMariaDBIntegerNarrowing(sessionId: command.sessionId, retainedStatus: true) ||
             supportsMariaDBCharset(sessionId: command.sessionId, retainedStatus: true) ||
-            supportsMariaDBVarcharNarrowing(sessionId: command.sessionId, retainedStatus: true))
+            supportsMariaDBVarcharNarrowing(sessionId: command.sessionId, retainedStatus: true) ||
+            supportsMariaDBDecimalNarrowing(sessionId: command.sessionId, retainedStatus: true))
         if let validation = mariaDBColumnConversionInvocation(command.structure?.validation, sessionId: command.sessionId) {
             guard let report, report.planId.utf8.elementsEqual(validation.invocation.planId.utf8), report.digest == validation.invocation.digest,
                   report.executionId.utf8.elementsEqual(validation.invocation.executionId.utf8), report.checks.map(\.id) == [validation.checkID] else {
@@ -2660,6 +2707,9 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
+        if payload.mariaDBList != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBList(sessionId: session) else { throw BackendRequestError.invalidCommand }
+        }
         if payload.mariaDBHashResize != nil {
             guard command.type == "structure.physical.inspect", supportsMariaDBHashResize(sessionId: session) else {
                 throw BackendRequestError.invalidCommand
@@ -2679,6 +2729,7 @@ actor BackendClient {
             case structureMariaDBRangeInteriorDropOperation: source.admitsMariaDBRangeInteriorDropDraft(draft)
             case structureMariaDBHashResizeOperation: source.admitsMariaDBHashResizeDraft(draft)
             case structureMariaDBHashCreateOperation: source.admitsMariaDBHashCreateDraft(draft)
+            case structureMariaDBListCreateOperation, structureMariaDBListAppendOperation: source.admitsMariaDBListDraft(draft)
             case structureMariaDBFiniteRangeRemoveOperation: source.admitsMariaDBFiniteRangeRemoveDraft(draft)
             default: source.admitsMariaDBFiniteRangeDraft(draft)
             }
@@ -2722,6 +2773,12 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
+        if reply.inspection?.operations.contains(where: { $0 == structureMariaDBListCreateOperation || $0 == structureMariaDBListAppendOperation }) == true {
+            guard supportsMariaDBList(sessionId: session), command.structure?.physical?.mariaDBList == true,
+                  reply.inspection?.objects.first?.target == command.structure?.physical?.target else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         if reply.inspection?.operations.contains(structureMariaDBHashResizeOperation) == true {
             guard supportsMariaDBHashResize(sessionId: session), command.structure?.physical?.mariaDBHashResize == true else {
                 throw BackendTransportError(.invalidMessage)
@@ -2738,8 +2795,14 @@ actor BackendClient {
                   let planned = plan.objects.first else { throw BackendTransportError(.invalidMessage) }
             // Exact SQL, effect and plan shape were verified by PhysicalTransportAdmission.
             let kind = plan.draft.intent.kind
-            let sameSource = [structureMariaDBFiniteRangeCreateOperation, structureMariaDBHashCreateOperation].contains(kind)
-                ? planned.matchesMariaDBPartitionCreateInspection(source, kind: kind) : planned.matchesMariaDBFiniteRangeRemoveSource(source)
+            let sameSource = switch kind {
+            case structureMariaDBFiniteRangeCreateOperation, structureMariaDBHashCreateOperation, structureMariaDBListCreateOperation:
+                planned.matchesMariaDBPartitionCreateInspection(source, kind: kind)
+            case structureMariaDBListAppendOperation:
+                planned == source
+            default:
+                planned.matchesMariaDBFiniteRangeRemoveSource(source)
+            }
             guard sameSource else { throw BackendTransportError(.invalidMessage) }
             if retained && lease.plan != plan { throw BackendTransportError(.invalidMessage) }
             return
@@ -2755,7 +2818,8 @@ actor BackendClient {
                       receipt.accepts(reply, explicitObservation: command.type == "structure.physical.reconcile") else {
                     throw BackendTransportError(.invalidMessage)
                 }
-            } else if scopedDraft {
+            } else if scopedDraft || sessionEngines[session] == .mariadb &&
+                reply.outcome?.observed?.contains(where: { $0.partitionMethod == "list" }) == true {
                 throw BackendTransportError(.invalidMessage)
             }
         default:
@@ -2772,7 +2836,8 @@ actor BackendClient {
         case "structure.physical.inspect":
             let scoped = Set([structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation,
                               structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation,
-                              structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation])
+                              structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation,
+                              structureMariaDBListCreateOperation, structureMariaDBListAppendOperation])
             lease.operations = scoped.intersection(result?.inspection?.operations ?? [])
             lease.source = lease.operations.isEmpty ? nil : result?.inspection?.objects.first
         case "structure.physical.preview":
@@ -2826,7 +2891,7 @@ actor BackendClient {
         guard started, migrationAdmitted,
               reply.structure?.valid(for: reply.type) == true, reply.type == command.terminalType else { throw BackendTransportError(.invalidMessage) }
         if let migration = reply.structure?.migration,
-           ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBAutoIncrementEnableEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil || $0.mariaDBMixedRebuildAvailable != nil || $0.hasMariaDBIntegerNarrowingEvidence || $0.hasMariaDBCharsetEvidence || $0.hasMariaDBVarcharWidenEvidence || $0.hasMariaDBVarcharNarrowingEvidence || $0.mariaDBTimestampHistory != nil }) {
+           ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBAutoIncrementEnableEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil || $0.mariaDBMixedRebuildAvailable != nil || $0.hasMariaDBIntegerNarrowingEvidence || $0.hasMariaDBCharsetEvidence || $0.hasMariaDBVarcharWidenEvidence || $0.hasMariaDBVarcharNarrowingEvidence || $0.hasMariaDBDecimalNarrowingEvidence || $0.mariaDBTimestampHistory != nil }) {
             throw BackendTransportError(.invalidMessage)
         }
         if let plan = reply.structure?.migration?.plan, plan.engine == "mariadb",

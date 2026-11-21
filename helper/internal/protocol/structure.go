@@ -34,6 +34,7 @@ const StructureMariaDBSignednessCapability = "tableStructureMariaDBSignednessV1"
 const StructureMariaDBExplicitCreateEngineCapability = "tableStructureMariaDBExplicitCreateEngineV1"
 const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 const StructureMariaDBIntegerNarrowingCapability = "tableStructureMariaDBIntegerNarrowingV1"
+const StructureMariaDBDecimalNarrowingCapability = "tableStructureMariaDBDecimalNarrowingV1"
 const StructureMariaDBVarcharNarrowingCapability = "tableStructureMariaDBVarcharNarrowingV1"
 const StructureMariaDBVarcharWidenCapability = "tableStructureMariaDBVarcharWidenV1"
 
@@ -51,7 +52,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|observeMariaDBMixedRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|observeMariaDBVarcharNarrowing|reconcileMariaDBTimestampHistory|observeMariaDBTimestampHistoryAppend")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|observeMariaDBMixedRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|observeMariaDBVarcharNarrowing|observeMariaDBDecimalNarrowing|reconcileMariaDBTimestampHistory|observeMariaDBTimestampHistoryAppend")
 	if !ok {
 		return r, false
 	}
@@ -63,7 +64,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBMixedRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBAutoIncrementEnable", "observeMariaDBTimestampHistoryAppend"} {
+	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBMixedRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBDecimalNarrowing", "observeMariaDBAutoIncrementEnable", "observeMariaDBTimestampHistoryAppend"} {
 		if marker, present := fields[name]; present {
 			if string(marker) != "true" || command != "structure.load" {
 				return r, false
@@ -153,7 +154,7 @@ func structureAuthoredShape(fields map[string]json.RawMessage) bool {
 	return true
 }
 func structureDraftShape(raw json.RawMessage) bool {
-	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden|mariaDBVarcharNarrowing|mariaDBMixedRebuild|mariaDBTimestampHistoryAppend", "columns")
+	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden|mariaDBVarcharNarrowing|mariaDBDecimalNarrowing|mariaDBMixedRebuild|mariaDBTimestampHistoryAppend", "columns")
 	if !ok {
 		return false
 	}
@@ -174,8 +175,8 @@ func structureDraftShape(raw json.RawMessage) bool {
 			return false
 		}
 	}
-	if raw, present := f["mariaDBVarcharNarrowing"]; present {
-		if value != 4 || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+	for _, name := range []string{"mariaDBVarcharNarrowing", "mariaDBDecimalNarrowing"} {
+		if raw, present := f[name]; present && (value != 4 || !bytes.Equal(bytes.TrimSpace(raw), []byte("true"))) {
 			return false
 		}
 	}

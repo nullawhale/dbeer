@@ -1,0 +1,163 @@
+{
+  "legacy": {
+    "type": "structure.physical.inspect",
+    "requestId": "r",
+    "sessionId": "s",
+    "queryId": "q",
+    "structure": {
+      "physical": {
+        "target": {
+          "schema": "fixture",
+          "table": "sample",
+          "create": false
+        }
+      }
+    }
+  },
+  "valid": [
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "fixture",
+            "table": "sample",
+            "create": false
+          },
+          "mariaDBList": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "sample",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBListCreate",
+              "columns": [
+                "id"
+              ],
+              "definitions": [
+                {
+                  "name": "p_low",
+                  "bound": {
+                    "kind": "list",
+                    "values": [
+                      [
+                        {
+                          "kind": "integer",
+                          "value": "-9223372036854775808"
+                        }
+                      ],
+                      [
+                        {
+                          "kind": "integer",
+                          "value": "-7"
+                        }
+                      ]
+                    ]
+                  }
+                },
+                {
+                  "name": "p_mid",
+                  "bound": {
+                    "kind": "list",
+                    "values": [
+                      [
+                        {
+                          "kind": "integer",
+                          "value": "0"
+                        }
+                      ],
+                      [
+                        {
+                          "kind": "integer",
+                          "value": "7"
+                        }
+                      ],
+                      [
+                        {
+                          "kind": "integer",
+                          "value": "9223372036854775807"
+                        }
+                      ]
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "sample",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBListAppend",
+              "definitions": [
+                {
+                  "name": "p_future",
+                  "bound": {
+                    "kind": "list",
+                    "values": [
+                      [
+                        {
+                          "kind": "integer",
+                          "value": "42"
+                        }
+                      ],
+                      [
+                        {
+                          "kind": "integer",
+                          "value": "43"
+                        }
+                      ]
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "invalid": [
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"mariaDBList\":false}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"mariaDBList\":null}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"mariaDBList\":\"true\"}}}",
+    "{\"type\":\"structure.physical.status\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"mariaDBList\":true}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"intent\":{\"kind\":\"mariaDBListCreate\",\"columns\":[\"id\"],\"definitions\":[{\"name\":\"p_low\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"-9223372036854775808\"}],[{\"kind\":\"integer\",\"value\":\"-7\"}]]}},{\"name\":\"p_mid\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"0\"}],[{\"kind\":\"integer\",\"value\":\"7\"}],[{\"kind\":\"integer\",\"value\":\"9223372036854775807\"}]]}}],\"algorithm\":\"COPY\"}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"intent\":{\"kind\":\"mariaDBListAppend\",\"definitions\":[{\"name\":\"p_future\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"42\"}],[{\"kind\":\"integer\",\"value\":\"43\"}]]}}],\"columns\":[\"id\"]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"intent\":{\"kind\":\"mariaDBListCreate\",\"columns\":[\"id\"],\"definitions\":[{\"name\":\"p_low\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"0\"}]]}},{\"name\":\"P_LOW\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"1\"}]]}}]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"intent\":{\"kind\":\"mariaDBListCreate\",\"columns\":[\"id\"],\"definitions\":[{\"name\":\"p_low\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"-7\"}],[{\"kind\":\"integer\",\"value\":\"0\"}]]}},{\"name\":\"p_mid\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"0\"}],[{\"kind\":\"integer\",\"value\":\"1\"}]]}}]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"intent\":{\"kind\":\"mariaDBListAppend\",\"definitions\":[{\"name\":\"p_future\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"43\"}],[{\"kind\":\"integer\",\"value\":\"42\"}]]}}]}}}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"intent\":{\"kind\":\"mariaDBListAppend\",\"definitions\":[{\"name\":\"p_future\",\"bound\":{\"kind\":\"list\",\"values\":[[{\"kind\":\"integer\",\"value\":\"9223372036854775808\"}]]}}]}}}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"fixture\",\"table\":\"sample\",\"create\":false},\"mariaDBList\":true,\"mariaDBList\":true}}}"
+  ]
+}

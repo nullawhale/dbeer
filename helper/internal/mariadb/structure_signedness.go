@@ -48,6 +48,9 @@ func mariaDBConversionFailure(checkID string) string {
 	if checkID == mariaDBVarcharNarrowingCheck {
 		return "Existing non-NULL values exceed the target VARCHAR character length."
 	}
+	if checkID == mariaDBDecimalNarrowingCheck {
+		return "Existing values are outside the requested DECIMAL range or require fractional rounding."
+	}
 	return "Existing non-NULL values exceed the target signedness range."
 }
 
@@ -214,6 +217,8 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 		_, retained, _, err = mariaDBCharsetReview(b, *condition.Operation.Change)
 	} else if condition.MariaDBVarcharNarrowing {
 		_, retained, err = mariaDBVarcharNarrowingReview(b, *condition.Operation.Change)
+	} else if condition.MariaDBDecimalNarrowing {
+		_, retained, _, err = mariaDBDecimalNarrowingReview(b, *condition.Operation.Change)
 	} else {
 		_, retained, err = mariaDBIntegerConversionReview(b, *condition.Operation.Change)
 	}
@@ -222,8 +227,9 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 	}
 	narrowing := check.ID == mariaDBIntegerNarrowingCheck
 	varcharNarrowing := check.ID == mariaDBVarcharNarrowingCheck
-	identityBound := narrowing || varcharNarrowing || charset
-	if narrowing != condition.MariaDBIntegerNarrowing || varcharNarrowing != condition.MariaDBVarcharNarrowing ||
+	decimalNarrowing := check.ID == mariaDBDecimalNarrowingCheck
+	identityBound := narrowing || varcharNarrowing || decimalNarrowing || charset
+	if narrowing != condition.MariaDBIntegerNarrowing || varcharNarrowing != condition.MariaDBVarcharNarrowing || decimalNarrowing != condition.MariaDBDecimalNarrowing ||
 		identityBound && condition.NativeTargetID != b.NativeTargetID {
 		return []tableedit.ValidationResult{result}
 	}

@@ -341,7 +341,7 @@ extension StructureMigrationReply {
 
 
 extension StructureMigrationObject {
-    var valid: Bool { migrationID(id) && target.valid && target.reconcile == nil && draft.valid && !draft.mariaDBVarcharWiden && !draft.mariaDBVarcharNarrowing && !draft.mariaDBMixedRebuild && !draft.mariaDBTimestampHistoryAppend && after.count <= 16 && after.allSatisfy(migrationID) && Set(after).count == after.count && !after.contains(id) }
+    var valid: Bool { migrationID(id) && target.valid && target.reconcile == nil && draft.valid && !draft.mariaDBVarcharWiden && !draft.mariaDBVarcharNarrowing && !draft.mariaDBDecimalNarrowing && !draft.mariaDBMixedRebuild && !draft.mariaDBTimestampHistoryAppend && after.count <= 16 && after.allSatisfy(migrationID) && Set(after).count == after.count && !after.contains(id) }
 }
 extension StructureMigrationRepair {
     var valid: Bool {

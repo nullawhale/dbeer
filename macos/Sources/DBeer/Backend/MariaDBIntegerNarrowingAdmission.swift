@@ -67,14 +67,14 @@ final class MariaDBColumnConversionReceipt: Sendable {
     let checkID: String
     private let baseline: StructureBaseline
     private let column: String
-    private let newVarcharLength: Int?
+    private let targetType: StructureDataType?
 
-    init(invocation: StructureApply, baseline: StructureBaseline, column: String, checkID: String, newVarcharLength: Int? = nil) {
+    init(invocation: StructureApply, baseline: StructureBaseline, column: String, checkID: String, targetType: StructureDataType? = nil) {
         self.invocation = invocation
         self.baseline = baseline
         self.column = column
         self.checkID = checkID
-        self.newVarcharLength = newVarcharLength
+        self.targetType = targetType
     }
 
     func matches(_ outcome: StructureOutcome) -> Bool {
@@ -85,11 +85,15 @@ final class MariaDBColumnConversionReceipt: Sendable {
               outcome.refreshError == nil, observed.target == baseline.target, observed.engine == "mariadb", observed.advanced == nil,
               observed.columns.count == baseline.columns.count, observed.keys == baseline.keys, observed.indexes == baseline.indexes else { return false }
         if checkID == mariaDBCharsetCheckID && observed.fingerprint == baseline.fingerprint { return false }
-        if newVarcharLength != nil, observed.dependencyProof != true || observed.fingerprint == baseline.fingerprint { return false }
+        if targetType != nil, observed.dependencyProof != true || observed.fingerprint == baseline.fingerprint { return false }
         return zip(baseline.columns, observed.columns).allSatisfy { original, current in
             let selected = original.name.utf8.elementsEqual(column.utf8)
             var expectedType = original.nativeType
-            if selected, let newVarcharLength {
+            if selected, let targetType, let decimal = targetType.mariaDBDecimalNativeType {
+                expectedType = decimal
+                guard current.editableType?.mariaDBDecimalNativeType == decimal,
+                      current.unsigned != true, current.charset == nil, current.collation == nil else { return false }
+            } else if selected, let newVarcharLength = targetType?.length {
                 expectedType = "varchar(\(newVarcharLength))"
                 guard current.editableType == .init(kind: "varchar", length: newVarcharLength),
                       current.unsigned == nil, current.charset == nil, current.collation == nil else { return false }

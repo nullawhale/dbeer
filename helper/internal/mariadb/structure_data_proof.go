@@ -20,6 +20,11 @@ type mariaDBStructureRows struct {
 	counter, lastID *string
 }
 
+type mariaDBStructureProjection struct {
+	column, kind, expression string
+	warning                  error
+}
+
 // Apply-only exact duplicate-preserving evidence. Hexadecimal native scalars
 // retain NULL separately; additional native storage projections retain floating
 // and timestamp representations that ordinary display text cannot identify.
@@ -31,8 +36,8 @@ func (s *Session) captureMariaDBStructureRowsForPartition(b tableedit.Baseline, 
 	return s.captureMariaDBStructureRowsScoped(b, partition, rowLimit, byteLimit, nil, excluded...)
 }
 
-func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partition string, rowLimit, byteLimit int, encoding *mariaDBCharsetConversion, excluded ...string) (*mariaDBStructureRows, error) {
-	return s.captureMariaDBStructureRowsObserved(b, partition, rowLimit, byteLimit, encoding, false, excluded...)
+func (s *Session) captureMariaDBStructureRowsScoped(b tableedit.Baseline, partition string, rowLimit, byteLimit int, override *mariaDBStructureProjection, excluded ...string) (*mariaDBStructureRows, error) {
+	return s.captureMariaDBStructureRowsObserved(b, partition, rowLimit, byteLimit, override, false, excluded...)
 }
 
 func (s *Session) captureMariaDBTimestampHistoryRows(b tableedit.Baseline, excluded ...string) (*mariaDBStructureRows, error) {
@@ -42,7 +47,7 @@ func (s *Session) captureMariaDBTimestampHistoryRows(b tableedit.Baseline, exclu
 	return s.captureMariaDBStructureRowsObserved(b, "", 8192, 2<<20, nil, true, excluded...)
 }
 
-func (s *Session) captureMariaDBStructureRowsObserved(b tableedit.Baseline, partition string, rowLimit, byteLimit int, encoding *mariaDBCharsetConversion, history bool, excluded ...string) (proof *mariaDBStructureRows, err error) {
+func (s *Session) captureMariaDBStructureRowsObserved(b tableedit.Baseline, partition string, rowLimit, byteLimit int, override *mariaDBStructureProjection, history bool, excluded ...string) (proof *mariaDBStructureRows, err error) {
 	if b.Facts == nil || !b.Facts.Table.Columns.Complete || (b.Advanced != nil) != (partition != "" || history) {
 		return nil, tableedit.ErrUnsupported
 	}
@@ -67,13 +72,13 @@ func (s *Session) captureMariaDBStructureRowsObserved(b tableedit.Baseline, part
 	}
 	sort.Strings(proof.names)
 	projection := []string{}
-	if encoding != nil && (partition != "" || kinds[encoding.column] != "varchar") {
+	if override != nil && (partition != "" || kinds[override.column] != override.kind) {
 		return nil, tableedit.ErrUnsupported
 	}
 	for _, name := range proof.names {
 		expression := MariaDBStableProjection(name, kinds[name])
-		if encoding != nil && name == encoding.column {
-			expression = encoding.projection()
+		if override != nil && name == override.column {
+			expression = override.expression
 		}
 		projection = append(projection, "HEX(CAST("+expression+" AS BINARY))")
 	}
@@ -163,8 +168,8 @@ func (s *Session) captureMariaDBStructureRowsObserved(b tableedit.Baseline, part
 		if len(p) == 5 && p[0] == wire.EOF_HEADER {
 			drained = true
 			if p[1] != 0 || p[2] != 0 {
-				if encoding != nil {
-					return nil, errMariaDBCharsetValues
+				if override != nil {
+					return nil, override.warning
 				}
 				if history {
 					return nil, errMariaDBTimestampHistoryAppend

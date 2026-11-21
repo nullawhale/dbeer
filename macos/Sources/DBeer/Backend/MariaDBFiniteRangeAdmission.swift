@@ -15,7 +15,7 @@ extension StructurePhysicalIntent {
     var usesMariaDBFiniteRangeReceipt: Bool {
         kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBFiniteRangeRemoveOperation ||
             kind == structureMariaDBRangeTruncateOperation || kind == structureMariaDBRangeExchangeOperation ||
-            kind == structureMariaDBRangeInteriorDropOperation || kind == structureMariaDBHashResizeOperation || kind == structureMariaDBHashCreateOperation
+            kind == structureMariaDBRangeInteriorDropOperation || kind == structureMariaDBHashResizeOperation || kind == structureMariaDBHashCreateOperation || usesMariaDBListReceipt
     }
 
     var hasMariaDBFiniteRangeDefinition: Bool {
@@ -342,7 +342,9 @@ struct MariaDBFiniteRangeReceipt {
     func accepts(_ reply: StructurePhysicalReply, explicitObservation: Bool) -> Bool {
         guard reply.draft == plan.draft, let outcome = reply.outcome,
               outcome.executionId.utf8.elementsEqual(binding.executionId.utf8) else { return false }
-        if plan.draft.intent.kind == structureMariaDBRangeExchangeOperation {
+        if plan.draft.intent.usesMariaDBListReceipt {
+            guard plan.admitsMariaDBListOutcome(outcome) else { return false }
+        } else if plan.draft.intent.kind == structureMariaDBRangeExchangeOperation {
             guard plan.admitsMariaDBRangeExchangeOutcome(outcome) else { return false }
         } else if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation {
             guard plan.admitsMariaDBRangeTruncateOutcome(outcome) else { return false }

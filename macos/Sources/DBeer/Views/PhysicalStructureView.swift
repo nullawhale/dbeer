@@ -146,7 +146,7 @@ private struct PhysicalIntentEditor: View {
                     var selected = PhysicalStructureModel.emptyIntent(kind, engine: engine, schema: schema, storageDestination: storageDestination)
                     if kind == structureMariaDBRangeTailDropOperation || kind == structureMariaDBRangeTailSplitOperation {
                         selected.partitions = partitions.last.map { [$0] }
-                    } else if kind == structureMariaDBFiniteRangeCreateOperation {
+                    } else if kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBListCreateOperation {
                         selected.columns = finiteRangeKey.map { [$0] }
                     }
                     if kind == structureMariaDBRangeTailSplitOperation, let upper = mariaDBSplitUpperBound {
@@ -189,6 +189,9 @@ private struct PhysicalIntentEditor: View {
                         .font(.caption).appSecondaryText()
                 } else if intent.kind == structureMariaDBHashCreateOperation {
                     Text("MariaDB copies the existing table into default HASH partitions on its signed integer primary key. COPY replaces the original table identity and can block reads and writes.")
+                        .font(.caption).appSecondaryText()
+                } else if intent.usesMariaDBListReceipt {
+                    Text("Apply verifies the exact rows and keys under an exclusive WRITE lock.")
                         .font(.caption).appSecondaryText()
                 } else if intent.kind == structureMariaDBHashResizeOperation {
                     Text("MariaDB redistributes the existing rows and replaces the partition identities. Reads and writes can block while Apply verifies the result under an exclusive table write lock.")
@@ -276,6 +279,8 @@ private struct PhysicalIntentEditor: View {
             }
         } else if intent.kind == structureMariaDBFiniteRangeCreateOperation {
             finiteRangeDefinitions
+        } else if intent.usesMariaDBListReceipt {
+            listDefinitions
         } else if intent.definitions != nil { definitions }
         if [structureMariaDBHashResizeOperation, structureMariaDBHashCreateOperation].contains(intent.kind) {
             LabeledContent("Current partition count", value: String(partitions.count))
@@ -302,6 +307,36 @@ private struct PhysicalIntentEditor: View {
             StructureOrderedColumnsEditor(title: "Complete destination physical column order", options: columns.isEmpty ? nil : columns,
                 columns: Binding(get: { intent.columnOrder ?? [] }, set: { intent.columnOrder = $0 }))
             Text("COPY is explicit. Preview rejects any generated-column or AUTO_INCREMENT preservation rule it cannot prove.").font(.caption).appSecondaryText()
+        }
+    }
+    private var listDefinitions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let key = intent.columns?.first { LabeledContent("LIST primary key", value: key).textSelection(.enabled) }
+            ForEach((intent.definitions ?? []).indices, id: \.self) { index in
+                let definition = definitionBinding(index)
+                HStack {
+                    TextField("Partition name", text: definition.name).textFieldStyle(.roundedBorder)
+                    TextField("Signed keys, separated by commas", text: Binding(
+                        get: { (definition.wrappedValue.bound.values ?? []).compactMap { $0.first?.value }.joined(separator: ",") },
+                        set: { input in
+                            definition.wrappedValue.bound.values = input.split(separator: ",", omittingEmptySubsequences: false)
+                                .map { [.init(kind: "integer", value: $0.trimmingCharacters(in: .whitespaces))] }
+                        }
+                    )).textFieldStyle(.roundedBorder)
+                    if intent.kind == structureMariaDBListCreateOperation {
+                        ControlIconButton(systemName: "minus.circle") {
+                            if intent.definitions?.indices.contains(index) == true && (intent.definitions?.count ?? 0) > 2 {
+                                intent.definitions?.remove(at: index)
+                            }
+                        }.accessibilityLabel("Remove partition").disabled((intent.definitions?.count ?? 0) <= 2)
+                    }
+                }
+            }
+            if intent.kind == structureMariaDBListCreateOperation {
+                Button("Add Partition") {
+                    intent.definitions?.append(.init(name: "", bound: .init(kind: "list", values: [[.init(kind: "integer", value: "")]])))
+                }.controlHover().disabled((intent.definitions?.count ?? 0) >= 4)
+            }
         }
     }
     private var finiteRangeDefinitions: some View {

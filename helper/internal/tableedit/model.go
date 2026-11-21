@@ -69,7 +69,7 @@ func (t DataType) ValidForEngine(engine string) bool {
 	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
-	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBTimestampHistoryAppend || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBMixedRebuild) && engine != "mariadb" {
+	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBTimestampHistoryAppend || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBDecimalNarrowing || d.MariaDBMixedRebuild) && engine != "mariadb" {
 		return ErrUnsupported
 	}
 	if err := d.Validate(); err != nil {
@@ -122,6 +122,7 @@ func (c Column) Valid() bool {
 type Draft struct {
 	MariaDBTimestampHistoryAppend bool `json:"mariaDBTimestampHistoryAppend,omitempty"`
 
+	MariaDBDecimalNarrowing bool           `json:"mariaDBDecimalNarrowing,omitempty"`
 	MariaDBVarcharNarrowing bool           `json:"mariaDBVarcharNarrowing,omitempty"`
 	MariaDBMixedRebuild     bool           `json:"mariaDBMixedRebuild,omitempty"`
 	MariaDBVarcharWiden     bool           `json:"mariaDBVarcharWiden,omitempty"`
@@ -144,6 +145,8 @@ type Draft struct {
 func (d Draft) Valid() bool { return d.Validate() == nil }
 
 type ObservedColumn struct {
+	CandidateMariaDBDecimalNarrowing bool `json:"-"`
+	MariaDBDecimalNarrowingAvailable bool `json:"mariaDBDecimalNarrowingAvailable,omitempty"`
 	CandidateMariaDBVarcharNarrowing bool `json:"-"`
 	MariaDBVarcharNarrowingAvailable bool `json:"mariaDBVarcharNarrowingAvailable,omitempty"`
 
@@ -262,6 +265,7 @@ type Request struct {
 
 	ObserveMariaDBMixedRebuild bool `json:"observeMariaDBMixedRebuild,omitempty"`
 
+	ObserveMariaDBDecimalNarrowing bool `json:"observeMariaDBDecimalNarrowing,omitempty"`
 	ObserveMariaDBVarcharNarrowing bool `json:"observeMariaDBVarcharNarrowing,omitempty"`
 
 	ObserveMariaDBVarcharWiden bool `json:"observeMariaDBVarcharWiden,omitempty"`
@@ -301,7 +305,7 @@ func (r Request) Valid(command string) bool {
 	if r.ObserveMariaDBAutoIncrementEnable && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile) {
 		return false
 	}
-	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset || r.ObserveMariaDBVarcharWiden || r.ObserveMariaDBVarcharNarrowing || r.ObserveMariaDBMixedRebuild || r.ObserveMariaDBTimestampHistoryAppend) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
+	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset || r.ObserveMariaDBVarcharWiden || r.ObserveMariaDBVarcharNarrowing || r.ObserveMariaDBDecimalNarrowing || r.ObserveMariaDBMixedRebuild || r.ObserveMariaDBTimestampHistoryAppend) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
 		return false
 	}
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {
@@ -547,6 +551,10 @@ func (p *Plan) IsMariaDBVarcharNarrowing() bool {
 	return p != nil && len(p.Conditions) == 1 && p.Conditions[0].MariaDBVarcharNarrowing
 }
 
+func (p *Plan) IsMariaDBDecimalNarrowing() bool {
+	return p != nil && len(p.Conditions) == 1 && p.Conditions[0].MariaDBDecimalNarrowing
+}
+
 func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	p, e := s.Resolve(r)
 	if e != nil {
@@ -650,7 +658,7 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	mixedReorder := b.Engine == "mariadb" && len(p.Conditions) == 1 && p.Conditions[0].Operation.Kind == "reorder" && p.Conditions[0].MariaDBMixedRebuild
 	nativeRebuild := b.Engine == "mariadb" && len(p.Conditions) == 1 && (p.Conditions[0].Operation.Kind == "nativeRebuild" ||
 		mixedReorder || p.Conditions[0].MariaDBStoredAppend || p.IsMariaDBAutoIncrementEnable() || p.IsMariaDBCharsetConversion())
-	narrowing := p.IsMariaDBIntegerNarrowing() || p.IsMariaDBVarcharNarrowing()
+	narrowing := p.IsMariaDBIntegerNarrowing() || p.IsMariaDBVarcharNarrowing() || p.IsMariaDBDecimalNarrowing()
 	if storageEngine != "" || nativeRebuild || narrowing || timestampHistory {
 		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
 			fresh := *executions[0].Observation

@@ -24,6 +24,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
     static let mariaDBTimestampHistoryFormatVersion = 8
     static let mariaDBVarcharWidenFormatVersion = 9
     static let mariaDBMixedRebuildFormatVersion = 10
+    static let mariaDBDecimalNarrowingFormatVersion = 14
     static let mariaDBVarcharNarrowingFormatVersion = 11
     static let mariaDBMixedReorderFormatVersion = 12
     static let mariaDBTimestampHistoryAppendFormatVersion = 13
@@ -37,6 +38,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         formatVersion = draft.mariaDBTimestampHistoryAppend ? Self.mariaDBTimestampHistoryAppendFormatVersion :
             draft.isMariaDBMixedReorder ? Self.mariaDBMixedReorderFormatVersion :
             draft.mariaDBMixedRebuild ? Self.mariaDBMixedRebuildFormatVersion :
+            draft.mariaDBDecimalNarrowing ? Self.mariaDBDecimalNarrowingFormatVersion :
             draft.mariaDBVarcharNarrowing ? Self.mariaDBVarcharNarrowingFormatVersion :
             draft.mariaDBVarcharWiden ? Self.mariaDBVarcharWidenFormatVersion :
             draft.mariaDBTimestampHistory ? Self.mariaDBTimestampHistoryFormatVersion :
@@ -63,7 +65,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let version = try values.decode(Int.self, forKey: .formatVersion)
         guard [1, 2, 3, 4, Self.currentFormatVersion, Self.mariaDBExplicitCreateFormatVersion, Self.mariaDBNativeStorageAppendFormatVersion, Self.mariaDBTimestampHistoryFormatVersion,
-               Self.mariaDBVarcharWidenFormatVersion, Self.mariaDBMixedRebuildFormatVersion, Self.mariaDBVarcharNarrowingFormatVersion, Self.mariaDBMixedReorderFormatVersion, Self.mariaDBTimestampHistoryAppendFormatVersion].contains(version) else {
+               Self.mariaDBVarcharWidenFormatVersion, Self.mariaDBMixedRebuildFormatVersion, Self.mariaDBVarcharNarrowingFormatVersion, Self.mariaDBMixedReorderFormatVersion, Self.mariaDBTimestampHistoryAppendFormatVersion, Self.mariaDBDecimalNarrowingFormatVersion].contains(version) else {
             throw StructureDraftFileError.invalidDocument
         }
         let target = try values.decode(StructureTarget.self, forKey: .target)
@@ -84,6 +86,9 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
             throw StructureDraftFileError.invalidDocument
         }
         guard (version == Self.mariaDBVarcharWidenFormatVersion) == draft.mariaDBVarcharWiden else {
+            throw StructureDraftFileError.invalidDocument
+        }
+        guard (version == Self.mariaDBDecimalNarrowingFormatVersion) == draft.mariaDBDecimalNarrowing else {
             throw StructureDraftFileError.invalidDocument
         }
         guard (version == Self.mariaDBVarcharNarrowingFormatVersion) == draft.mariaDBVarcharNarrowing else {
@@ -135,6 +140,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
               (draft.columnOrder ?? []).allSatisfy(Self.name) else { return false }
         guard draft.mariaDBCreateEngine == nil || (engine == .mariadb && target.create && draft.hasMariaDBExplicitCreateShape) else { return false }
         guard !draft.mariaDBTimestampHistory || (engine == .mariadb && target.create && draft.hasMariaDBTimestampHistoryShape) else { return false }
+        guard !draft.mariaDBDecimalNarrowing || (engine == .mariadb && !target.create && draft.mariaDBDecimalNarrowingChange != nil) else { return false }
         guard !draft.mariaDBVarcharNarrowing || (engine == .mariadb && !target.create && draft.mariaDBVarcharNarrowingChange != nil) else { return false }
         guard !draft.mariaDBVarcharWiden || (engine == .mariadb && !target.create && draft.mariaDBVarcharWidenChange != nil) else { return false }
         guard !draft.mariaDBTimestampHistoryAppend || (engine == .mariadb && !target.create && draft.mariaDBTimestampHistoryAppendColumn != nil) else { return false }

@@ -99,7 +99,7 @@ func TestMariaDBRangeInteriorDropFramedManagerLive(t *testing.T) {
 	}
 	inspect := func() tableedit.PhysicalObject {
 		t.Helper()
-		r := run(owner, physical("inspect", tableedit.PhysicalRequest{Target: &target, MariaDBRangeInteriorDrop: &opt}))
+		r := run(owner, physical("inspect", tableedit.PhysicalRequest{Target: &target, MariaDBRangeInteriorDrop: &opt, MariaDBList: &opt}))
 		if r.Structure == nil || r.Structure.Physical.Inspection == nil ||
 			!slices.Equal(r.Structure.Physical.Inspection.Operations, []string{kind}) {
 			t.Fatal("the scoped source could not be inspected")

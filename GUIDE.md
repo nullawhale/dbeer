@@ -48,13 +48,13 @@ reviewed changes connection verifies the source server identity and checks the
 original row under lock. A key-only projection can open its source row. For
 types that need additional storage evidence, use the table grid.
 
-Explain uses native JSON for SELECT, INSERT, UPDATE and DELETE. Estimate leaves
-the target rows unchanged. The server can refuse INSERT Estimate on a read-only
-session with SQLSTATE `25006`. Analyze requires a separate review and reports a
-committed, transaction-pending or unknown outcome. Native timing/counters retain their MariaDB meanings. Monitoring uses a
-separate owner. Tuning keeps the ordinary-table complete-visibility guard and can
-review a SELECT-only `SET STATEMENT optimizer_switch` trial with exact original
-context and restoration checks. It does not become a generic settings editor.
+[Visual execution plans](#visual-execution-plans) use native MariaDB JSON.
+See [data-changing Analyze](#data-changing-explain-and-analyze) for write
+effects and [advanced metrics](#advanced-plan-metrics) for timing and counters.
+Monitoring uses a separate owner. Tuning keeps the ordinary-table
+complete-visibility guard and can review a SELECT-only
+`SET STATEMENT optimizer_switch` trial with exact original context and
+restoration checks.
 
 Ordinary permanent InnoDB V1/V2/V3 table authoring includes create/append,
 defaults, nullability, guarded lossless widening, and supported keys/indexes.
@@ -308,6 +308,14 @@ verifies exact row placement within the 8,192-row and 2 MiB proof limits.
 After a lost acknowledgement, an explicit catalog read on the original owner
 can show the current layout while preserving the original outcome.
 
+Choose **Create finite LIST partitions** for an eligible ordinary InnoDB table
+with a single signed `INT` or `BIGINT` primary key. Supply two through four
+named partitions with at most eight distinct integer keys per partition. Each
+existing row must match its reviewed group before COPY. **Add empty LIST partition**
+adds one disjoint group within the same limits. Apply holds an exclusive write
+lock and checks the exact row groups and native identities. Adding a group keeps
+the original partition identities and leaves the new partition empty.
+
 The structure editor can move one visible non-primary numeric column within
 an eligible ordinary InnoDB table containing numeric columns. The plan uses
 the column's captured definition and an explicit `FORCE, ALGORITHM=INPLACE`
@@ -333,6 +341,15 @@ Reorder a binary column moves one visible, unindexed `VARBINARY` column in
 an eligible mixed InnoDB table. Preview shows its existing definition and
 exact destination. Apply holds the write lock through the native rebuild and
 checks the new native identity, target order, retained definitions and exact rows.
+
+Narrow DECIMAL reviews one independent nullable signed DECIMAL with
+`DEFAULT NULL` on an eligible, explicitly DYNAMIC InnoDB table. Reduce the
+integral range or fractional scale without widening either limit. MariaDB can
+round even in strict mode. A separately approved read-only check counts values
+that would exceed the target range or require rounding. Apply repeats the
+check under the original owner's write lock before sending COPY, then verifies
+the rebuilt table and exact retained values. The rebuild can block other
+readers and writers. Future writes follow the reviewed precision and scale.
 
 Shorten VARCHAR reviews one independent `utf8mb4_bin` column with `DEFAULT NULL`
 on eligible DYNAMIC InnoDB. The original declared length must be between 2 and
@@ -947,20 +964,21 @@ relationships and cannot run SQL, edit result grids or export query results.
 
 ## Visual execution plans
 
-In a PostgreSQL or Oracle MySQL SQL tab, choose **Query → Explain** for the
-selection or current statement. **Explain Analyze…** is a separate action that
-executes the query after reviewing the exact helper-generated SQL and target.
-It can consume resources and have side effects; no automatic transaction or
-rollback is added. Supported servers are PostgreSQL 14+ and recognized Oracle
-MySQL 5.7+ for estimated plans and 8.0.18+ for Analyze; unknown vendors and
+In a PostgreSQL, Oracle MySQL or MariaDB SQL tab, choose **Query → Explain** for
+the selection or current statement. **Query → Explain Analyze…** is a separate
+action that executes the reviewed SQL on the selected session and can have side
+effects. DBeer keeps the session's transaction context for that execution.
+Supported servers are PostgreSQL 14+ and recognized Oracle MySQL 5.7+ for
+estimated plans and 8.0.18+ for Analyze. MariaDB uses native JSON on verified
+10.11 sessions from 10.11.9 and 11.4 sessions from 11.4.3. Unknown vendors and
 unsupported versions show a reason.
 
 **Execution Plan** keeps an expandable tree, selected-operation details, up to
-three expensive operations and selectable/copyable **Raw Plan** output alongside
-the last ordinary query result. Ranking uses inclusive planner cost or measured
-time × loops, with an explicit estimated-cost fallback. Parent and child values
-overlap; work estimates are not wall time. Missing metrics and never-executed
-operations remain explicit. A source or profile change marks the retained plan
+three expensive operations and copyable **Raw Output** alongside the last
+ordinary query result. Ranking uses the reported inclusive total time, or
+per-invocation timing multiplied by loops. An estimated-cost fallback is
+labelled when available. Inclusive parent and child work can overlap. Missing
+metrics and never-executed operations remain explicit. A source or profile change marks the retained plan
 as belonging to an earlier query. Viewing a plan never runs SQL.
 
 Each request accepts one unwrapped SELECT, INSERT, UPDATE, DELETE or supported
@@ -976,24 +994,25 @@ plan is held by its SQL tab. **Save Plan…** explicitly creates a local artifac
 ### Data-changing Explain and Analyze
 
 Estimated Explain plans INSERT, UPDATE and DELETE without executing the outer
-DML. Planning can still evaluate routines: MySQL derived-table optimization can
+DML. Planning can still evaluate routines. MySQL derived-table optimization can
 invoke stored functions that change other data. Unknown or known-side-effect
-routines retain exact review and readonly rejection, including in development
-profiles. The original SQL is never rewritten to bypass this policy.
+routines retain exact review and read-only rejection, including in development
+profiles. A read-only MariaDB session can refuse estimated INSERT with SQLSTATE
+`25006`. DBeer reports the refusal and preserves the original SQL and the
+session's read-only state.
 PostgreSQL also supports data-modifying WITH bodies, including a SELECT whose
-CTE changes data. SQLite offers estimated EQP only; simple writes may return no
-scan operations. MariaDB, MySQL and SQLite do not support data-modifying CTE bodies.
+CTE changes data. SQLite offers estimated EQP only and may report no scan
+operations for simple writes. MySQL and SQLite refuse data-modifying CTE bodies.
 
-Analyze executes the exact reviewed diagnostic and typed values once. PostgreSQL
-actually performs the target INSERT, UPDATE, DELETE or data-changing CTE.
-It requires write access and a separate confirmation, even in a development
-profile. The review binds the source selection, target document/profile/session,
-options, values and current transaction state. A changed state requires another
-review. PostgreSQL 14+ supports INSERT, UPDATE, DELETE and data-changing CTEs.
-The supported MariaDB series execute INSERT, UPDATE and DELETE during Analyze.
-A read CTE may feed INSERT SELECT after the INSERT INTO target, or appear in a
-read subquery. The supported MariaDB releases reject a leading WITH before a
-top-level write.
+Actual DML Analyze requires write access and a separate confirmation, even in a
+development profile. The review binds the exact diagnostic and typed values to
+the source selection, target document, profile and session, options and current
+transaction state. A changed state requires another review. PostgreSQL 14+
+executes the target INSERT, UPDATE, DELETE or data-changing CTE. The supported
+MariaDB series execute the target INSERT, UPDATE and DELETE once. A read CTE may
+follow the INSERT INTO target as the source of INSERT SELECT, or appear in a
+read subquery. Both supported series refuse a leading WITH before a top-level
+write and CTE bodies that perform writes.
 Oracle MySQL 8.0.18+ supports runtime iterator Analyze only for explicit multi-table
 UPDATE and DELETE forms; the server suppresses their target row modifications.
 It can still execute predicates/routines, acquire locks or cause external effects,
@@ -1018,12 +1037,14 @@ Sequences, nontransactional tables, triggers and external effects may persist
 even after a user rollback. DBeer does not promise that rollback undoes every
 effect. An error can also leave a transaction failed, requiring user recovery.
 
-Execution completion and persistence are separate facts. A confirmed completed
-statement remains completed if later connection cleanup fails; persistence stays
-unknown without the final transaction acknowledgement. Losing acknowledgement
-never becomes proof of rollback or commit. No retry, format fallback or reconnect
-reruns Analyze. Plan-node output rows, including ModifyTable output, are not an
-affected-row count; DML affected rows remain explicitly unreported.
+The plan reports execution completion and persistence separately. A confirmed
+statement stays completed if later connection cleanup fails. If the final
+transaction acknowledgement is missing, persistence remains unknown. If the
+execution acknowledgement itself is lost, the execution outcome stays unknown
+and calls for a separate database check before another write. Analyze runs once
+and retains the original evidence through any later observation. Plan-node output
+rows, including ModifyTable output, describe the plan nodes. DML affected rows
+remain unreported.
 
 ### Advanced plan metrics
 
@@ -1041,8 +1062,17 @@ only when their bases and measured loops are compatible. Zero rows and zero
 time remain measured zeros; a zero denominator does not become an infinite
 ratio. Parallel plans and potentially partial inputs beneath LIMIT, merge joins
 or early-stopping joins are labelled explicitly and do not receive a confident
-row-estimate error badge. MySQL JSON v1 logical/access estimates do not become
-iterator output measurements.
+row-estimate error badge. MySQL JSON v1 logical/access estimates retain their original basis.
+
+MariaDB reports actual rows per invocation, loop counts and inclusive total time
+across loops when those values are available. Use the total directly in
+**Inclusive time**. Select a table operation to see InnoDB page access, update,
+read and prefetch counts, read time and old row versions read when the server
+reports engine statistics. MariaDB omits zero members from a reported
+`r_engine_stats` object, so those members display as zero. An absent object
+leaves these counters unavailable. Logical nodes and unproven row comparisons
+stay labelled separately. The current native capture leaves exclusive time and
+worker or JIT breakdowns unavailable.
 
 PostgreSQL details show reported buffer blocks, I/O time, WAL, planned/launched
 workers and individual worker observations. Buffer counts and I/O time include
@@ -1067,6 +1097,10 @@ parallel, materialization or otherwise overlapping child measurements from a
 parent.
 
 ### Explain collection options
+
+MariaDB uses its native JSON format for Explain and Analyze. If the helper
+cannot normalize the response, **Raw Output** retains the captured JSON within
+the response limits and keeps the original execution status.
 
 After choosing the target SQL tab, review collection options supported by that
 physical server. PostgreSQL 14+ offers BUFFERS and SETTINGS for estimated and
@@ -1100,8 +1134,9 @@ TREE or configure the session explicitly when JSON v1 is selected. The
 [Oracle optimizer format description](https://dev.mysql.com/blog-archive/new-json-format-for-explain/)
 and [8.3 implementation](https://github.com/mysql/mysql-server/blob/mysql-8.3.0/sql/opt_explain.cc)
 document the JSON v2 Analyze path. Format is selected before execution. The
-captured response is decoded in place; an unfamiliar or oversized response keeps
-Raw Plan and the known completion state without another Analyze execution.
+captured response is decoded in place. An unfamiliar or oversized response
+retains captured **Raw Output** and the known completion state from the same
+Analyze execution.
 Saved plans preserve requested options and the observed format for offline use.
 
 ### Engine diagnostics

@@ -13,6 +13,7 @@ const StructureMariaDBStorageConversionCapability = "tableStructureMariaDBStorag
 const StructureMariaDBRangeTruncateCapability = "tableStructureMariaDBRangeTruncateV1"
 const StructureMariaDBRangeExchangeCapability = "tableStructureMariaDBRangeExchangeV1"
 const StructureMariaDBRangeInteriorDropCapability = "tableStructureMariaDBRangeInteriorDropV1"
+const StructureMariaDBListCapability = "tableStructureMariaDBListV1"
 const StructureMariaDBHashResizeCapability = "tableStructureMariaDBHashResizeV1"
 const StructureMariaDBHashCreateCapability = "tableStructureMariaDBHashCreateV1"
 const StructureMariaDBRangeTailSplitCapability = "tableStructureMariaDBRangeTailSplitV1"
@@ -28,7 +29,7 @@ func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, b
 	if !ok {
 		return r, false
 	}
-	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit|mariaDBFiniteRangeCreate|mariaDBFiniteRangeRemove|mariaDBRangeTruncate|mariaDBRangeExchange|mariaDBRangeInteriorDrop|mariaDBHashResize|mariaDBHashCreate")
+	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit|mariaDBFiniteRangeCreate|mariaDBFiniteRangeRemove|mariaDBRangeTruncate|mariaDBRangeExchange|mariaDBRangeInteriorDrop|mariaDBHashResize|mariaDBHashCreate|mariaDBList")
 	if !ok {
 		return r, false
 	}
@@ -87,6 +88,12 @@ func physicalIntentShape(raw json.RawMessage) bool {
 	case "exchangePartition":
 		allowed += "|child|partitions|algorithm|lock"
 		required = append(required, "child", "partitions", "algorithm", "lock")
+	case tableedit.MariaDBListCreateOperation:
+		allowed += "|columns|definitions"
+		required = append(required, "columns", "definitions")
+	case tableedit.MariaDBListAppendOperation:
+		allowed += "|definitions"
+		required = append(required, "definitions")
 	case tableedit.MariaDBHashResizeOperation, tableedit.MariaDBHashCreateOperation:
 		allowed += "|count"
 		required = append(required, "count")

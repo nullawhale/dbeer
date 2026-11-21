@@ -102,6 +102,10 @@ extension ApplicationWorkspace {
                 guard let client = lease.client else { return false }
                 return await client.supportsMariaDBHashCreate(sessionId: session)
             },
+            supportsListInspection: { session in
+                guard let client = lease.client else { return false }
+                return await client.supportsMariaDBList(sessionId: session)
+            },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }
     func closePhysicalStructure() async {

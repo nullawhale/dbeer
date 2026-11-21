@@ -276,15 +276,16 @@ type owner struct {
 	mariaDBRangeInteriorDropSource      *tableedit.PhysicalObject
 	mariaDBHashCreateSource             *tableedit.PhysicalObject
 	mariaDBHashResizeSource             *tableedit.PhysicalObject
+	mariaDBListSource                   *tableedit.PhysicalObject
 	mariaDBNativeStorageAppendLoaded    bool
 	mariaDBTimestampHistoryAppendLoaded bool
-
-	mariaDBMixedRebuildLoaded        bool
-	mariaDBVarcharWidenLoaded        bool
-	mariaDBVarcharNarrowingLoaded    bool
-	mariaDBCharsetLoaded             bool
-	mariaDBIntegerNarrowingLoaded    bool
-	mariaDBAutoIncrementEnableLoaded bool
+	mariaDBMixedRebuildLoaded           bool
+	mariaDBVarcharWidenLoaded           bool
+	mariaDBVarcharNarrowingLoaded       bool
+	mariaDBDecimalNarrowingLoaded       bool
+	mariaDBCharsetLoaded                bool
+	mariaDBIntegerNarrowingLoaded       bool
+	mariaDBAutoIncrementEnableLoaded    bool
 
 	metadata           catalogmetadata.Store
 	structure          tableedit.Store
@@ -616,7 +617,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if !owner.structureOnly {
 						response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
-							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability || capability == protocol.StructureMariaDBCharsetCapability || capability == protocol.StructureMariaDBVarcharWidenCapability || capability == protocol.StructureMariaDBVarcharNarrowingCapability || capability == protocol.StructureMariaDBMixedRebuildCapability || capability == protocol.StructureMariaDBMixedReorderCapability || capability == protocol.StructureMariaDBStorageConversionCapability || capability == protocol.StructureMariaDBHashResizeCapability || capability == protocol.StructureMariaDBTimestampHistoryAppendCapability || capability == protocol.StructureMariaDBHashCreateCapability
+							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability || capability == protocol.StructureMariaDBCharsetCapability || capability == protocol.StructureMariaDBVarcharWidenCapability || capability == protocol.StructureMariaDBVarcharNarrowingCapability || capability == protocol.StructureMariaDBDecimalNarrowingCapability || capability == protocol.StructureMariaDBMixedRebuildCapability || capability == protocol.StructureMariaDBMixedReorderCapability || capability == protocol.StructureMariaDBStorageConversionCapability || capability == protocol.StructureMariaDBHashResizeCapability || capability == protocol.StructureMariaDBTimestampHistoryAppendCapability || capability == protocol.StructureMariaDBHashCreateCapability || capability == protocol.StructureMariaDBListCapability
 						})
 					}
 					if support, ok := physical.(tableedit.AdvancedKindsAdapter); !ok || !support.SupportsAdvancedKinds() {

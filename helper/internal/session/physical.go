@@ -47,6 +47,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBRangeInteriorDropSource = nil
 		o.mariaDBHashResizeSource = nil
 		o.mariaDBHashCreateSource = nil
+		o.mariaDBListSource = nil
 		inspector, ok := a.(tableedit.PhysicalInspector)
 		if !ok {
 			return reject("Physical catalog inspection is unavailable.")
@@ -57,7 +58,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			SplitTail: request.MariaDBRangeTailSplit != nil, StorageConversion: request.MariaDBStorageConversion != nil,
 			FiniteRangeCreate: request.MariaDBFiniteRangeCreate != nil, FiniteRangeRemove: request.MariaDBFiniteRangeRemove != nil,
 			TruncateRange: request.MariaDBRangeTruncate != nil, ExchangeRange: request.MariaDBRangeExchange != nil,
-			DropInteriorRange: request.MariaDBRangeInteriorDrop != nil, ResizeHash: request.MariaDBHashResize != nil, CreateHash: request.MariaDBHashCreate != nil,
+			DropInteriorRange: request.MariaDBRangeInteriorDrop != nil, ResizeHash: request.MariaDBHashResize != nil, CreateHash: request.MariaDBHashCreate != nil, List: request.MariaDBList != nil,
 		}
 		if options != (tableedit.MariaDBPhysicalInspectionOptions{}) {
 			if !mariaDB {
@@ -87,6 +88,12 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 				slices.Contains(inspection.Operations, tableedit.MariaDBHashResizeOperation) {
 				source := inspection.Objects[0]
 				o.mariaDBHashResizeSource = &source
+			}
+			if options.List && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
+				(slices.Contains(inspection.Operations, tableedit.MariaDBListCreateOperation) ||
+					slices.Contains(inspection.Operations, tableedit.MariaDBListAppendOperation)) {
+				source := inspection.Objects[0]
+				o.mariaDBListSource = &source
 			}
 			if options.DropInteriorRange && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
 				slices.Contains(inspection.Operations, tableedit.MariaDBRangeInteriorDropOperation) {
@@ -142,6 +149,13 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		if createHash && (!mariaDB || createSource == nil || createSource.Target != draft.Target || createSource.MariaDBHashCreateColumn == "") {
 			return reject("Inspect the exact ordinary InnoDB target on this owner before reviewing initial HASH conversion.")
 		}
+		list := draft.Intent.Kind == tableedit.MariaDBListCreateOperation || draft.Intent.Kind == tableedit.MariaDBListAppendOperation
+		listSource := o.mariaDBListSource
+		if list && (!mariaDB || listSource == nil || listSource.Target != draft.Target ||
+			draft.Intent.Kind == tableedit.MariaDBListCreateOperation && listSource.MariaDBFiniteRangeColumn != draft.Intent.Columns[0] ||
+			draft.Intent.Kind == tableedit.MariaDBListAppendOperation && listSource.PartitionMethod != "list") {
+			return reject("Inspect the exact ordinary or LIST table with the scoped MariaDB option before Preview.")
+		}
 		resize := draft.Intent.Kind == tableedit.MariaDBHashResizeOperation
 		hashSource := o.mariaDBHashResizeSource
 		if resize && (!mariaDB || hashSource == nil || hashSource.Target != draft.Target) {
@@ -193,6 +207,15 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			o.physicalDDL.Close()
 			return reject("The original ordinary InnoDB target changed. Inspect it again before reviewing initial HASH conversion.")
 		}
+		if e == nil && list && (reply.Plan == nil || len(reply.Plan.Objects) != 1 ||
+			reply.Plan.Objects[0].Target != draft.Target || reply.Plan.Objects[0].Identity != listSource.Identity ||
+			reply.Plan.Objects[0].Fingerprint != listSource.Fingerprint ||
+			reply.Plan.Objects[0].MariaDBFiniteRangeColumn != listSource.MariaDBFiniteRangeColumn ||
+			reply.Plan.Objects[0].PartitionMethod != listSource.PartitionMethod) {
+			o.mariaDBListSource = nil
+			o.physicalDDL.Close()
+			return reject("The inspected LIST source changed. Inspect it again before Preview.")
+		}
 		if e == nil && resize && (reply.Plan == nil || len(reply.Plan.Objects) != 1 ||
 			reply.Plan.Objects[0].Target != draft.Target || reply.Plan.Objects[0].Identity != hashSource.Identity ||
 			reply.Plan.Objects[0].Fingerprint != hashSource.Fingerprint) {
@@ -240,6 +263,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBRangeInteriorDropSource = nil
 		o.mariaDBHashResizeSource = nil
 		o.mariaDBHashCreateSource = nil
+		o.mariaDBListSource = nil
 		reply = o.physicalDDL.Status()
 	default:
 		return reject("Unknown physical request.")

@@ -64,7 +64,7 @@ import Testing
 
         var combined = inspection
         combined.objects[0].mariaDBFiniteRangeColumn = "id"
-        combined.operations.append(structureMariaDBFiniteRangeCreateOperation)
+        combined.operations = ["onlineIndex", structureMariaDBFiniteRangeCreateOperation, structureMariaDBListCreateOperation, op]
         #expect(combined.valid && source.matchesMariaDBPartitionCreateInspection(combined.objects[0], kind: op))
         combined.operations.removeLast()
         #expect(!combined.valid)

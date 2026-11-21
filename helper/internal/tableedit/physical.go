@@ -24,6 +24,8 @@ const MariaDBFiniteRangeRemoveOperation = "mariaDBFiniteRangeRemove"
 const MariaDBRangeExchangeOperation = "mariaDBRangeExchange"
 const MariaDBHashResizeOperation = "mariaDBHashResize"
 const MariaDBHashCreateOperation = "mariaDBHashCreate"
+const MariaDBListCreateOperation = "mariaDBListCreate"
+const MariaDBListAppendOperation = "mariaDBListAppend"
 
 var mariaDBRangeTailName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
 
@@ -128,7 +130,7 @@ func physicalNames(names []string, limit int) bool {
 	return true
 }
 func (x PhysicalIntent) Valid() bool {
-	if x.Kind != "partitionTable" && x.Kind != MariaDBFiniteRangeCreateOperation && (x.Method != "" || len(x.Columns) > 0) {
+	if x.Kind != "partitionTable" && x.Kind != MariaDBFiniteRangeCreateOperation && x.Kind != MariaDBListCreateOperation && (x.Method != "" || len(x.Columns) > 0) {
 		return false
 	}
 	if x.Child != nil && (!x.Child.Valid() || x.Child.Create || x.Child.Reconcile) || x.Bound != nil && !x.Bound.Valid() || len(x.Partitions) > 128 || len(x.Definitions) > 128 {
@@ -176,6 +178,8 @@ func (x PhysicalIntent) Valid() bool {
 		return x.Child != nil && x.Bound == nil && x.Index == nil && x.Engine == "" && x.Algorithm == "" && x.Lock == "" && len(x.Partitions)+len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && (x.Kind != "finalizePartition" || !x.Concurrent)
 	case "dropPartition", "truncatePartition":
 		return (x.Child != nil && len(x.Partitions) == 0 || x.Child == nil && len(x.Partitions) > 0) && x.Bound == nil && x.Index == nil && x.Engine == "" && len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent && (x.Child != nil && x.Algorithm == "" && x.Lock == "" || x.Child == nil && physicalAlgorithm(x.Algorithm, x.Lock))
+	case MariaDBListCreateOperation, MariaDBListAppendOperation:
+		return x.validMariaDBList()
 	case MariaDBFiniteRangeCreateOperation:
 		if x.Method != "" || len(x.Columns) != 1 || !MariaDBRangeTailName(x.Columns[0]) ||
 			x.Algorithm != "" || x.Lock != "" || x.Child != nil || x.Bound != nil || x.Index != nil || x.Engine != "" ||
@@ -235,6 +239,41 @@ func (x PhysicalIntent) Valid() bool {
 	}
 	return false
 }
+func (x PhysicalIntent) validMariaDBList() bool {
+	if x.Child != nil || x.Bound != nil || x.Index != nil || x.Engine != "" || x.Algorithm != "" || x.Lock != "" ||
+		x.Method != "" || len(x.Partitions)+len(x.ColumnOrder) != 0 || x.Count != 0 || x.Concurrent {
+		return false
+	}
+	if x.Kind == MariaDBListCreateOperation {
+		if len(x.Columns) != 1 || !MariaDBRangeTailName(x.Columns[0]) || len(x.Definitions) < 2 || len(x.Definitions) > 4 {
+			return false
+		}
+	} else if len(x.Columns) != 0 || len(x.Definitions) != 1 {
+		return false
+	}
+	names, values := map[string]bool{}, map[int64]bool{}
+	for _, definition := range x.Definitions {
+		name := strings.ToLower(definition.Name)
+		bound := definition.Bound
+		if !MariaDBRangeTailName(definition.Name) || names[name] || bound.Kind != "list" || len(bound.Values) > 8 {
+			return false
+		}
+		names[name] = true
+		var previous int64
+		for i, tuple := range bound.Values {
+			if len(tuple) != 1 || tuple[0].Kind != "integer" {
+				return false
+			}
+			value, err := strconv.ParseInt(*tuple[0].Value, 10, 64)
+			if err != nil || values[value] || i > 0 && value <= previous {
+				return false
+			}
+			values[value], previous = true, value
+		}
+	}
+	return true
+}
+
 func physicalAlgorithm(a, l string) bool {
 	return (a == "INPLACE" || a == "COPY" || a == "INSTANT") && (l == "NONE" || l == "SHARED" || l == "EXCLUSIVE")
 }
@@ -266,6 +305,7 @@ func (d PhysicalDraft) Valid() bool {
 type PhysicalRequest struct {
 	MariaDBHashCreate        *bool `json:"mariaDBHashCreate,omitempty"`
 	MariaDBHashResize        *bool `json:"mariaDBHashResize,omitempty"`
+	MariaDBList              *bool `json:"mariaDBList,omitempty"`
 	MariaDBRangeInteriorDrop *bool `json:"mariaDBRangeInteriorDrop,omitempty"`
 	MariaDBRangeTruncate     *bool `json:"mariaDBRangeTruncate,omitempty"`
 	MariaDBRangeExchange     *bool `json:"mariaDBRangeExchange,omitempty"`
@@ -289,11 +329,11 @@ func (r PhysicalRequest) Valid(c string) bool {
 			(r.MariaDBFiniteRangeRemove == nil || *r.MariaDBFiniteRangeRemove) &&
 			(r.MariaDBRangeTruncate == nil || *r.MariaDBRangeTruncate) && (r.MariaDBRangeExchange == nil || *r.MariaDBRangeExchange) &&
 			(r.MariaDBRangeInteriorDrop == nil || *r.MariaDBRangeInteriorDrop) && (r.MariaDBHashResize == nil || *r.MariaDBHashResize) &&
-			(r.MariaDBHashCreate == nil || *r.MariaDBHashCreate)
+			(r.MariaDBHashCreate == nil || *r.MariaDBHashCreate) && (r.MariaDBList == nil || *r.MariaDBList)
 	}
 	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil || r.MariaDBStorageConversion != nil ||
 		r.MariaDBRangeTailSplit != nil || r.MariaDBFiniteRangeCreate != nil || r.MariaDBFiniteRangeRemove != nil ||
-		r.MariaDBRangeTruncate != nil || r.MariaDBRangeExchange != nil || r.MariaDBRangeInteriorDrop != nil || r.MariaDBHashResize != nil || r.MariaDBHashCreate != nil {
+		r.MariaDBRangeTruncate != nil || r.MariaDBRangeExchange != nil || r.MariaDBRangeInteriorDrop != nil || r.MariaDBHashResize != nil || r.MariaDBHashCreate != nil || r.MariaDBList != nil {
 		return false
 	}
 	switch c {
@@ -610,7 +650,8 @@ func (p PhysicalPlan) retainsMariaDBPhysicalObservation() bool {
 	return p.Engine == "mariadb" && (p.Draft.Intent.Kind == MariaDBFiniteRangeCreateOperation ||
 		p.Draft.Intent.Kind == MariaDBFiniteRangeRemoveOperation || p.Draft.Intent.Kind == MariaDBRangeTruncateOperation ||
 		p.Draft.Intent.Kind == MariaDBRangeExchangeOperation || p.Draft.Intent.Kind == MariaDBRangeInteriorDropOperation ||
-		p.Draft.Intent.Kind == MariaDBHashResizeOperation || p.Draft.Intent.Kind == MariaDBHashCreateOperation)
+		p.Draft.Intent.Kind == MariaDBHashResizeOperation || p.Draft.Intent.Kind == MariaDBHashCreateOperation ||
+		p.Draft.Intent.Kind == MariaDBListCreateOperation || p.Draft.Intent.Kind == MariaDBListAppendOperation)
 }
 
 func (p PhysicalPlan) matchesMariaDBRangeExchangeTargets(objects []PhysicalObject) bool {

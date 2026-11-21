@@ -68,5 +68,5 @@ extension StructurePlan {
 }
 
 func isMariaDBColumnConversionCheck(_ id: String) -> Bool {
-    id == mariaDBIntegerNarrowingCheckID || id == mariaDBCharsetCheckID || id == mariaDBVarcharNarrowingCheckID
+    id == mariaDBIntegerNarrowingCheckID || id == mariaDBCharsetCheckID || id == mariaDBVarcharNarrowingCheckID || id == mariaDBDecimalNarrowingCheckID
 }

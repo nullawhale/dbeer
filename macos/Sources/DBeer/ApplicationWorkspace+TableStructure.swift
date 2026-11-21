@@ -20,6 +20,7 @@ private final class TableStructureSessionLease {
     var supportsMariaDBIntegerNarrowing = false
     var supportsMariaDBCharset = false
     var supportsMariaDBVarcharWiden = false
+    var supportsMariaDBDecimalNarrowing = false
     var supportsMariaDBVarcharNarrowing = false
 }
 
@@ -93,6 +94,7 @@ extension ApplicationWorkspace {
                 let supportsStorageAppend = await client.supportsMariaDBNativeStorageAppend(sessionId: session)
                 let supportsIntegerNarrowing = await client.supportsMariaDBIntegerNarrowing(sessionId: session)
                 let supportsCharset = await client.supportsMariaDBCharset(sessionId: session)
+                let supportsDecimalNarrowing = await client.supportsMariaDBDecimalNarrowing(sessionId: session)
                 let supportsVarcharNarrowing = await client.supportsMariaDBVarcharNarrowing(sessionId: session)
                 let supportsVarcharWiden = await client.supportsMariaDBVarcharWiden(sessionId: session)
                 guard current() else {
@@ -117,6 +119,7 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBIntegerNarrowing = supportsIntegerNarrowing
                 lease.supportsMariaDBCharset = supportsCharset
                 lease.supportsMariaDBVarcharWiden = supportsVarcharWiden
+                lease.supportsMariaDBDecimalNarrowing = supportsDecimalNarrowing
                 lease.supportsMariaDBVarcharNarrowing = supportsVarcharNarrowing
                 return session
             }, send: { [weak self] command in
@@ -167,6 +170,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBCharset
             }, mariaDBVarcharWidenSupported: {
                 lease.supportsMariaDBVarcharWiden
+            }, mariaDBDecimalNarrowingSupported: {
+                lease.supportsMariaDBDecimalNarrowing
             }, mariaDBVarcharNarrowingSupported: {
                 lease.supportsMariaDBVarcharNarrowing
             }, mariaDBStoredAppendSupported: {

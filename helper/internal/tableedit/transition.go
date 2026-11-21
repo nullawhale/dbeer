@@ -7,6 +7,7 @@ import (
 )
 
 type Condition struct {
+	MariaDBDecimalNarrowing bool `json:",omitempty"`
 	MariaDBVarcharNarrowing bool `json:",omitempty"`
 
 	MariaDBMixedRebuild bool `json:",omitempty"`

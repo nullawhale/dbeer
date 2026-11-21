@@ -1,0 +1,74 @@
+{
+  "legacy": {
+    "requestId": "r",
+    "sessionId": "s",
+    "queryId": "q",
+    "type": "structure.load",
+    "structure": {
+      "target": {
+        "schema": "fixture",
+        "table": "samples",
+        "create": false
+      }
+    }
+  },
+  "valid": [
+    {
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "type": "structure.load",
+      "structure": {
+        "target": {
+          "schema": "fixture",
+          "table": "samples",
+          "create": false
+        },
+        "observeMariaDBDecimalNarrowing": true
+      }
+    },
+    {
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "type": "structure.preview",
+      "structure": {
+        "baselineId": "baseline",
+        "draft": {
+          "columns": [],
+          "authoringVersion": 4,
+          "mariaDBDecimalNarrowing": true,
+          "changes": [
+            {
+              "name": "amount",
+              "type": {
+                "kind": "numeric",
+                "precision": 40,
+                "scale": 18
+              }
+            }
+          ],
+          "allowDestructive": true
+        }
+      }
+    }
+  ],
+  "invalid": [
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBDecimalNarrowing\":false}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBDecimalNarrowing\":null}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBDecimalNarrowing\":\"true\"}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.status\",\"structure\":{\"observeMariaDBDecimalNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true},\"observeMariaDBDecimalNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false,\"reconcile\":true},\"observeMariaDBDecimalNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBDecimalNarrowing\":true,\"observeMariaDBDecimalNarrowing\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":2,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":40,\"scale\":18}}],\"allowDestructive\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":false,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":40,\"scale\":18}}],\"allowDestructive\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":40,\"scale\":18}}],\"allowDestructive\":false}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":40,\"scale\":18}}],\"allowDestructive\":true,\"mariaDBVarcharWiden\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"nullable\":true,\"type\":{\"kind\":\"numeric\",\"precision\":40,\"scale\":18}}],\"allowDestructive\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":40,\"scale\":18}}],\"allowDestructive\":true,\"mariaDBVarcharNarrowing\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":40,\"scale\":18}}],\"allowDestructive\":true,\"mariaDBTimestampHistoryAppend\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":18,\"scale\":19}}],\"allowDestructive\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":4,\"mariaDBDecimalNarrowing\":true,\"changes\":[{\"name\":\"amount\",\"type\":{\"kind\":\"numeric\",\"precision\":45,\"scale\":39}}],\"allowDestructive\":true}}}"
+  ]
+}

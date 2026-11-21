@@ -67,6 +67,9 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.mariaDBVarcharNarrowingLoaded = err == nil && c.Structure.ObserveMariaDBVarcharNarrowing &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
 			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool { return column.CandidateMariaDBVarcharNarrowing })
+		owner.mariaDBDecimalNarrowingLoaded = err == nil && c.Structure.ObserveMariaDBDecimalNarrowing &&
+			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
+			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool { return column.CandidateMariaDBDecimalNarrowing })
 		owner.mariaDBVarcharWidenLoaded = err == nil && c.Structure.ObserveMariaDBVarcharWiden &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
 			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool {
@@ -94,6 +97,9 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		}
 		if c.Structure.Draft.MariaDBMixedRebuild && !owner.mariaDBMixedRebuildLoaded {
 			return reject("unsupported", "Load the table with the scoped MariaDB mixed rebuild observation before reviewing FORCE.")
+		}
+		if c.Structure.Draft.MariaDBDecimalNarrowing && !owner.mariaDBDecimalNarrowingLoaded {
+			return reject("unsupported", "Load the eligible MariaDB DECIMAL table with explicit narrowing observation before reviewing the change.")
 		}
 		if c.Structure.Draft.MariaDBVarcharNarrowing && !owner.mariaDBVarcharNarrowingLoaded {
 			return reject("unsupported", "Load an eligible column with the scoped MariaDB VARCHAR narrowing observation before reviewing COPY.")
@@ -135,6 +141,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.mariaDBMixedRebuildLoaded = false
 		owner.mariaDBVarcharWidenLoaded = false
 		owner.mariaDBVarcharNarrowingLoaded = false
+		owner.mariaDBDecimalNarrowingLoaded = false
 		owner.mariaDBCharsetLoaded = false
 		owner.mariaDBIntegerNarrowingLoaded = false
 		owner.mariaDBAutoIncrementEnableLoaded = false
@@ -173,6 +180,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		request.ObserveMariaDBAutoIncrementEnable = c.Type == "structure.load" && owner.mariaDBAutoIncrementEnableLoaded
 		request.ObserveMariaDBTimestampHistoryAppend = c.Type == "structure.load" && owner.mariaDBTimestampHistoryAppendLoaded
 		request.ObserveMariaDBMixedRebuild = c.Type == "structure.load" && owner.mariaDBMixedRebuildLoaded
+		request.ObserveMariaDBDecimalNarrowing = c.Type == "structure.load" && owner.mariaDBDecimalNarrowingLoaded
 		request.ObserveMariaDBVarcharNarrowing = c.Type == "structure.load" && owner.mariaDBVarcharNarrowingLoaded
 		request.ObserveMariaDBVarcharWiden = c.Type == "structure.load" && owner.mariaDBVarcharWidenLoaded
 		request.ObserveMariaDBCharset = c.Type == "structure.load" && owner.mariaDBCharsetLoaded

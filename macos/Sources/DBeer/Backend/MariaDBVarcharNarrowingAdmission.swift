@@ -32,7 +32,7 @@ extension StructureBaseline {
 extension StructureDraft {
     var mariaDBVarcharNarrowingChange: StructureColumnChange? {
         guard mariaDBVarcharNarrowing, authoringVersion == 4, mariaDBCreateEngine == nil,
-              !mariaDBStoredAppend, !mariaDBTimestampHistory, !mariaDBVarcharWiden, !mariaDBMixedRebuild,
+              !mariaDBStoredAppend, !mariaDBTimestampHistory, !mariaDBVarcharWiden, !mariaDBDecimalNarrowing, !mariaDBMixedRebuild,
               let change = mariaDBStandaloneColumnChange, let length = change.type?.length,
               change == .init(name: change.name, type: .init(kind: "varchar", length: length)),
               (1...62).contains(length) else { return nil }

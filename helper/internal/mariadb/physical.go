@@ -56,6 +56,12 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 	if err != nil {
 		return tableedit.PhysicalInspection{}, err
 	}
+	if options.List && b.Advanced != nil {
+		if object, err := s.inspectMariaDBListAppend(ctx, b); err == nil {
+			return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
+				Objects: []tableedit.PhysicalObject{object}, Operations: []string{tableedit.MariaDBListAppendOperation}}, nil
+		}
+	}
 	if options.ResizeHash {
 		if layout, _, ready := mariaDBHashSource(b); ready {
 			ids, err := s.mariaDBHashInspection(ctx, b, layout)
@@ -173,10 +179,15 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 	}
 	object := mariaDBPhysicalObject(b)
 	operations := []string{"onlineIndex"}
-	if options.FiniteRangeCreate {
+	if options.FiniteRangeCreate || options.List {
 		if source, ok := s.mariaDBFiniteRangeInspection(ctx, b); ok {
 			object = source
-			operations = append(operations, tableedit.MariaDBFiniteRangeCreateOperation)
+			if options.FiniteRangeCreate {
+				operations = append(operations, tableedit.MariaDBFiniteRangeCreateOperation)
+			}
+			if options.List {
+				operations = append(operations, tableedit.MariaDBListCreateOperation)
+			}
 		}
 	}
 	if options.CreateHash {
@@ -193,6 +204,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
 	if d.Intent.Kind == tableedit.MariaDBHashCreateOperation {
 		return s.prepareMariaDBHashCreate(ctx, d)
+	}
+	if d.Intent.Kind == tableedit.MariaDBListCreateOperation || d.Intent.Kind == tableedit.MariaDBListAppendOperation {
+		return s.prepareMariaDBList(ctx, d)
 	}
 	if d.Intent.Kind == tableedit.MariaDBHashResizeOperation {
 		return s.prepareMariaDBHashResize(ctx, d)
@@ -276,6 +290,9 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	if p.Draft.Intent.Kind == tableedit.MariaDBListCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBListAppendOperation {
+		return []tableedit.Execution{s.applyMariaDBList(ctx, p, progress)}
+	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBHashCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
 		return []tableedit.Execution{s.applyMariaDBHashChange(ctx, p, progress)}
 	}
@@ -300,6 +317,9 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 }
 
 func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
+	if p.Draft.Intent.Kind == tableedit.MariaDBListCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBListAppendOperation {
+		return s.observeMariaDBList(ctx, p)
+	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBHashCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
 		return s.observeMariaDBHashChange(ctx, p)
 	}

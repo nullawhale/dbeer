@@ -98,6 +98,11 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 			_, _, narrowErr := mariaDBVarcharNarrowingReview(baseline, proposal)
 			column.CandidateMariaDBVarcharNarrowing = narrowErr == nil
 		}
+		if typ := column.EditableType; typ != nil && typ.Kind == "numeric" && typ.Precision > 1 {
+			proposal := tableedit.DataType{Kind: "numeric", Precision: typ.Precision - 1, Scale: max(0, typ.Scale-1)}
+			_, _, _, err := mariaDBDecimalNarrowingReview(baseline, tableedit.ColumnChange{Name: column.Name, Type: &proposal})
+			column.CandidateMariaDBDecimalNarrowing = err == nil
+		}
 		column.CandidateMariaDBVarcharWidenCollation = mariaDBVarcharWidenCandidate(baseline, *column)
 		column.CandidateMariaDBCharset = mariaDBCharsetCandidate(baseline, *column)
 		selected, nativeType, err := mariaDBVirtualExpressionColumn(ctx, baseline, column.Name)

@@ -41,6 +41,8 @@ struct TableStructureDraftFields: View {
                 mariaDBRangeAppendFields
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBVirtualExpressionChange {
                 mariaDBVirtualExpressionFields(change)
+            } else if model.draft.mariaDBDecimalNarrowing, let change = model.draft.changes?.first {
+                mariaDBDecimalNarrowingFields(change)
             } else if let change = model.draft.mariaDBVarcharNarrowingChange {
                 mariaDBVarcharNarrowingFields(change)
             } else if model.draft.mariaDBVarcharWiden, let change = model.draft.changes?.first {
@@ -52,6 +54,12 @@ struct TableStructureDraftFields: View {
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBCollationChange {
                 mariaDBCollationFields(change)
             } else {
+                if let column = model.mariaDBDecimalNarrowingColumns.first {
+                    Button("Narrow DECIMAL") {
+                        guard canEdit, !model.hasDraft else { return }
+                        model.selectMariaDBDecimalNarrowingColumn(column.name)
+                    }.controlHover().disabled(model.hasDraft)
+                }
                 if let column = model.mariaDBVarcharNarrowingColumns.first {
                     Button("Narrow VARCHAR") {
                         guard canEdit, !model.hasDraft else { return }
@@ -109,6 +117,35 @@ struct TableStructureDraftFields: View {
                     Text("Allowed length: \(lengths.lowerBound)–\(lengths.upperBound) characters")
                         .font(.caption).appSecondaryText()
                 }
+            }
+        }
+    }
+    private func mariaDBDecimalNarrowingFields(_ change: StructureColumnChange) -> some View {
+        GroupBox("Narrow DECIMAL") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    StructureExactNamePicker(title: "Column", placeholder: "Choose column", names: model.mariaDBDecimalNarrowingColumns.map(\.name),
+                        selection: Binding(get: { change.name }, set: { model.selectMariaDBDecimalNarrowingColumn($0) }))
+                    ControlIconButton(systemName: "minus.circle") { model.draft = StructureDraft(columns: []) }
+                        .accessibilityLabel("Remove DECIMAL narrowing")
+                }
+                if let column = model.mariaDBDecimalNarrowingColumns.first(where: { StructureTarget.sameIdentifier($0.name, change.name) }) {
+                    Text("Current type: \(column.nativeType)")
+                        .font(.caption).appSecondaryText()
+                }
+                HStack {
+                    TextField("Precision", value: Binding(get: { change.type?.precision ?? 1 },
+                                                           set: { model.draft.changes?[0].type?.precision = $0 }),
+                              format: .number.grouping(.never))
+                    TextField("Scale", value: Binding(get: { change.type?.scale ?? 0 },
+                                                       set: { model.draft.changes?[0].type?.scale = $0 }),
+                              format: .number.grouping(.never))
+                }
+                Text("Reduce the integral range or fractional scale. Both limits must stay within the original type.")
+                    .font(.caption).appSecondaryText()
+                Toggle("Include column conversion in Preview", isOn: Binding(get: { model.draft.allowDestructive == true }, set: {
+                    model.draft.allowDestructive = $0
+                })).controlHover()
             }
         }
     }

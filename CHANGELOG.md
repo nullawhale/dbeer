@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Review creating finite LIST partitions and adding a disjoint empty LIST
+  partition on an eligible signed MariaDB primary key.
+
+- Review narrowing one eligible MariaDB signed DECIMAL. Validate range and
+  scale separately before a lock-bound COPY with exact retained-value checks.
+
 - Review appending a nullable INT to an eligible MariaDB InnoDB timestamp
   history table with effective `system_versioning_alter_history=KEEP`.
   Apply verifies the original table identity, existing values and exact

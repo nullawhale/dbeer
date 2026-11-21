@@ -129,8 +129,12 @@ import Testing
     func normalHelperTimestampHistoryAppendKeepsPeriodsAndOriginalReceipt() async throws {
         try await exercise(timestampHistoryAppendWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperDecimalNarrowingRefusesRoundingAndRetainsExactType() async throws {
+        try await exercise(decimalNarrowWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false, varcharNarrowWorkflow: Bool = false, mixedRebuildWorkflow: Bool? = nil, timestampHistoryAppendWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false, varcharNarrowWorkflow: Bool = false, mixedRebuildWorkflow: Bool? = nil, timestampHistoryAppendWorkflow: Bool = false, decimalNarrowWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -236,6 +240,9 @@ import Testing
             } else if virtualExpressionWorkflow {
                 try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if decimalNarrowWorkflow {
+                try await narrowDecimal(workspace, sql: sql, peer: other, profile: profile, schema: settings.database,
+                    table: table + "_narrow_decimal", setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if varcharNarrowWorkflow {
                 try await narrowVarchar(workspace, sql: sql, peer: other, profile: profile, schema: settings.database,
                     table: table + "_narrow_text", setAcceptance: { accept = $0 }, confirmations: { confirmations })
@@ -1559,6 +1566,93 @@ import Testing
             let applied = try #require(finished.outcome)
             try #require(applied.state == "applied" && applied.refreshError == nil && applied.observed?.columns[1].nativeType == "varchar(32)")
             #expect(applied.observed?.hasMariaDBVarcharNarrowingEvidence == false)
+            await finished.checkExecutionStatus()
+            #expect(finished.error == nil && finished.outcome == applied && finished.outcomeReview?.validation == valid)
+            await workspace.run(sql, sql: read)
+            #expect(sql.runtime?.result?.rows == original)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
+    }
+
+    private func narrowDecimal(_ workspace: ApplicationWorkspace, sql: SQLDocument, peer: SQLDocument, profile: UUID,
+                               schema: String, table: String, setAcceptance: (Bool) -> Void,
+                               confirmations: () -> [OperationConfirmation]) async throws {
+        let service = try #require(workspace.services[profile])
+        #expect(!service.capabilities.contains(structureMariaDBDecimalNarrowingCapability))
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY,amount DECIMAL(50,20) DEFAULT NULL, payload VARBINARY(8), KEY keep_bytes(payload)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC")
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,9999999999999999999999.99999999999999999900,X'00FF'),(2,NULL,NULL),(3,-0.12345678901234567800,X''),(4,0,X'20')")
+            try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
+            let read = "SELECT id,CAST(amount AS DECIMAL(50,20)),HEX(payload) FROM \(table) ORDER BY id"
+            await workspace.run(sql, sql: read)
+            let original = try #require(sql.runtime?.result?.rows)
+            try #require(original.count == 4)
+            let node = CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb)
+
+            func prepare() async throws -> TableStructureEditorModel {
+                await workspace.openTableStructure(node, create: false)
+                let model = try #require(workspace.structureEditor)
+                try #require(model.error == nil && !model.destructiveAvailable && model.mariaDBDecimalNarrowingColumns.map(\.name) == ["amount"])
+                #expect(model.mariaDBDecimalNarrowingColumns.first?.mariaDBDecimalNarrowingType == .init(kind: "numeric", precision: 50, scale: 20))
+                model.selectMariaDBDecimalNarrowingColumn("amount")
+                model.draft.changes?[0].type?.precision = 40
+                model.draft.changes?[0].type?.scale = 18
+                #expect(!model.canPreview)
+                model.draft.allowDestructive = true
+                try #require(model.canPreview)
+                let count = confirmations().count
+                await model.preparePreview()
+                let plan = try #require(model.preview)
+                #expect(confirmations().count == count && model.validation == nil)
+                #expect(plan.sql.first?.hasSuffix("decimal(40,18) DEFAULT NULL, ALGORITHM=COPY, LOCK=EXCLUSIVE;") == true)
+                #expect(plan.consequences.first?.message.contains("MariaDB can round even in strict mode.") == true)
+                #expect(plan.validationChecks.map(\.id) == [mariaDBDecimalNarrowingCheckID])
+                #expect(plan.validationChecks.first?.sql?.hasSuffix("OR `amount` <> TRUNCATE(`amount`,18);") == true)
+                return model
+            }
+
+            let stopped = try await prepare()
+            var count = confirmations().count
+            setAcceptance(false)
+            await stopped.validateData()
+            #expect(stopped.validation == nil && confirmations().count == count + 1)
+            #expect(confirmations().last?.operations.map(\.type) == ["structure.validate"])
+            #expect(confirmations().last?.assessment.operations.map(\.kind) == ["read"])
+            setAcceptance(true)
+            await stopped.validateData()
+            let passed = try #require(stopped.validation)
+            #expect(passed.checks.first?.state == "passed" && passed.checks.first?.invalidRows == "0")
+            await workspace.run(peer, sql: "INSERT INTO \(table) VALUES(5,0.12345678901234567891,NULL),(6,10000000000000000000000.00000000000000000000,X'AA')")
+            try #require(peer.runtime?.queryFailure == nil && peer.localError == nil)
+            count = confirmations().count
+            await stopped.apply()
+            let refused = try #require(stopped.outcome)
+            try #require(refused.state == "failed" && refused.steps.map(\.state) == ["notStarted"] && refused.observed == nil)
+            #expect(refused.steps.first?.message?.contains("rounding") == true)
+            #expect(confirmations().count == count + 2)
+            #expect(confirmations().last?.operations.map(\.type) == ["structure.apply"])
+            await stopped.checkExecutionStatus()
+            #expect(stopped.error == nil && stopped.outcome == refused && stopped.outcomeReview?.validation == passed)
+            await workspace.closeTableStructure()
+            await workspace.run(peer, sql: "DELETE FROM \(table) WHERE id IN (5,6)")
+            try #require(peer.runtime?.queryFailure == nil && peer.localError == nil)
+
+            let finished = try await prepare()
+            await finished.validateData()
+            let valid = try #require(finished.validation)
+            #expect(valid.checks.first?.invalidRows == "0")
+            await finished.apply()
+            let applied = try #require(finished.outcome)
+            try #require(applied.state == "applied" && applied.refreshError == nil && applied.observed?.columns[1].nativeType == "decimal(40,18)")
+            #expect(applied.observed?.columns[1].editableType == .init(kind: "numeric", precision: 40, scale: 18))
+            #expect(applied.observed?.hasMariaDBDecimalNarrowingEvidence == false)
             await finished.checkExecutionStatus()
             #expect(finished.error == nil && finished.outcome == applied && finished.outcomeReview?.validation == valid)
             await workspace.run(sql, sql: read)

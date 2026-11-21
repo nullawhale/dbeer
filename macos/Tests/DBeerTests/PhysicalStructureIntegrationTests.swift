@@ -121,8 +121,8 @@ struct PhysicalStructureIntegrationTests {
             #expect(!model.operationKinds.contains(operation))
             await model.inspect()
             let source = try #require(model.inspection?.objects.first, Comment(rawValue: model.error ?? "Missing ordinary HASH source"))
-            try #require(model.error == nil && model.operationKinds.contains(operation) &&
-                model.operationKinds.contains(structureMariaDBFiniteRangeCreateOperation) && !model.operationKinds.contains(structureMariaDBHashResizeOperation))
+            try #require(model.error == nil && model.operationKinds == ["onlineIndex", structureMariaDBFiniteRangeCreateOperation,
+                structureMariaDBListCreateOperation, operation])
             #expect(source.partitions.isEmpty && source.mariaDBHashCreateColumn == "id" && source.mariaDBFiniteRangeColumn == "id")
             model.intent = PhysicalStructureModel.emptyIntent(operation, engine: .mariadb, schema: f.schema)
             #expect(model.intent.count == nil && !model.canPreview)
@@ -167,6 +167,85 @@ struct PhysicalStructureIntegrationTests {
             let resized = try f.open(table)
             await resized.inspect()
             #expect(resized.operationKinds == [structureMariaDBHashResizeOperation])
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedListCreatesAndAddsAnEmptyGroupWithOriginalStatus() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("partition_list")
+            let service = try #require(f.workspace.services[f.profile.id])
+            #expect(!service.capabilities.contains(structureMariaDBListCapability))
+            try await f.run("CREATE TABLE \(table)(id BIGINT PRIMARY KEY,b VARBINARY(8),n DECIMAL(40,12),KEY keep_bytes(b)) ENGINE=InnoDB COMMENT='LIST fixture'")
+            try await f.run("INSERT INTO \(table) VALUES (-9223372036854775808,X'00FF',12345678901234567890.123456789012),(-7,X'',NULL),(0,NULL,0),(7,X'00',0),(9223372036854775807,NULL,1)")
+            let select = "SELECT id,HEX(b),CAST(n AS CHAR) FROM \(table)"
+            try await f.run(select + " ORDER BY id")
+            let exact = try #require(f.rows)
+            func definition(_ name: String, _ values: [String]) -> StructurePhysicalPartitionDefinition {
+                .init(name: name, bound: .init(kind: "list", values: values.map { [.init(kind: "integer", value: $0)] }))
+            }
+
+            let create = try f.open(table)
+            #expect(!create.operationKinds.contains(structureMariaDBListCreateOperation))
+            await create.inspect()
+            let source = try #require(create.inspection?.objects.first, Comment(rawValue: create.error ?? "Missing LIST inspection"))
+            try #require(create.error == nil && create.operationKinds == ["onlineIndex", structureMariaDBFiniteRangeCreateOperation,
+                structureMariaDBListCreateOperation, structureMariaDBHashCreateOperation] && source.mariaDBFiniteRangeColumn == "id")
+            let groups = [definition("p_neg", ["-9223372036854775808", "-7"]), definition("p_main", ["0", "7", "9223372036854775807"])]
+            create.intent = .init(kind: structureMariaDBListCreateOperation, definitions: [groups[0], definition("p_main", ["-7", "0"])], columns: ["id"])
+            #expect(!create.canPreview)
+            create.intent.definitions = groups
+            await create.preparePreview()
+            let plan = try #require(create.preview, Comment(rawValue: create.error ?? "Missing initial LIST preview"))
+            #expect(plan.matchesMariaDBList && plan.sql.first?.contains("ALGORITHM=COPY, LOCK=EXCLUSIVE PARTITION BY LIST") == true)
+            f.decisions.approve = false
+            await create.apply()
+            #expect(create.preview == plan && create.report == nil)
+            #expect(f.decisions.reviews.last?.generatedPreview?.contains("Every existing and future key must belong to one reviewed group.") == true)
+            f.decisions.approve = true
+            await create.apply()
+            let created = try #require(create.report, Comment(rawValue: create.error ?? "Missing LIST create receipt"))
+            try #require(created.serverEvidence && created.outcome.state == "applied" && created.outcome.reconciled)
+            let partitioned = try #require(created.outcome.observed?.first)
+            #expect(partitioned.mariaDBListGroups?.map(\.values) == [["-9223372036854775808", "-7"], ["0", "7", "9223372036854775807"]])
+            try await f.run(select + " PARTITION (p_neg) ORDER BY id")
+            #expect(f.rows == Array(exact.prefix(2)))
+            try await f.run(select + " PARTITION (p_main) ORDER BY id")
+            #expect(f.rows == Array(exact.suffix(3)))
+            await create.checkStatus()
+            #expect(create.report == created && create.error == nil)
+            await f.close()
+
+            let append = try f.open(table)
+            await append.inspect()
+            try #require(append.error == nil && append.operationKinds == [structureMariaDBListAppendOperation] && !append.canPreview)
+            #expect(append.intent.kind == structureMariaDBListAppendOperation)
+            append.intent.definitions = [definition("p_future", ["7", "43"])]
+            #expect(!append.canPreview)
+            append.intent.definitions = [definition("p_future", ["42", "43"])]
+            await append.preparePreview()
+            let addition = try #require(append.preview, Comment(rawValue: append.error ?? "Missing LIST append preview"))
+            #expect(addition.matchesMariaDBList && addition.sql.first?.hasSuffix("ADD PARTITION (PARTITION `p_future` VALUES IN (42,43));") == true)
+            await append.apply()
+            let appended = try #require(append.report, Comment(rawValue: append.error ?? "Missing LIST append receipt"))
+            try #require(appended.outcome.state == "applied" && appended.outcome.reconciled)
+            let result = try #require(appended.outcome.observed?.first)
+            #expect(result.mariaDBListGroups?.map(\.name) == ["p_neg", "p_main", "p_future"])
+            #expect(result.identity != partitioned.identity)
+            try await f.run(select + " PARTITION (p_future)")
+            #expect(f.rows?.isEmpty == true)
+            try await f.run(select + " ORDER BY id")
+            #expect(f.rows == exact)
+            await append.checkStatus()
+            await append.reconcile()
+            #expect(append.report == appended && append.error == nil && !append.canApply)
+            #expect(try PhysicalStructureReport.decode(appended.encoded()) == appended)
             await f.finish()
         } catch {
             await f.finish()
@@ -489,7 +568,7 @@ struct PhysicalStructureIntegrationTests {
             await model.inspect()
             let source = try #require(model.objects.first)
             try #require(model.error == nil && model.operationKinds == ["onlineIndex", structureMariaDBFiniteRangeCreateOperation,
-                                                                       structureMariaDBHashCreateOperation])
+                structureMariaDBListCreateOperation, structureMariaDBHashCreateOperation])
             #expect(source.mariaDBFiniteRangeColumn == "id" && source.mariaDBHashCreateColumn == "id" && source.partitions.isEmpty)
             model.intent = .init(kind: structureMariaDBFiniteRangeCreateOperation, definitions: [
                 .init(name: "p_low", bound: .init(kind: "range", to: [.init(kind: "integer", value: "-10")])),

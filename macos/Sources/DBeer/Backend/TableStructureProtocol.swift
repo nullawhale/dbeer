@@ -124,16 +124,17 @@ struct StructureDraft: Codable, Equatable, Sendable {
     var mariaDBCreateEngine: String? = nil
     var mariaDBTimestampHistory = false
     var mariaDBStoredAppend = false
+    var mariaDBDecimalNarrowing = false
     var mariaDBVarcharNarrowing = false
     var mariaDBVarcharWiden = false
     var mariaDBTimestampHistoryAppend = false
     var mariaDBMixedRebuild = false
 }
 extension StructureDraft {
-    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory, mariaDBStoredAppend, mariaDBVarcharNarrowing, mariaDBVarcharWiden, mariaDBMixedRebuild, mariaDBTimestampHistoryAppend }
+    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory, mariaDBStoredAppend, mariaDBVarcharNarrowing, mariaDBDecimalNarrowing, mariaDBVarcharWiden, mariaDBMixedRebuild, mariaDBTimestampHistoryAppend }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory", "mariaDBStoredAppend", "mariaDBVarcharNarrowing", "mariaDBVarcharWiden", "mariaDBMixedRebuild", "mariaDBTimestampHistoryAppend"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory", "mariaDBStoredAppend", "mariaDBVarcharNarrowing", "mariaDBDecimalNarrowing", "mariaDBVarcharWiden", "mariaDBMixedRebuild", "mariaDBTimestampHistoryAppend"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([StructureColumn].self, forKey: .columns)
         if c.contains(.changes), try c.decodeNil(forKey: .changes) { throw BackendTransportError(.invalidMessage) }
@@ -169,6 +170,10 @@ extension StructureDraft {
         if c.contains(.mariaDBVarcharNarrowing) {
             guard authoringVersion == 4, try c.decode(Bool.self, forKey: .mariaDBVarcharNarrowing) else { throw BackendTransportError(.invalidMessage) }
             mariaDBVarcharNarrowing = true
+        }
+        if c.contains(.mariaDBDecimalNarrowing) {
+            guard authoringVersion == 4, try c.decode(Bool.self, forKey: .mariaDBDecimalNarrowing) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBDecimalNarrowing = true
         }
         if c.contains(.mariaDBVarcharWiden) {
             guard authoringVersion == 2, try c.decode(Bool.self, forKey: .mariaDBVarcharWiden) else { throw BackendTransportError(.invalidMessage) }
@@ -216,13 +221,14 @@ struct StructureObservedColumn: Codable, Equatable, Sendable {
     var mariaDBIntegerNarrowingDefinition: String? = nil
     var mariaDBCharset: String? = nil
     var mariaDBVarcharWidenCollation: String? = nil
+    var mariaDBDecimalNarrowingAvailable: Bool? = nil
     var mariaDBVarcharNarrowingAvailable: Bool? = nil
 }
 extension StructureObservedColumn {
-    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression, mariaDBAutoIncrementRemovalDefinition, mariaDBAutoIncrementEnableDefinition, mariaDBCollation, mariaDBIntegerNarrowingDefinition, mariaDBCharset, mariaDBVarcharWidenCollation, mariaDBVarcharNarrowingAvailable }
+    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression, mariaDBAutoIncrementRemovalDefinition, mariaDBAutoIncrementEnableDefinition, mariaDBCollation, mariaDBIntegerNarrowingDefinition, mariaDBCharset, mariaDBVarcharWidenCollation, mariaDBVarcharNarrowingAvailable, mariaDBDecimalNarrowingAvailable }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression", "mariaDBAutoIncrementRemovalDefinition", "mariaDBAutoIncrementEnableDefinition", "mariaDBCollation", "mariaDBIntegerNarrowingDefinition", "mariaDBCharset", "mariaDBVarcharWidenCollation", "mariaDBVarcharNarrowingAvailable"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression", "mariaDBAutoIncrementRemovalDefinition", "mariaDBAutoIncrementEnableDefinition", "mariaDBCollation", "mariaDBIntegerNarrowingDefinition", "mariaDBCharset", "mariaDBVarcharWidenCollation", "mariaDBVarcharNarrowingAvailable", "mariaDBDecimalNarrowingAvailable"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         nativeType = try c.decode(String.self, forKey: .nativeType)
@@ -248,6 +254,10 @@ extension StructureObservedColumn {
         if c.contains(.mariaDBVarcharNarrowingAvailable) {
             guard try c.decode(Bool.self, forKey: .mariaDBVarcharNarrowingAvailable) else { throw BackendTransportError(.invalidMessage) }
             mariaDBVarcharNarrowingAvailable = true
+        }
+        if c.contains(.mariaDBDecimalNarrowingAvailable) {
+            guard try c.decode(Bool.self, forKey: .mariaDBDecimalNarrowingAvailable) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBDecimalNarrowingAvailable = true
         }
         if c.contains(.mariaDBVarcharWidenCollation) {
             let collation = try c.decode(String.self, forKey: .mariaDBVarcharWidenCollation)
@@ -404,16 +414,17 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var observeMariaDBIntegerNarrowing: Bool? = nil
     var observeMariaDBCharset: Bool? = nil
     var observeMariaDBVarcharWiden: Bool? = nil
+    var observeMariaDBDecimalNarrowing: Bool? = nil
     var observeMariaDBVarcharNarrowing: Bool? = nil
     var observeMariaDBMixedRebuild: Bool? = nil
     var reconcileMariaDBTimestampHistory: Bool? = nil
     var observeMariaDBTimestampHistoryAppend: Bool? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing, observeMariaDBCharset, observeMariaDBVarcharWiden, observeMariaDBVarcharNarrowing, observeMariaDBMixedRebuild, reconcileMariaDBTimestampHistory, observeMariaDBTimestampHistoryAppend }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing, observeMariaDBCharset, observeMariaDBVarcharWiden, observeMariaDBVarcharNarrowing, observeMariaDBDecimalNarrowing, observeMariaDBMixedRebuild, reconcileMariaDBTimestampHistory, observeMariaDBTimestampHistoryAppend }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBMixedRebuild", "reconcileMariaDBTimestampHistory", "observeMariaDBTimestampHistoryAppend"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBDecimalNarrowing", "observeMariaDBMixedRebuild", "reconcileMariaDBTimestampHistory", "observeMariaDBTimestampHistoryAppend"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -461,6 +472,10 @@ extension StructureRequest {
         if c.contains(.observeMariaDBVarcharNarrowing) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBVarcharNarrowing) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBVarcharNarrowing = true
+        }
+        if c.contains(.observeMariaDBDecimalNarrowing) {
+            guard try c.decode(Bool.self, forKey: .observeMariaDBDecimalNarrowing) else { throw BackendTransportError(.invalidMessage) }
+            observeMariaDBDecimalNarrowing = true
         }
         if c.contains(.observeMariaDBVarcharWiden) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBVarcharWiden) else { throw BackendTransportError(.invalidMessage) }
@@ -791,6 +806,7 @@ extension StructureDraft {
               !mariaDBStoredAppend || hasMariaDBStoredAppendShape,
               !mariaDBVarcharWiden || mariaDBVarcharWidenChange != nil,
               !mariaDBVarcharNarrowing || mariaDBVarcharNarrowingChange != nil,
+              !mariaDBDecimalNarrowing || mariaDBDecimalNarrowingChange != nil,
               !mariaDBMixedRebuild || hasMariaDBMixedRebuildShape else { return false }
         return columns.allSatisfy(\.valid) && changes.allSatisfy(\.valid) && indexes.allSatisfy(\.valid) && keys.allSatisfy(\.valid)
     }
@@ -806,6 +822,8 @@ extension StructureRequest {
         if let observeMariaDBMixedRebuild, !observeMariaDBMixedRebuild || type != "structure.load" || target?.create != false ||
             target?.reconcile == true || mariaDBCreateEngine != nil { return false }
         if let observeMariaDBVarcharNarrowing, !observeMariaDBVarcharNarrowing || type != "structure.load" || target?.create != false ||
+            target?.reconcile == true || mariaDBCreateEngine != nil { return false }
+        if let observeMariaDBDecimalNarrowing, !observeMariaDBDecimalNarrowing || type != "structure.load" || target?.create != false ||
             target?.reconcile == true || mariaDBCreateEngine != nil { return false }
         if let observeMariaDBVarcharWiden, !observeMariaDBVarcharWiden || type != "structure.load" || target?.create != false ||
             target?.reconcile == true || mariaDBCreateEngine != nil { return false }
@@ -1130,6 +1148,7 @@ extension StructureDraft {
         if mariaDBTimestampHistory { try c.encode(true, forKey: .mariaDBTimestampHistory) }
         if mariaDBTimestampHistoryAppend { try c.encode(true, forKey: .mariaDBTimestampHistoryAppend) }
         if mariaDBStoredAppend { try c.encode(true, forKey: .mariaDBStoredAppend) }
+        if mariaDBDecimalNarrowing { try c.encode(true, forKey: .mariaDBDecimalNarrowing) }
         if mariaDBVarcharNarrowing { try c.encode(true, forKey: .mariaDBVarcharNarrowing) }
         if mariaDBVarcharWiden { try c.encode(true, forKey: .mariaDBVarcharWiden) }
         if mariaDBMixedRebuild { try c.encode(true, forKey: .mariaDBMixedRebuild) }
@@ -1429,7 +1448,7 @@ extension StructurePlan {
 // retains its narrower bound before a typed preview can be requested.
 extension StructureDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory && !mariaDBTimestampHistoryAppend && !mariaDBStoredAppend && !mariaDBVarcharWiden && !mariaDBVarcharNarrowing && !mariaDBMixedRebuild || engine == .mariadb)
+        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory && !mariaDBTimestampHistoryAppend && !mariaDBStoredAppend && !mariaDBVarcharWiden && !mariaDBVarcharNarrowing && !mariaDBDecimalNarrowing && !mariaDBMixedRebuild || engine == .mariadb)
     }
     func numericScalePermitted(for engine: DatabaseEngine?) -> Bool {
         let maximum = engine == .mariadb ? 38 : 30

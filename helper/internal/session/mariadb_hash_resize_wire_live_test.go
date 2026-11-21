@@ -100,6 +100,9 @@ func TestMariaDBHashResizeFramedManagerLive(t *testing.T) {
 		t.Helper()
 		command.SessionID, command.RequestID, command.QueryID = owner, tableedit.Token(), tableedit.Token()
 		framed(command)
+		if command.Type == "structure.physical.apply" && command.Authorization != "" {
+			return mariaDBManagerTerminalWithin(t, manager, 10*time.Second)
+		}
 		return mariaDBManagerTerminal(t, manager)
 	}
 	physical := func(kind string, request tableedit.PhysicalRequest) protocol.Command {
@@ -140,7 +143,7 @@ func TestMariaDBHashResizeFramedManagerLive(t *testing.T) {
 	inspect := func(owner string) tableedit.PhysicalObject {
 		t.Helper()
 		p := payload(run(owner, physical("inspect", tableedit.PhysicalRequest{
-			Target: &target, MariaDBHashResize: &opt, MariaDBRangeInteriorDrop: &opt,
+			Target: &target, MariaDBHashResize: &opt, MariaDBRangeInteriorDrop: &opt, MariaDBList: &opt,
 		}))).Inspection
 		if p == nil || len(p.Objects) != 1 || !slices.Equal(p.Operations, []string{kind}) {
 			t.Fatal("the exact HASH source could not be inspected")
