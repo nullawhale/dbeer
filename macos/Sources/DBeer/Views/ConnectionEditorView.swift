@@ -81,7 +81,7 @@ struct ConnectionEditorView: View {
             }
             TabView(selection: selectedTab.projectedValue) {
                 generalTab.tabItem { Text("General") }.tag(Tab.general)
-                if draft.engine != .sqlite {
+                if !draft.engine.usesLocalDatabaseFile {
                     sshTab.tabItem { Text("SSH") }.tag(Tab.ssh)
                     tlsTab.tabItem { Text("TLS") }.tag(Tab.tls)
                 }
@@ -176,12 +176,22 @@ struct ConnectionEditorView: View {
     }
 
     @ViewBuilder private var generalTab: some View {
-        if draft.engine == .sqlite {
+        if draft.engine == .duckdb {
+            Form {
+                Section("Database File") {
+                    LabeledContent("Path", value: draft.duckdbPath.isEmpty ? "Choose a DuckDB file" : draft.duckdbPath)
+                        .textSelection(.enabled).accessibilityIdentifier("duckdbPath")
+                    Button("Choose File…", action: chooseLocalDatabaseFile).controlHover().connectionButtonFocus()
+                    Text("DuckDB opens an existing local file in read-only mode.")
+                        .font(.caption).appSecondaryText()
+                }
+            }.formStyle(.grouped).appFormSurface().disabled(isBusy)
+        } else if draft.engine == .sqlite {
             Form {
                 Section("Database File") {
                     TextField("Path", text: binding(\.sqlitePath)).accessibilityIdentifier("sqlitePath")
                     HStack {
-                        Button("Choose File…", action: chooseSQLiteFile).controlHover().connectionButtonFocus()
+                        Button("Choose File…", action: chooseLocalDatabaseFile).controlHover().connectionButtonFocus()
                         Button("Create Database…", action: createSQLiteDatabase).controlHover().connectionButtonFocus()
                     }
                     Text("Open an existing local SQLite file, or explicitly create a new database. Saving or testing a connection never creates a missing file.")
@@ -394,10 +404,14 @@ struct ConnectionEditorView: View {
                 Picker("Environment", selection: valueBinding(\.policy.environment)) {
                     ForEach(ConnectionEnvironment.allCases) { Text($0.label).tag($0) }
                 }.frame(minHeight: 24).controlHover().connectionButtonFocus().accessibilityIdentifier("connectionEnvironment")
-                Toggle("Readonly", isOn: valueBinding(\.policy.readOnly))
-                    .padding(.horizontal, 6).frame(minHeight: 24).controlHover().accessibilityIdentifier("connectionReadOnly")
-                Text(draft.engine == .sqlite ? "Readonly opens the database without write access and blocks modifying SQL, PRAGMA changes and writable attachments." : draft.engine == .mongodb ? "Local readonly blocks output pipelines and unknown operations in DBeer. Use a MongoDB role with restricted permissions for server protection." : draft.engine == .cassandra ? "Local readonly blocks evaluated writes and unknown CQL in DBeer. It does not enable a server read mode. Use a server role with restricted permissions for strict protection." : "Readonly blocks evaluated writes and unknown SQL, and enables server read mode. Functions and database objects can hide side effects. Use restricted database privileges for strict protection.")
-                    .font(.caption).appSecondaryText()
+                if draft.engine == .duckdb {
+                    LabeledContent("Access", value: "Read-only")
+                } else {
+                    Toggle("Readonly", isOn: valueBinding(\.policy.readOnly))
+                        .padding(.horizontal, 6).frame(minHeight: 24).controlHover().accessibilityIdentifier("connectionReadOnly")
+                    Text(draft.engine == .sqlite ? "Readonly opens the database without write access and blocks modifying SQL, PRAGMA changes and writable attachments." : draft.engine == .mongodb ? "Local readonly blocks output pipelines and unknown operations in DBeer. Use a MongoDB role with restricted permissions for server protection." : draft.engine == .cassandra ? "Local readonly blocks evaluated writes and unknown CQL in DBeer. It does not enable a server read mode. Use a server role with restricted permissions for strict protection." : "Readonly blocks evaluated writes and unknown SQL, and enables server read mode. Functions and database objects can hide side effects. Use restricted database privileges for strict protection.")
+                        .font(.caption).appSecondaryText()
+                }
             }
             if draft.engine == .cassandra {
                 Section("Cassandra") {
@@ -476,13 +490,14 @@ struct ConnectionEditorView: View {
         })
     }
 
-    private func chooseSQLiteFile() {
+    private func chooseLocalDatabaseFile() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = "Choose an existing local SQLite database."
+        panel.message = "Choose an existing local \(draft.engine.displayName) database."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        draft.sqlitePath = url.path
+        if draft.engine == .duckdb { draft.duckdbPath = url.path }
+        else { draft.sqlitePath = url.path }
     }
 
     private func createSQLiteDatabase() {
@@ -542,6 +557,10 @@ struct ConnectionEditorView: View {
 
     private func save(connectAfterSaving: Bool) {
         guard canSave, let settings = draft.settings else {
+            if draft.engine.usesLocalDatabaseFile {
+                validationState.wrappedValue = "Enter a name and choose a local database file."
+                return
+            }
             validationState.wrappedValue = draft.engine == .cassandra ? "Enter a name, contact points, a valid port, and supported consistency. Authentication and keyspace are optional." : "Enter a name, host, database, user, and a port from 1 to 65535."
             return
         }
@@ -625,6 +644,7 @@ struct ConnectionDraft {
     var port: String
     var database: String
     var sqlitePath = ""
+    var duckdbPath = ""
     var user: String
     var password = ""
     var usesPasswordCommand = false
@@ -668,6 +688,7 @@ struct ConnectionDraft {
             passwordArguments = String(decoding: data, as: UTF8.self)
         }
         sqlitePath = connection?.sqlite?.path ?? ""
+        duckdbPath = connection?.duckdb?.path ?? ""
         name = connection?.name ?? ""
         engine = connection?.engine ?? .postgresql
         host = connection?.contactPoints?.joined(separator: ", ") ?? connection?.host ?? "localhost"
@@ -699,7 +720,7 @@ struct ConnectionDraft {
         if user == engine.defaultUser { user = next.defaultUser }
         if !next.sslModes.contains(sslMode) { sslMode = "verify-full" }
         engine = next
-        if next == .sqlite {
+        if next.usesLocalDatabaseFile {
             sslMode = "disable"
             sshEnabled = false
             usesPasswordCommand = false
@@ -747,6 +768,12 @@ struct ConnectionDraft {
     }
 
     var settings: ConnectionSettings? {
+        if engine == .duckdb {
+            let file = DuckDBSettings(path: duckdbPath)
+            guard file.isValid else { return nil }
+            return ConnectionSettings(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
+                engine: .duckdb, policy: .init(environment: policy.environment, readOnly: true), duckdb: file)
+        }
         if engine == .sqlite {
             let file = SQLiteSettings(path: sqlitePath)
             guard file.isValid else { return nil }

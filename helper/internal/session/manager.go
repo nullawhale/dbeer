@@ -212,6 +212,12 @@ func (manager *Manager) run() {
 					}
 					continue
 				}
+				if command.Connection.DatabaseEngine() == "duckdb" && !command.Connection.Valid() {
+					if !emit(protocol.ErrorResponse(command, "validation", "DuckDB requires an ordinary local file connection.")) {
+						return
+					}
+					continue
+				}
 				if command.Connection.SessionPurpose == "monitor" && command.Connection.DatabaseEngine() != "postgresql" && command.Connection.DatabaseEngine() != "mysql" && command.Connection.DatabaseEngine() != "mariadb" {
 					if !emit(protocol.ErrorResponse(command, "capability", "Session monitoring is available only for PostgreSQL and MySQL.")) {
 						return
@@ -471,7 +477,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 	if connection.Policy != nil {
 		policy = *connection.Policy
 	}
-	if owner.monitorOnly {
+	if owner.monitorOnly || engine == "duckdb" {
 		policy.ReadOnly = true
 		connection.Policy = &policy
 	}
@@ -617,6 +623,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					outgoing = append(outgoing, protocol.ErrorResponse(pending, "cancelled", "Connection attempt was cancelled."))
 				} else {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
+					if engine == "duckdb" {
+						outgoing = append(outgoing, response)
+						continue
+					}
 					if !owner.structureOnly {
 						response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
 							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability || capability == protocol.StructureMariaDBCharsetCapability || capability == protocol.StructureMariaDBVarcharWidenCapability || capability == protocol.StructureMariaDBVarcharNarrowingCapability || capability == protocol.StructureMariaDBDecimalNarrowingCapability || capability == protocol.StructureMariaDBMixedRebuildCapability || capability == protocol.StructureMariaDBMixedReorderCapability || capability == protocol.StructureMariaDBStorageConversionCapability || capability == protocol.StructureMariaDBHashResizeCapability || capability == protocol.StructureMariaDBTimestampHistoryAppendCapability || capability == protocol.StructureMariaDBHashCreateCapability || capability == protocol.StructureMariaDBKeyCreateCapability || capability == protocol.StructureMariaDBKeyResizeCapability || capability == protocol.StructureMariaDBListCapability
@@ -702,6 +712,15 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			default:
 			}
+			if engine == "duckdb" && command.Type != "execute" && command.Type != "operation.assess" &&
+				command.Type != "cancel" && command.Type != "disconnect" {
+				owner.manager.forgetPending(command)
+				owner.invalidateGrant()
+				response := rejectedCommand(command, "capability", "This DuckDB connection supports read-only SQL execution.")
+				response.Connected, response.TransactionStatus = physical != nil, txStatus
+				outgoing = append(outgoing, response)
+				continue
+			}
 			var response protocol.Response
 			switch command.Type {
 			case "structure.physical.status":
@@ -740,6 +759,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else if command.ResultValues != "" && command.Type != "command.execute" && !slices.Contains(adapter.Capabilities(engine), protocol.NativeResultValuesCapability) {
 					owner.manager.forgetPending(command)
 					response = rejectedCommand(command, "capability", "This adapter does not provide native result values.")
+				} else if engine == "duckdb" && command.Export != nil {
+					owner.manager.forgetPending(command)
+					owner.invalidateGrant()
+					response = rejectedCommand(command, "capability", "DuckDB execution to a file is unavailable.")
 				} else if command.Type == "execute" && queryParameterError(engine, command) != nil {
 					owner.manager.forgetPending(command)
 					owner.invalidateGrant()

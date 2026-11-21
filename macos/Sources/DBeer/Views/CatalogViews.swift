@@ -21,7 +21,15 @@ struct ProfileCatalogRow: View {
 
     private var isConnected: Bool { workspace.services[profile.id]?.connectionState == .connected }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if profile.engine == .duckdb {
+            row.accessibilityIdentifier("profile-\(profile.id.uuidString)")
+        } else {
+            disclosure
+        }
+    }
+
+    private var disclosure: some View {
         DisclosureGroup(isExpanded: Binding(get: { expanded.wrappedValue }, set: { setExpanded($0) })) {
             catalog
         } label: {
@@ -96,7 +104,10 @@ struct ProfileCatalogRow: View {
             .frame(width: 16, height: 16)
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { setExpanded(!expanded.wrappedValue) }
+        .onTapGesture(count: 2) {
+            if profile.engine == .duckdb { Task { await workspace.connectProfile(profile.id) } }
+            else { setExpanded(!expanded.wrappedValue) }
+        }
         .onTapGesture { Task { await workspace.library.selectConnection(profile.id) } }
         .catalogRowHover()
         .catalogRowContextMenu { contextMenu }
@@ -118,7 +129,9 @@ struct ProfileCatalogRow: View {
         if [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine) {
             menu.addCatalogAction("Export Schema Bundle…", enabled: workspace.canManageWorkspace) { workspace.showSchemaBundle(profile) }
         }
-        menu.addCatalogAction("Find Data…", enabled: workspace.canManageWorkspace) { workspace.showDatabaseValueSearch(profile) }
+        if profile.engine != .duckdb {
+            menu.addCatalogAction("Find Data…", enabled: workspace.canManageWorkspace) { workspace.showDatabaseValueSearch(profile) }
+        }
         if [.postgresql, .mysql, .mariadb].contains(profile.engine) {
             menu.addCatalogAction("Create Table from CSV…", enabled: workspace.canManageWorkspace) { workspace.showDataTransfer(profile) }
             menu.addCatalogAction("Copy Table to Connection…", enabled: workspace.canManageWorkspace) { workspace.showDataTransfer(profile, mode: "table") }
@@ -133,7 +146,9 @@ struct ProfileCatalogRow: View {
                 Task { await workspace.showClusterNodes(profile.id) }
             }
         }
-        menu.addCatalogAction("Refresh") { Task { await workspace.loadSchemas(profile.id, refresh: true) } }
+        if profile.engine != .duckdb {
+            menu.addCatalogAction("Refresh") { Task { await workspace.loadSchemas(profile.id, refresh: true) } }
+        }
         menu.addItem(.separator())
         menu.addCatalogAction("Export Connection…") { workspace.exportProfiles([profile]) }
         menu.addCatalogAction("Edit Connection…") { edit() }

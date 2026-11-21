@@ -55,7 +55,7 @@ extension ApplicationWorkspace {
     }
 
     func showDatabaseValueSearch(_ profile: SavedConnection) {
-        guard canManageWorkspace else { return }
+        guard profile.engine != .duckdb, canManageWorkspace else { return }
         let intent = databaseSearchPresentation.requestOpen()
         databaseSearchRequestedProfileID = profile.id
         Task { [weak self] in

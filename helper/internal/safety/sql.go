@@ -52,13 +52,23 @@ func Classify(engine, sql string) []Statement {
 	} else if engine == "mariadb" {
 		engine = "mysql"
 	}
-	if engine != "postgres" && engine != "mysql" && engine != "sqlite" {
+	if engine != "postgres" && engine != "mysql" && engine != "sqlite" && engine != "duckdb" {
 		return []Statement{{0, len(sql), Unknown, "unsupported_dialect"}}
 	}
 	l := lexer{sql: sql, engine: engine}
 	tokens, ok := l.scan(0, 0)
 	if !ok {
 		return []Statement{{0, len(sql), Unknown, "ambiguous_or_invalid_syntax"}}
+	}
+	if engine == "duckdb" {
+		if len(tokens) > 0 && tokens[len(tokens)-1].text == ";" {
+			tokens = tokens[:len(tokens)-1]
+		}
+		if len(tokens) == 0 {
+			return nil
+		}
+		kind, reason := classify(engine, tokens, 0)
+		return []Statement{{tokens[0].start, tokens[len(tokens)-1].end, kind, reason}}
 	}
 	var result []Statement
 	start := 0
@@ -125,7 +135,7 @@ func (l *lexer) scan(close byte, depth int) ([]token, bool) {
 			l.pos++
 			continue
 		}
-		if c == '-' && l.has("--") && (l.engine == "postgres" || l.engine == "sqlite" || l.engine == "cassandra" || l.pos+2 == len(l.sql) || isSpace(l.sql[l.pos+2])) {
+		if c == '-' && l.has("--") && (l.engine == "postgres" || l.engine == "sqlite" || l.engine == "cassandra" || l.engine == "duckdb" || l.pos+2 == len(l.sql) || isSpace(l.sql[l.pos+2])) {
 			l.lineComment()
 			continue
 		}
@@ -143,7 +153,7 @@ func (l *lexer) scan(close byte, depth int) ([]token, bool) {
 			}
 			continue
 		}
-		if c == ')' || c == ']' || c == '}' && l.engine == "cassandra" {
+		if c == ')' || c == ']' || c == '}' && (l.engine == "cassandra" || l.engine == "duckdb") {
 			if c != close {
 				return nil, false
 			}
@@ -160,7 +170,7 @@ func (l *lexer) scan(close byte, depth int) ([]token, bool) {
 				return nil, false
 			}
 			l.pos += end + 1
-		case c == '(' || c == '[' || c == '{' && l.engine == "cassandra":
+		case c == '(' || c == '[' || c == '{' && (l.engine == "cassandra" || l.engine == "duckdb"):
 			t.kind, t.text = group, string(c)
 			l.pos++
 			end := byte(')')
@@ -184,13 +194,13 @@ func (l *lexer) scan(close byte, depth int) ([]token, bool) {
 			if !l.quoted(c, false) {
 				return nil, false
 			}
-		case l.engine == "postgres" && (c == 'e' || c == 'E') && l.pos+1 < len(l.sql) && l.sql[l.pos+1] == '\'':
+		case (l.engine == "postgres" || l.engine == "duckdb") && (c == 'e' || c == 'E') && l.pos+1 < len(l.sql) && l.sql[l.pos+1] == '\'':
 			t.kind = literal
 			l.pos++
 			if !l.quoted('\'', true) {
 				return nil, false
 			}
-		case c == '$' && (l.engine == "postgres" || l.engine == "cassandra"):
+		case c == '$' && (l.engine == "postgres" || l.engine == "cassandra" || l.engine == "duckdb"):
 			delimiter := l.dollarDelimiter()
 			if l.engine == "cassandra" && delimiter != "$$" {
 				return nil, false
@@ -258,7 +268,7 @@ func (l *lexer) comment() bool {
 	depth := 1
 	for l.pos < len(l.sql) {
 		if l.has("/*") {
-			if l.engine != "postgres" || depth >= 128 {
+			if l.engine != "postgres" && l.engine != "duckdb" || depth >= 128 {
 				return false
 			}
 			depth++
@@ -357,6 +367,9 @@ func classify(engine string, ts []token, depth int) (Kind, string) {
 	if ts[0].kind != word {
 		return Unknown, "unsupported_statement"
 	}
+	if engine == "duckdb" {
+		return classifyDuckDB(ts, depth+1)
+	}
 	switch ts[0].text {
 	case "WITH":
 		return classifyWith(engine, ts, depth+1)
@@ -453,13 +466,13 @@ func classifyWith(engine string, ts []token, depth int) (Kind, string) {
 			return Unknown, "unsupported_cte"
 		}
 		i++
-		if engine == "postgres" && i < len(ts) && ts[i].text == "NOT" {
+		if (engine == "postgres" || engine == "duckdb") && i < len(ts) && ts[i].text == "NOT" {
 			i++
 			if i >= len(ts) || ts[i].text != "MATERIALIZED" {
 				return Unknown, "unsupported_cte"
 			}
 		}
-		if engine == "postgres" && i < len(ts) && ts[i].text == "MATERIALIZED" {
+		if (engine == "postgres" || engine == "duckdb") && i < len(ts) && ts[i].text == "MATERIALIZED" {
 			i++
 		}
 		if i >= len(ts) || ts[i].kind != group || ts[i].text != "(" {
@@ -503,6 +516,10 @@ func inspectQuery(engine string, ts []token, depth int) (Kind, string) {
 			continue
 		}
 		switch t.text {
+		case "FROM", "JOIN":
+			if engine == "duckdb" && i+1 < len(ts) && ts[i+1].kind == literal {
+				return Unknown, "external_relation"
+			}
 		case "INTO":
 			result, reason = combine(result, reason, Write, "select_into")
 		case "FOR":
@@ -536,7 +553,10 @@ func inspectExpressionContext(engine string, ts []token, depth int, parentFuncti
 	}
 	result, reason := Read, "read"
 	for i, t := range ts {
-		if t.text == ":=" {
+		if engine == "duckdb" && t.kind == symbol && (t.text == "$" || t.text == "?") {
+			return Unknown, "query_parameters_unavailable"
+		}
+		if t.text == ":=" && !(engine == "duckdb" && (parentFunction == "STRUCT_PACK" || parentFunction == "UNION_VALUE")) {
 			result, reason = combine(result, reason, Write, "variable_assignment")
 		}
 		if t.kind != group {
@@ -580,7 +600,7 @@ func inspectExpressionContext(engine string, ts []token, depth int, parentFuncti
 			mysqlConvertType = commas == 1
 		}
 		if i >= 2 && name.kind == word && typeModifier(engine, name.text) &&
-			(parentFunction == "CAST" && ts[i-2].text == "AS" || engine == "postgres" && ts[i-2].text == "::" || mysqlConvertType) && numericModifiers(t.children) {
+			(parentFunction == "CAST" && ts[i-2].text == "AS" || (engine == "postgres" || engine == "duckdb") && ts[i-2].text == "::" || mysqlConvertType) && numericModifiers(t.children) {
 			continue
 		}
 		// A qualified or quoted name may refer to a user function even when
@@ -968,7 +988,7 @@ var postgresTypeModifiers = names("NUMERIC DECIMAL CHAR VARCHAR CHARACTER NCHAR 
 var mysqlTypeModifiers = names("DECIMAL CHAR NCHAR TIME DATETIME BINARY FLOAT")
 
 func typeModifier(engine, name string) bool {
-	return engine == "postgres" && postgresTypeModifiers[name] || engine == "mysql" && mysqlTypeModifiers[name]
+	return (engine == "postgres" || engine == "duckdb") && postgresTypeModifiers[name] || engine == "mysql" && mysqlTypeModifiers[name]
 }
 
 var explainOptions = names("ANALYZE ANALYSE VERBOSE COSTS SETTINGS GENERIC_PLAN BUFFERS SERIALIZE WAL TIMING SUMMARY MEMORY FORMAT")
@@ -987,7 +1007,7 @@ VERSION CURRENT_USER SESSION_USER MD5 REGEXP_REPLACE REGEXP_LIKE REGEXP_SUBSTR R
 `)
 
 func readFunction(engine, name string) bool {
-	return commonReadFunctions[name] || engine == "postgres" && postgresReadFunctions[name] || engine == "mysql" && mysqlReadFunctions[name] || engine == "sqlite" && sqliteReadFunctions[name]
+	return commonReadFunctions[name] || engine == "postgres" && postgresReadFunctions[name] || engine == "mysql" && mysqlReadFunctions[name] || engine == "sqlite" && sqliteReadFunctions[name] || engine == "duckdb" && duckDBReadFunctions[name]
 }
 
 var sqliteReadFunctions = names("SQLITE_VERSION SQLITE_SOURCE_ID SQLITE_COMPILEOPTION_GET SQLITE_COMPILEOPTION_USED TOTAL IFNULL IIF GROUP_CONCAT HEX UNHEX TYPEOF QUOTE UNICODE CHAR INSTR RANDOM RANDOMBLOB ZEROBLOB DATE TIME DATETIME JULIANDAY UNIXEPOCH STRFTIME TIMEDIFF JSON JSON_ARRAY JSON_OBJECT JSON_EXTRACT JSON_TYPE JSON_VALID JSON_ARRAY_LENGTH JSON_EACH JSON_TREE JSON_GROUP_ARRAY JSON_GROUP_OBJECT JSON_QUOTE JSON_SET JSON_INSERT JSON_REPLACE JSON_REMOVE")

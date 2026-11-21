@@ -108,6 +108,9 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 	if owner.monitorOnly {
 		return protocol.ErrorResponse(command, "policy", "This session is reserved for readonly monitoring.")
 	}
+	if engine == "duckdb" && (len(command.Operations) != 1 || command.Operations[0].Type != "execute" || command.Operations[0].Export != nil) {
+		return protocol.ErrorResponse(command, "capability", "DuckDB can assess a single read-only SQL statement.")
+	}
 	preparedSQL := []string{}
 	assessment := &protocol.OperationAssessment{Decision: "allow", Policy: policy, Operations: []protocol.AssessedOperation{}}
 	if len(sessions) > 0 {

@@ -87,6 +87,9 @@ AUTO_INCREMENT primary key, online index creation and removal, independent
 column removal, and selected same-schema foreign-key repair. See
 [MariaDB scope and requirements](GUIDE.md#mariadb-partial-support).
 
+Development builds also open existing DuckDB files for read-only SQL queries.
+See the [DuckDB preview](GUIDE.md#duckdb-read-only-preview) for supported values and file requirements.
+
 The packaged macOS release is **0.5.0 · build 14**. See the [guide](GUIDE.md)
 and [changelog](CHANGELOG.md) for supported workflows and their limits.
 

@@ -153,7 +153,7 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 			var side SchemaSide
 			if value, ok := nested["connection"]; ok {
 				c, ok := parseConnection(value)
-				if !ok {
+				if !ok || c.DuckDB != nil {
 					return r, false
 				}
 				side.Connection = c

@@ -5,12 +5,14 @@ struct ImportedProfile: Identifiable, Equatable, Sendable {
     var profile: SavedConnection
     var isSelected = true
     var sqliteFileNameHint: String?
+    var duckdbFileNameHint: String?
+    var localDatabaseFileNameHint: String? { profile.engine == .duckdb ? duckdbFileNameHint : sqliteFileNameHint }
     var id: UUID { profile.id }
 
-    /// Recomputed before importing too, so a CA removed after preview does not
-    /// silently switch the connection to the system trust store.
-    var requiresSQLiteSelection: Bool {
-        profile.engine == .sqlite && (profile.sqlite.map { $0.isValid && ProfileTransfer.isLocalReadableCA($0.path) } != true)
+    var requiresSQLiteSelection: Bool { profile.engine == .sqlite && requiresLocalDatabaseSelection }
+
+    var requiresLocalDatabaseSelection: Bool {
+        profile.engine.usesLocalDatabaseFile && (profile.localDatabaseFile.map { $0.isValid && ProfileTransfer.isLocalReadableCA($0.path) } != true)
     }
 
     var requiresSSHKeySelection: Bool {
@@ -72,9 +74,11 @@ enum ProfileTransfer {
         var ssh: PortableSSH?
         var mongodb: MongoDBSettings?
         var sqliteFileName: String?
+        var duckdbFileName: String?
 
         init(_ saved: SavedConnection) {
             sqliteFileName = saved.engine == .sqlite ? saved.sqlite.map { URL(fileURLWithPath: $0.path).lastPathComponent } : nil
+            duckdbFileName = saved.engine == .duckdb ? saved.duckdb.map { URL(fileURLWithPath: $0.path).lastPathComponent } : nil
             ssh = saved.ssh.map(PortableSSH.init)
             mongodb = saved.mongodb
             name = saved.name
@@ -96,7 +100,9 @@ enum ProfileTransfer {
                 host: host, port: port, database: database, user: user, password: "", sslMode: sslMode,
                 sslRootCert: sslRootCert, engine: engine, policy: policy ?? ExecutionPolicy(), contactPoints: contactPoints,
                 localDatacenter: localDatacenter, consistency: consistency, ssh: ssh?.configuration.runtime(profileId: UUID()), mongodb: mongodb,
-                sqlite: engine == .sqlite ? SQLiteSettings(path: "") : nil)), sqliteFileNameHint: sqliteFileName)
+                sqlite: engine == .sqlite ? SQLiteSettings(path: "") : nil,
+                duckdb: engine == .duckdb ? DuckDBSettings(path: "") : nil)),
+                sqliteFileNameHint: sqliteFileName, duckdbFileNameHint: duckdbFileName)
         }
     }
 
@@ -119,8 +125,8 @@ enum ProfileTransfer {
             }
             var uniqueKeys = UniqueJSONKeys(data)
             try uniqueKeys.validate()
-            let permitted: Set<String> = ["name", "engine", "host", "port", "database", "user", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "mongodb", "sqliteFileName"]
-            let required = permitted.subtracting(["sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "mongodb", "sqliteFileName"])
+            let permitted: Set<String> = ["name", "engine", "host", "port", "database", "user", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "mongodb", "sqliteFileName", "duckdbFileName"]
+            let required = permitted.subtracting(["sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "mongodb", "sqliteFileName", "duckdbFileName"])
             guard raw.allSatisfy({ Set($0.keys).isSubset(of: permitted) && required.isSubset(of: Set($0.keys)) }) else {
                 throw ProfileTransferError.invalid
             }
@@ -165,14 +171,21 @@ enum ProfileTransfer {
               profiles.allSatisfy({ profile in
                   var native = profile.imported().profile.settings(password: "")
                   if profile.engine == .sqlite { native.sqlite = SQLiteSettings(path: "/requires-local-selection") }
+                  if profile.engine == .duckdb { native.duckdb = DuckDBSettings(path: "/requires-local-selection") }
                   if native.ssh?.authMethod == .privateKey { native.ssh?.identityFile = "/requires-local-selection" }
-                  let fields = profile.engine == .sqlite ? [profile.name] : [profile.name, profile.host] + ([.cassandra, .mongodb].contains(profile.engine) ? [] : [profile.database, profile.user])
+                  let fields = profile.engine.usesLocalDatabaseFile ? [profile.name] : [profile.name, profile.host] + ([.cassandra, .mongodb].contains(profile.engine) ? [] : [profile.database, profile.user])
                   return fields.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                       !$0.contains("\0") && $0.utf8.count <= 1_024 } && profile.name.count <= 128 &&
                       native.hasValidNativeFields &&
-                      (profile.engine == .sqlite ? profile.sqliteFileName.map { !$0.isEmpty && $0.utf8.count <= 255 && !$0.contains(where: { "/\\\0".contains($0) }) } == true : profile.sqliteFileName == nil) &&
+                      validLocalFileName(profile.sqliteFileName, required: profile.engine == .sqlite) &&
+                      validLocalFileName(profile.duckdbFileName, required: profile.engine == .duckdb) &&
                       (profile.sslRootCert.map { validCAHint($0) } ?? true)
               }) else { throw ProfileTransferError.invalid }
+    }
+
+    private static func validLocalFileName(_ name: String?, required: Bool) -> Bool {
+        guard required else { return name == nil }
+        return name.map { !$0.isEmpty && $0.utf8.count <= 255 && !$0.contains(where: { "/\\\0".contains($0) }) } == true
     }
 
     /// Portable absolute hints carry no authority on another OS. Only a POSIX

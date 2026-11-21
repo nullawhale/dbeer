@@ -20,11 +20,13 @@ struct SavedConnection: Identifiable, Codable, Equatable, Sendable {
     var passwordCommand: PasswordCommand?
     var mongodb: MongoDBSettings?
     var sqlite: SQLiteSettings?
+    var duckdb: DuckDBSettings?
 
     init(id: UUID = UUID(), name: String, settings: ConnectionSettings) {
         ssh = settings.ssh?.configuration
         passwordCommand = settings.passwordCommand
         sqlite = settings.sqlite
+        duckdb = settings.duckdb
         mongodb = settings.mongodb
         self.id = id
         self.name = name
@@ -42,12 +44,13 @@ struct SavedConnection: Identifiable, Codable, Equatable, Sendable {
     }
 
     fileprivate enum CodingKeys: String, CodingKey {
-        case id, name, engine, host, port, database, user, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, passwordCommand, mongodb, sqlite
+        case id, name, engine, host, port, database, user, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, passwordCommand, mongodb, sqlite, duckdb
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sqlite = try values.decodeIfPresent(SQLiteSettings.self, forKey: .sqlite)
+        duckdb = try values.decodeIfPresent(DuckDBSettings.self, forKey: .duckdb)
         mongodb = try values.decodeIfPresent(MongoDBSettings.self, forKey: .mongodb)
         ssh = try values.decodeIfPresent(SSHConfiguration.self, forKey: .ssh)
         passwordCommand = try values.decodeIfPresent(PasswordCommand.self, forKey: .passwordCommand)
@@ -69,15 +72,24 @@ struct SavedConnection: Identifiable, Codable, Equatable, Sendable {
     func settings(password: String) -> ConnectionSettings {
         ConnectionSettings(host: host, port: port, database: database, user: user,
             password: password, sslMode: sslMode, sslRootCert: sslRootCert, engine: engine, policy: policy, contactPoints: contactPoints,
-            localDatacenter: localDatacenter, consistency: consistency, ssh: ssh?.runtime(profileId: id), passwordCommand: passwordCommand, mongodb: mongodb, sqlite: sqlite)
+            localDatacenter: localDatacenter, consistency: consistency, ssh: ssh?.runtime(profileId: id), passwordCommand: passwordCommand, mongodb: mongodb, sqlite: sqlite, duckdb: duckdb)
     }
 
     var endpointDescription: String {
-        engine == .sqlite ? sqlite?.path ?? "Database file unavailable" : "\(user)@\(host):\(port)/\(database)"
+        engine.usesLocalDatabaseFile ? localDatabaseFile?.path ?? "Database file unavailable" : "\(user)@\(host):\(port)/\(database)"
+    }
+
+    var localDatabaseFile: LocalDatabaseFileSettings? {
+        engine == .duckdb ? duckdb : engine == .sqlite ? sqlite : nil
+    }
+
+    mutating func selectLocalDatabaseFile(_ path: String) {
+        if engine == .sqlite { sqlite = .init(path: path) }
+        if engine == .duckdb { duckdb = .init(path: path) }
     }
 
     func matches(_ settings: ConnectionSettings) -> Bool {
-        sqlite == settings.sqlite && mongodb == settings.mongodb && passwordCommand == settings.passwordCommand && ssh == settings.ssh?.configuration && engine == settings.engine && host == settings.host && port == settings.port && database == settings.database &&
+        sqlite == settings.sqlite && duckdb == settings.duckdb && mongodb == settings.mongodb && passwordCommand == settings.passwordCommand && ssh == settings.ssh?.configuration && engine == settings.engine && host == settings.host && port == settings.port && database == settings.database &&
             user == settings.user && sslMode == settings.sslMode && sslRootCert == settings.sslRootCert && policy == settings.policy &&
             contactPoints == settings.contactPoints && localDatacenter == settings.localDatacenter && consistency == settings.consistency
     }

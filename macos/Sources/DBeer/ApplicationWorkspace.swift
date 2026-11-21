@@ -1275,7 +1275,7 @@ final class ApplicationWorkspace: ObservableObject {
             _ = try await ensureHelper()
             if case .success(let settings) = startupConnection {
                 let existing = library.savedConnections.first { $0.matches(settings) }
-                if await library.saveConnection(name: existing?.name ?? (settings.database.isEmpty ? settings.host : settings.database), settings: settings, id: existing?.id),
+                if await library.saveConnection(name: existing?.name ?? (settings.duckdb.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? (settings.database.isEmpty ? settings.host : settings.database)), settings: settings, id: existing?.id),
                    let id = library.selectedConnectionId { await connectProfile(id) }
             } else if case .failure(let failure) = startupConnection { reportError(failure.localizedDescription) }
             if documents.isEmpty { newDocument(profileID: library.selectedConnectionId) }
@@ -1958,7 +1958,7 @@ final class ApplicationWorkspace: ObservableObject {
                   Int(runtime.port) == profile.port, runtime.database == profile.database,
                   runtime.contactPoints == profile.contactPoints, runtime.localDatacenter == profile.localDatacenter,
                   runtime.consistency == profile.consistency, runtime.ssh?.configuration == profile.ssh,
-                  runtime.mongodb == profile.mongodb, runtime.sqlite == profile.sqlite,
+                  runtime.mongodb == profile.mongodb, runtime.sqlite == profile.sqlite, runtime.duckdb == profile.duckdb,
                   runtime.user == profile.user, runtime.sslMode == profile.sslMode,
                   (runtime.sslRootCert.isEmpty ? nil : runtime.sslRootCert) == profile.sslRootCert else {
                 throw ExecutionPolicyError(message: "The profile changed. Disconnect and reconnect before loading data or executing SQL.")
@@ -3471,16 +3471,16 @@ final class ApplicationWorkspace: ObservableObject {
         } catch { reportError(error.localizedDescription) }
     }
 
-    func chooseImportedSQLiteFile(_ id: UUID) {
+    func chooseImportedLocalDatabaseFile(_ id: UUID) {
         guard !isImportingProfiles, let original = importPreview?.first(where: { $0.id == id }),
-              original.profile.engine == .sqlite else { return }
+              original.profile.engine.usesLocalDatabaseFile else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = "Select the SQLite database on this Mac. Imported file names do not grant access to local files."
+        panel.message = "Select the database on this Mac. Imported file names do not grant access to local files."
         guard panel.runModal() == .OK, let selected = panel.url else { return }
         guard !isImportingProfiles, let index = importPreview?.firstIndex(where: { $0.id == id && $0 == original }) else { return }
-        importPreview?[index].profile.sqlite = SQLiteSettings(path: selected.path)
+        importPreview?[index].profile.selectLocalDatabaseFile(selected.path)
     }
 
     func chooseImportedCA(_ id: UUID) {
@@ -3506,8 +3506,8 @@ final class ApplicationWorkspace: ObservableObject {
         guard !isImportingProfiles else { return }
         let profiles = selectedImportProfiles
         guard !profiles.isEmpty else { return }
-        guard !profiles.contains(where: { $0.requiresCASelection || $0.requiresSSHKeySelection || $0.requiresSQLiteSelection }) else {
-            importError = "Choose local SQLite files, missing CA files and local SSH private keys before importing."
+        guard !profiles.contains(where: { $0.requiresCASelection || $0.requiresSSHKeySelection || $0.requiresLocalDatabaseSelection }) else {
+            importError = "Choose local database files, missing CA files and local SSH private keys before importing."
             return
         }
         isImportingProfiles = true
@@ -3531,7 +3531,7 @@ final class ApplicationWorkspace: ObservableObject {
 
     var canImportProfiles: Bool {
         !isImportingProfiles && !selectedImportProfiles.isEmpty &&
-            !selectedImportProfiles.contains(where: { $0.requiresCASelection || $0.requiresSSHKeySelection || $0.requiresSQLiteSelection })
+            !selectedImportProfiles.contains(where: { $0.requiresCASelection || $0.requiresSSHKeySelection || $0.requiresLocalDatabaseSelection })
     }
 
     func selectImportProfile(_ id: UUID, selected: Bool) {
@@ -3675,7 +3675,7 @@ final class ApplicationWorkspace: ObservableObject {
     /// must never initiate a database connection or use a tab's transaction.
     func loadCompletionCatalog(_ profileID: UUID, refresh: Bool = false) async {
         guard shutdownTask == nil, !isClosing, !disconnectingProfiles.contains(profileID),
-              let service = services[profileID], service.connectionState == .connected,
+              let service = services[profileID], service.connectionState == .connected, service.engine != .duckdb,
               let sessionID = service.sessionId else { return }
         if let loading = completionLoads[profileID] {
             if refresh { loading.task.cancel() }
@@ -3727,7 +3727,8 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     func loadSchemas(_ profileID: UUID, refresh: Bool = false) async {
-        guard refresh || catalogRoots[profileID] == nil else { return }
+        guard library.savedConnections.first(where: { $0.id == profileID })?.engine != .duckdb,
+              refresh || catalogRoots[profileID] == nil else { return }
         if refresh {
             structureEditor?.invalidate()
             migrationComposer?.invalidate()
@@ -4288,7 +4289,7 @@ final class ApplicationWorkspace: ObservableObject {
         let term = catalogSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         catalogSearchResults = [:]
         guard !term.isEmpty else { return }
-        for profileID in services.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+        for profileID in services.keys.sorted(by: { $0.uuidString < $1.uuidString }) where services[profileID]?.engine != .duckdb {
             guard !Task.isCancelled, catalogSearch.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
             let isPostgres = library.savedConnections.first(where: { $0.id == profileID })?.engine == .postgresql
             let typeOrigin = isPostgres ? currentPostgresTypeCatalogOrigin(profileID: profileID) : nil

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Open existing DuckDB files in read-only profiles on Apple Silicon. SQL tabs
+  use independent connections to the selected file and retain exact values
+  for supported result types.
+
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.
 

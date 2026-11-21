@@ -18,6 +18,30 @@ Homebrew installation is not available.
 
 Multiple profiles can run simultaneously. Each SQL tab gets its own connection on first execution and retains its transaction, SET state, and temporary tables until disconnected. The catalog and data tabs use separate sessions. Stop cancels the selected execution; Disconnect closes one profile's sessions.
 
+## DuckDB read-only preview
+
+Development builds on Apple Silicon include DuckDB 2.0.0. In **New Connection**,
+choose DuckDB, then use **Choose File** to select an existing database on a local
+filesystem. Open a SQL tab and run one read query such as `SELECT * FROM my_table`.
+Tabs use independent native connections to the same file. Stop interrupts execution
+on the selected tab. Preparing a complex statement can delay cancellation.
+Restored tabs stay disconnected. Profile exports contain the
+filename, and importing a profile requires choosing the local file again.
+
+The preview supports `SELECT`, `VALUES`, read-only CTEs and simple `SHOW` and
+`DESCRIBE` statements. Results retain exact integers and decimals, binary values,
+fixed arrays, structs and unions. Cast JSON, temporal values, variable-length
+lists and maps to `VARCHAR` if you need to inspect them in this preview. The grid
+retains up to 1,000 rows within its result size limits. DuckDB runs with read-only
+file access, external data reads and extension loading disabled, and no disk
+spill. The preview accepts single read statements without parameters. Catalog
+navigation, data editing, backups and file creation are outside this preview.
+
+Disconnect before moving or replacing an open file. Choose a regular file with
+one filesystem name. The native driver reserves `?` and `#` in connection strings,
+so those characters are unavailable in file paths. If another application holds
+a write lock, close it before opening the database in DBeer.
+
 ## MariaDB partial support
 
 MariaDB uses a separate, partial Go adapter in the native macOS client. The

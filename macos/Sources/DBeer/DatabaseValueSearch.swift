@@ -189,6 +189,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     var unavailableReason: String? {
         switch profile.engine {
         case .postgresql, .mysql, .mariadb, .sqlite: nil
+        case .duckdb: "Database-wide search is unavailable for DuckDB."
         case .mongodb: "This client currently searches relational table values. MongoDB collection fields can be sampled; use its JSON query editor for collection searches."
         case .cassandra: "This client currently searches relational table values. Use Cassandra's key/index filters or CQL to choose valid partition predicates."
         }

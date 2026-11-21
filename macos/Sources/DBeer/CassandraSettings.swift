@@ -21,12 +21,14 @@ enum CassandraSettings {
 
 extension ConnectionSettings {
     var hasValidNativeFields: Bool {
-        if engine == .sqlite {
-            return sqlite?.isValid == true && host.isEmpty && port == 0 && database.isEmpty && user.isEmpty &&
+        if engine.usesLocalDatabaseFile {
+            let validFile = engine == .duckdb ? duckdb?.isValid == true && sqlite == nil && policy.readOnly && sessionPurpose == nil
+                : sqlite?.isValid == true && duckdb == nil
+            return validFile && host.isEmpty && port == 0 && database.isEmpty && user.isEmpty &&
                 password.isEmpty && passwordCommand == nil && ssh == nil && sslMode == "disable" && sslRootCert == nil &&
                 mongodb == nil && contactPoints == nil && localDatacenter == nil && consistency == nil
         }
-        guard sqlite == nil else { return false }
+        guard sqlite == nil, duckdb == nil else { return false }
         if let passwordCommand, !passwordCommand.isValid || !password.isEmpty || user.isEmpty { return false }
         guard ssh?.isValid != false else { return false }
         let fields = [host, database, user, localDatacenter ?? ""] + (contactPoints ?? [])

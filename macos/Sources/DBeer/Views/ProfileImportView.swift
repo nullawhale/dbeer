@@ -26,13 +26,13 @@ struct ProfileImportView: View {
                         .accessibilityIdentifier("import-profile-\(imported.id.uuidString)")
                     VStack(alignment: .leading, spacing: 6) {
                         Text(imported.profile.name).font(.headline)
-                        if imported.profile.engine == .sqlite {
-                            Text(imported.profile.sqlite?.path.isEmpty == false ? imported.profile.sqlite!.path : imported.sqliteFileNameHint ?? "SQLite database")
+                        if imported.profile.engine.usesLocalDatabaseFile {
+                            Text(imported.profile.localDatabaseFile.flatMap { $0.path.isEmpty ? nil : $0.path } ?? imported.localDatabaseFileNameHint ?? imported.profile.engine.displayName + " database")
                                 .font(.callout).textSelection(.enabled)
-                            Button(imported.requiresSQLiteSelection ? "Choose Local Database…" : "Change Database…") {
-                                workspace.chooseImportedSQLiteFile(imported.id)
+                            Button(imported.requiresLocalDatabaseSelection ? "Choose Local Database…" : "Change Database…") {
+                                workspace.chooseImportedLocalDatabaseFile(imported.id)
                             }.controlHover().disabled(!imported.isSelected)
-                            if imported.requiresSQLiteSelection {
+                            if imported.requiresLocalDatabaseSelection {
                                 Text("Choose a database on this Mac before importing.").font(.caption).foregroundStyle(.orange)
                             }
                         } else {

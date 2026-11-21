@@ -114,7 +114,9 @@ func (value NativeValue) valid(depth int, budget *nativeValueBudget) bool {
 			return false
 		}
 	}
-	if value.Engine != "" && value.Engine != "postgresql" && value.Engine != "mysql" && value.Engine != "mariadb" && value.Engine != "sqlite" && value.Engine != "mongodb" && value.Engine != "cassandra" {
+	switch value.Engine {
+	case "", "postgresql", "mysql", "mariadb", "sqlite", "mongodb", "cassandra", "duckdb":
+	default:
 		return false
 	}
 	if value.Value != nil {

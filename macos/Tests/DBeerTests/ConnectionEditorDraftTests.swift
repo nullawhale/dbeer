@@ -7,6 +7,10 @@ import Testing
 @MainActor
 struct ConnectionEditorDraftTests {
     private func profile(engine: DatabaseEngine = .postgresql, name: String = "Team database") -> SavedConnection {
+        if engine == .duckdb {
+            return SavedConnection(name: name, settings: .init(host: "", port: 0, database: "", user: "", password: "",
+                sslMode: "disable", engine: .duckdb, policy: .init(readOnly: true), duckdb: .init(path: "/connection-fixtures/local.duckdb")))
+        }
         if engine == .sqlite {
             return SavedConnection(name: name, settings: ConnectionSettings(host: "", port: 0, database: "", user: "",
                 password: "", sslMode: "disable", engine: .sqlite, sqlite: SQLiteSettings(path: "/connection-fixtures/local.sqlite")))
@@ -46,7 +50,7 @@ struct ConnectionEditorDraftTests {
     @Test(arguments: DatabaseEngine.allCases)
     func duplicatePrefillsSettingsWithANewSSHIdentityAndAnEditableEngine(engine: DatabaseEngine) throws {
         let source = profile(engine: engine)
-        let fixtureIsValid = source.settings(password: engine == .sqlite ? "" : "fixture-database-secret").hasValidNativeFields
+        let fixtureIsValid = source.settings(password: engine.usesLocalDatabaseFile ? "" : "fixture-database-secret").hasValidNativeFields
         try #require(fixtureIsValid, "The duplicated connection fixture must be valid for its engine and SSH topology.")
         let request = ConnectionEditorRequest.duplicate(source)
         let draft = request.makeDraft()
@@ -66,7 +70,7 @@ struct ConnectionEditorDraftTests {
         changed.selectEngine(next)
         #expect(changed.engine == next && changed.port == String(next.defaultPort))
         #expect(source.engine == engine && draft.engine == engine)
-        if engine != .sqlite { #expect(request.makeDraft().settings?.ssh?.profileId != draft.settings?.ssh?.profileId) }
+        if !engine.usesLocalDatabaseFile { #expect(request.makeDraft().settings?.ssh?.profileId != draft.settings?.ssh?.profileId) }
     }
 
     @Test func duplicateNamesFitTheEditorLimitWithoutSplittingUnicodeCharacters() {

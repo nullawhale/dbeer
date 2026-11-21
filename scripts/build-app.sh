@@ -58,15 +58,14 @@ mkdir -p "$app/Contents/Resources/SQLite-Licenses"
 cp -f "$repo_root/helper/internal/sqlite/licenses/"* "$app/Contents/Resources/SQLite-Licenses/"
 mkdir -p "$app/Contents/Resources/MCP-Licenses"
 cp -f "$repo_root/helper/internal/mcpbridge/licenses/"* "$app/Contents/Resources/MCP-Licenses/"
+mkdir -p "$app/Contents/Resources/DuckDB-Licenses"
+cp -R "$repo_root/helper/third_party/duckdb-licenses/." "$app/Contents/Resources/DuckDB-Licenses/"
 export GOCACHE="$build_root/.cache/go"
 export GOMODCACHE="$build_root/.cache/go-mod"
 export CLANG_MODULE_CACHE_PATH="$build_root/.cache/clang"
 export SWIFTPM_MODULECACHE_OVERRIDE="$build_root/.cache/swift-modules"
 
-(
-    cd "$repo_root/helper"
-    go build -trimpath -o "$app/Contents/Helpers/dbeer-core" ./cmd/dbeer-core
-)
+"$repo_root/scripts/duckdb-go.sh" build -trimpath -o "$app/Contents/Helpers/dbeer-core" ./cmd/dbeer-core
 swift build --disable-sandbox --cache-path "$build_root/.cache/swiftpm" \
     --package-path "$repo_root/macos" --scratch-path "$build_root/swift" \
     --configuration "$configuration" -debug-info-format none --product DBeer

@@ -32,7 +32,8 @@ struct ConnectionTesterTests {
                 trace.write(kind + '\\n')
             reply = {'requestId':command['requestId']}
             if kind == 'hello':
-                reply.update(type='hello.ack', protocolVersion=6)
+                reply.update(type='hello.ack', protocolVersion=6,
+                    capabilities=[] if mode=='duckdb-legacy' else ['duckdbReadOnlyV1'])
             elif kind == 'ssh.probe':
                 ssh = command['connection']['ssh']
                 assert ssh['profileId'] != source
@@ -40,10 +41,13 @@ struct ConnectionTesterTests {
                     'port':ssh['port'], 'algorithm':'ssh-ed25519', 'fingerprint':'SHA256:fixture'})
             elif kind == 'connect':
                 settings = command['connection']
-                if settings['engine'] == 'sqlite':
+                if settings['engine'] in ('sqlite','duckdb'):
+                    engine = settings['engine']
                     assert settings['host'] == '' and settings['port'] == 0
                     assert settings['password'] == '' and settings['sslMode'] == 'disable'
-                    assert settings['sqlite']['path'] == '/connection-fixtures/local.sqlite'
+                    assert settings[engine]['path'] == '/connection-fixtures/local.' + engine
+                    if engine == 'duckdb':
+                        assert 'sqlite' not in settings and settings['policy']['readOnly']
                 else:
                     assert settings['host'] == 'draft.example.test'
                     assert settings['password'] == 'draft-fixture-secret'
@@ -66,7 +70,10 @@ struct ConnectionTesterTests {
                     reply.update(type='error', category='connection', message='Authentication failed.',
                         connected=False, outcomeUnknown=False)
                 else:
-                    reply.update(type='connect.result', engine=settings['engine'], capabilities=['execute'],
+                    caps = ['execute']
+                    if settings['engine'] == 'duckdb' and mode != 'duckdb-unverified-session':
+                        caps.append('duckdbReadOnlyV1')
+                    reply.update(type='connect.result', engine=settings['engine'], capabilities=caps,
                         sessionId='temporary-test-session', transactionStatus='unsupported' if settings['engine'] in ['cassandra','mongodb'] else 'idle')
             elif kind == 'disconnect':
                 assert command['sessionId'] == 'temporary-test-session'
@@ -86,6 +93,10 @@ struct ConnectionTesterTests {
     }
 
     private func settings(engine: DatabaseEngine = .postgresql) -> ConnectionSettings {
+        if engine == .duckdb {
+            return ConnectionSettings(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
+                engine: .duckdb, policy: .init(readOnly: true), duckdb: .init(path: "/connection-fixtures/local.duckdb"))
+        }
         if engine == .sqlite {
             return ConnectionSettings(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
                 engine: .sqlite, sqlite: SQLiteSettings(path: "/connection-fixtures/local.sqlite"))
@@ -122,6 +133,25 @@ struct ConnectionTesterTests {
         #expect(await fixture.client.waitForExit().status == 0)
         tester.reset()
         #expect(tester.state == .idle)
+    }
+
+    @Test func outdatedHelperDoesNotReceiveTheDuckDBFilePath() async throws {
+        let fixture = try fixture(mode: "duckdb-legacy")
+        defer { fixture.remove() }
+        let tester = ConnectionTester(helperFactory: { fixture.client })
+        await tester.test(settings(engine: .duckdb))
+        guard case .failed(let error) = tester.state else { Issue.record("An older helper accepted DuckDB"); return }
+        #expect(error == BackendRequestError.unsupportedDuckDB.localizedDescription)
+        #expect(fixture.trace == ["hello", "shutdown"])
+    }
+
+    @Test func duckdbSessionMustConfirmNativeReadOnlyCapability() async throws {
+        let fixture = try fixture(mode: "duckdb-unverified-session")
+        defer { fixture.remove() }
+        let tester = ConnectionTester(helperFactory: { fixture.client })
+        await tester.test(settings(engine: .duckdb))
+        guard case .failed = tester.state else { Issue.record("DuckDB connected without native read-only evidence"); return }
+        #expect(!fixture.trace.contains("disconnect"))
     }
 
     @Test(arguments: ["reject", "disconnect-error"])

@@ -15,6 +15,7 @@ import (
 	"dbeer/helper/internal/comparisonjob"
 	"dbeer/helper/internal/datacomparisonjob"
 	"dbeer/helper/internal/dbtools"
+	"dbeer/helper/internal/duckdb"
 	"dbeer/helper/internal/mariadb"
 	"dbeer/helper/internal/mcpbridge"
 	"dbeer/helper/internal/mongodb"
@@ -101,6 +102,8 @@ func openDatabase(ctx context.Context, connection protocol.Connection) (adapter.
 	switch connection.DatabaseEngine() {
 	case "sqlite":
 		return sqlitedb.Open(ctx, connection)
+	case "duckdb":
+		return duckdb.Open(ctx, connection)
 	case "mongodb":
 		return mongodb.Open(ctx, connection)
 	case "postgresql":
@@ -244,6 +247,9 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 				response = protocol.Response{Type: "hello.ack", RequestID: command.RequestID, ProtocolVersion: protocol.Version, Capabilities: []string{protocol.NativeResultValuesCapability, protocol.NativeCommandsCapability, protocol.StructureAuthoringCapability, protocol.StructureIndexAuthoringCapability, protocol.StructureDestructiveCapability, protocol.StructureReconstructionCapability, protocol.StructureMigrationsCapability, protocol.StructurePhysicalCapability, protocol.StructureMariaDBRangeTailCapability, protocol.StructureMariaDBRangeTailDropCapability, protocol.StructureMariaDBRangeTruncateCapability, protocol.StructureMariaDBRangeInteriorDropCapability, protocol.StructureMariaDBMixedRebuildCapability, protocol.StructureMariaDBMixedReorderCapability, protocol.StructureMariaDBHashCreateCapability, protocol.StructureMariaDBKeyCreateCapability, protocol.StructureMariaDBKeyResizeCapability, protocol.StructureMariaDBListCapability, protocol.StructureMariaDBHashResizeCapability, protocol.StructureMariaDBRangeExchangeCapability, protocol.StructureMariaDBVarcharWidenCapability, protocol.StructureMariaDBVarcharNarrowingCapability, protocol.StructureMariaDBDecimalNarrowingCapability, protocol.StructureMariaDBFiniteRangeCreateCapability, protocol.StructureMariaDBRangeTailSplitCapability, protocol.StructureMariaDBStorageConversionCapability, protocol.StructureMariaDBSupportingIndexMigrationCapability, protocol.StructureMariaDBRangeAppendCapability, protocol.StructureMariaDBSignednessCapability, protocol.StructureMariaDBAutoIncrementRemovalCapability, protocol.StructureMariaDBAutoIncrementEnableCapability, protocol.StructureMariaDBCollationCapability, protocol.StructureMariaDBNativeStorageAppendCapability, protocol.StructureMariaDBIntegerNarrowingCapability, protocol.StructureMariaDBCharsetCapability, protocol.StructureMariaDBDropTableCapability, protocol.StructureMariaDBVirtualExpressionCapability, protocol.StructureMariaDBTimestampHistoryCapability, protocol.StructureMariaDBTimestampHistoryAppendCapability, protocol.StructureMariaDBStoredAppendCapability, protocol.StructureMariaDBFiniteRangeRemoveCapability, protocol.StructureMariaDBOrdinaryMigrationCapability, protocol.StructureMariaDBMigrationCreateCapability, protocol.StructureMariaDBExplicitCreateEngineCapability, protocol.StructureMariaDBNumericReorderCapability, protocol.StructureMariaDBNumericRebuildCapability, protocol.StructureAdvancedKindsCapability, protocol.SchemaObservationCapability, protocol.CatalogMetadataCapability, protocol.DataTransferCapability, protocol.DatabaseToolsCapability, protocol.SessionMonitorCapability, protocol.TableImportCapability, protocol.QueryParametersCapability, protocol.ExplainParametersCapability, protocol.ExplainOptionsCapability, protocol.ExplainMetricsCapability, protocol.ExplainDMLCapability, protocol.TuningCapability, protocol.EngineDiagnosticsCapability, "capturedExportV1", "formatInsertsV1", "passwordCommandV1", protocol.BrowseFilterTreeCapability, protocol.NativeCellFilterCapability, protocol.CatalogColumnTypesCapability, protocol.ResultComparisonCapability, protocol.SchemaComparisonCapability, protocol.SchemaBundleCapability, protocol.SchemaMariaDBDatabaseOptionsCapability, protocol.SchemaBundleSourceCapability, protocol.DataComparisonCapability, syncplan.Capability}, BuildIdentity: identity}
 				if tunnels != nil {
 					response.Capabilities = append(response.Capabilities, "sshTunnelsV1", "sshConfigV1")
+				}
+				if duckdb.Available() {
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBReadOnlyCapability)
 				}
 			}
 			if !emit(response) {

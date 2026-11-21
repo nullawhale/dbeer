@@ -125,7 +125,7 @@ func parseDataComparison(raw json.RawMessage, kind string) (DataComparisonReques
 				side = r.Target
 			}
 			connection, ok := parseConnection(nested["connection"])
-			if !ok || side == nil || !side.Table.Valid() {
+			if !ok || connection.DuckDB != nil || side == nil || !side.Table.Valid() {
 				return r, false
 			}
 			side.Connection = connection

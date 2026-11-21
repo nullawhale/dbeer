@@ -4,7 +4,7 @@ import Foundation
 /// Local command rejection before a request is registered or written to stdin.
 /// Keep this distinct from a malformed or oversized reply from the helper.
 enum BackendRequestError: LocalizedError, Sendable, Equatable {
-    case cancelledBeforeDispatch, invalidCommand, duplicateRequest, frameTooLarge, encodingFailed, unsupportedSSHConfiguration, unsupportedPasswordCommand, unsupportedQueryParameters, unsupportedTableImport, unsupportedSessionMonitor
+    case cancelledBeforeDispatch, invalidCommand, duplicateRequest, frameTooLarge, encodingFailed, unsupportedSSHConfiguration, unsupportedPasswordCommand, unsupportedQueryParameters, unsupportedTableImport, unsupportedSessionMonitor, unsupportedDuckDB
 
     var errorDescription: String? {
         let explanation: String
@@ -18,6 +18,7 @@ enum BackendRequestError: LocalizedError, Sendable, Equatable {
         case .unsupportedPasswordCommand: explanation = "This helper does not support password commands. Rebuild the matching app and helper."
         case .unsupportedQueryParameters: explanation = "This helper does not support query parameters. Rebuild the matching app and helper."
         case .unsupportedTableImport: explanation = "This helper does not support table import. Rebuild the matching app and helper."
+        case .unsupportedDuckDB: explanation = "This helper does not support local read-only DuckDB connections."
         case .unsupportedSessionMonitor: explanation = "This helper does not support the session monitor. Rebuild the matching app and helper."
         }
         return explanation + " The command was not sent."
@@ -93,6 +94,7 @@ actor BackendClient {
     private var exit: Exit?
     private var exitWaiters: [CheckedContinuation<Exit, Never>] = []
     private var ready = false
+    private var duckDBReadOnlySupported = false
     private var capturedExportSupported = false
     private var sshTunnelsSupported = false
     private var sshConfigurationSupported = false
@@ -1469,6 +1471,12 @@ actor BackendClient {
                   command.operations == nil, command.authorization == nil, command.sequence == nil,
                   command.sshTrust == nil, command.insert == nil else { throw BackendRequestError.invalidCommand }
         } else if command.comparison != nil { throw BackendRequestError.invalidCommand }
+        if let connection = command.connection, connection.engine == .duckdb || connection.duckdb != nil {
+            guard command.type == "connect", connection.engine == .duckdb, connection.hasValidNativeFields else {
+                throw BackendRequestError.invalidCommand
+            }
+            guard duckDBReadOnlySupported else { throw BackendRequestError.unsupportedDuckDB }
+        }
         if let purpose = command.connection?.sessionPurpose {
             guard ["structure", "import", "monitor"].contains(purpose), ["connect", "ssh.probe", "ssh.trust"].contains(command.type),
                   command.connection.map({ (purpose == "monitor" ? [.postgresql, .mysql, .mariadb] : [.postgresql, .mysql, .mariadb, .sqlite]).contains($0.engine) }) == true else {
@@ -1627,6 +1635,11 @@ actor BackendClient {
             return
         }
         if command.type == "connect", reply.type == "connect.result", reply.engine != command.connection?.engine {
+            fail(BackendTransportError(.invalidMessage))
+            return
+        }
+        if command.type == "connect", reply.type == "connect.result", reply.engine == .duckdb,
+           reply.capabilities?.contains(duckDBReadOnlyCapability) != true {
             fail(BackendTransportError(.invalidMessage))
             return
         }
@@ -1798,6 +1811,7 @@ actor BackendClient {
         // The original frame has already validated optional product metadata.
         // Native SwiftUI helpers remain compatible without GPUI product pairing.
         if reply.type == "hello.ack" {
+            duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
             sshTunnelsSupported = reply.capabilities?.contains("sshTunnelsV1") == true
             sshConfigurationSupported = reply.capabilities?.contains("sshConfigV1") == true

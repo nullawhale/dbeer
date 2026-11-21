@@ -1,0 +1,155 @@
+import Foundation
+import Testing
+@testable import DBeer
+
+/// Local fixtures, private model stores and the regular helper. No app or window activation.
+@MainActor
+struct DuckDBProfileTests {
+    private func settings(_ path: String = "/fixture/private/local.duckdb") -> ConnectionSettings {
+        .init(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
+              engine: .duckdb, policy: .init(readOnly: true), duckdb: .init(path: path))
+    }
+
+    @Test func existingFileDraftForcesReadOnlyAndKeepsSeparateWireFields() throws {
+        var draft = ConnectionDraft(connection: nil)
+        draft.selectEngine(.sqlite)
+        draft.sqlitePath = "/fixture/private/older.sqlite"
+        draft.selectEngine(.duckdb)
+        #expect(draft.settings == nil)
+        draft.duckdbPath = "/fixture/private/local.duckdb"
+        draft.policy.readOnly = false
+        let connection = try #require(draft.settings)
+        #expect(connection == settings() && connection.hasValidNativeFields)
+        let wire = try JSONEncoder().encode(BackendCommand.connect(connection))
+        let envelope = try #require(JSONSerialization.jsonObject(with: wire) as? [String: Any])
+        let payload = try #require(envelope["connection"] as? [String: Any])
+        #expect(payload["duckdb"] as? [String: String] == ["path": "/fixture/private/local.duckdb"])
+        #expect(payload["sqlite"] == nil && payload["ssh"] == nil)
+        #expect((payload["policy"] as? [String: Any])?["readOnly"] as? Bool == true)
+        #expect(try JSONDecoder().decode(BackendCommand.self, from: wire).connection == connection)
+        let profile = SavedConnection(name: "Local research", settings: connection)
+        let persisted = try JSONEncoder().encode(SavedConnectionLibrary(connections: [profile]))
+        #expect(try JSONDecoder().decode(SavedConnectionLibrary.self, from: persisted).connections == [profile])
+        #expect(profile.endpointDescription == "/fixture/private/local.duckdb")
+        #expect(SQLHistoryProfile(profile).endpointDescription == profile.endpointDescription)
+        #expect(!profile.matches(settings("/fixture/private/other.duckdb")))
+
+        var rejected = connection
+        rejected.policy.readOnly = false
+        #expect(!rejected.hasValidNativeFields)
+        rejected = connection
+        rejected.sqlite = .init(path: "/fixture/private/older.sqlite")
+        #expect(!rejected.hasValidNativeFields)
+        rejected = connection
+        rejected.host = "fixture.invalid"
+        #expect(!rejected.hasValidNativeFields)
+        rejected = connection
+        rejected.sessionPurpose = "structure"
+        #expect(!rejected.hasValidNativeFields)
+        for invalid in ["", "relative.duckdb", "//server/db", "file:/fixture/local.duckdb", "/fixture/bad\0file"] {
+            #expect(!settings(invalid).hasValidNativeFields)
+        }
+    }
+
+    @Test func portableFilenameIsAReSelectionHintWithoutAbsolutePathOrWriteAuthority() throws {
+        let saved = SavedConnection(name: "Local research", settings: settings())
+        let exported = try ProfileTransfer.encode([saved])
+        let text = String(decoding: exported, as: UTF8.self)
+        #expect(text.contains("\"duckdbFileName\"") && text.contains("local.duckdb"))
+        #expect(!text.contains("/fixture/private/") && !text.contains("password") && !text.contains("sqliteFileName"))
+        let preview = try #require(ProfileTransfer.preview(exported).first)
+        #expect(preview.profile.id != saved.id)
+        #expect(preview.profile.engine == .duckdb && preview.profile.policy.readOnly)
+        #expect(preview.localDatabaseFileNameHint == "local.duckdb")
+        #expect(preview.requiresLocalDatabaseSelection && preview.profile.duckdb?.path == "")
+        #expect(!preview.profile.settings(password: "").hasValidNativeFields)
+        let forged = text.replacingOccurrences(of: "local.duckdb", with: "/fixture/private/local.duckdb")
+        #expect(throws: ProfileTransferError.self) { try ProfileTransfer.preview(Data(forged.utf8)) }
+    }
+
+    @Test func ordinaryTypedResultsAdmitDuckDBScalarListAndMapEvidence() throws {
+        let integer = NativeValue(kind: "integer", value: "9223372036854775807", engine: "duckdb", nativeType: "BIGINT")
+        let list = NativeValue(kind: "list", engine: "duckdb", nativeType: "BIGINT[]", items: [integer])
+        let map = NativeValue(kind: "map", engine: "duckdb", nativeType: "MAP(VARCHAR, BIGINT[])",
+                              entries: [.init(key: .init(kind: "text", value: "entry"), value: list)])
+        #expect(integer.valid && list.valid && map.valid)
+        #expect(try JSONDecoder().decode(NativeValue.self, from: JSONEncoder().encode(map)) == map)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_PATH"] != nil ||
+        ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB"] == "1"))
+    func existingDuckDBFileUsesNormalReadOnlyWorkspaceAndIndependentSQLTabs() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["DBEER_TEST_DUCKDB_PATH"])
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let executable = environment["DBEER_TEST_HELPER"].map { URL(fileURLWithPath: $0) }
+            ?? root.appendingPathComponent("build/DBeer.app/Contents/Helpers/dbeer-core")
+        let directory = root.appendingPathComponent("build/duckdb-swift-profile/run-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let defaultsName = "DBeer.DuckDBIntegration." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName); try? FileManager.default.removeItem(at: directory) }
+        let profile = SavedConnection(name: "DuckDB fixture", settings: settings(path))
+        let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
+        let credentials = MemoryConnectionCredentialStore()
+        let documents = MemorySQLDocumentStore()
+        func makeWorkspace() -> ApplicationWorkspace {
+            let snapshots = ResultSnapshotStore(rootURL: directory.appendingPathComponent("snapshots"))
+            let themes = EditorThemeStore(defaults: defaults, directory: directory.appendingPathComponent("themes"))
+            return ApplicationWorkspace(connectionStore: connections, credentialStore: credentials, documentStore: documents,
+                commandShortcuts: AppShortcutStore(defaults: defaults), copySettings: ResultCopySettings(defaults: defaults),
+                editorThemes: themes, appearance: AppAppearance(defaults: defaults, editorThemes: themes),
+                sqlFolders: SQLFolderLibrary(automaticallyRefresh: false), sqlLibrary: SQLLibrary(),
+                tableBrowsePresets: TableBrowsePresetStore(fileURL: directory.appendingPathComponent("presets.json")),
+                logicalRelationships: LogicalRelationshipStore(fileURL: directory.appendingPathComponent("relationships.json")),
+                resultSnapshots: ResultSnapshotsModel(store: snapshots),
+                planArtifacts: PlanArtifactsModel(store: PlanArtifactStore(rootURL: directory.appendingPathComponent("evidence"))),
+                investigations: InvestigationLibraryModel(store: MemoryInvestigationStore(), snapshotStore: snapshots, autosaveDelay: nil),
+                automaticallyWatchFiles: false, closeDecision: { _ in .discard }, executionDecision: { _ in true },
+                queryParameterDecision: { _, _ in nil }, explainOptionsDecision: { _ in nil },
+                helperFactory: { BackendClient(executableURL: executable) })
+        }
+
+        let workspace = makeWorkspace()
+        var restoredId: UUID?
+        do {
+            await workspace.start()
+            let first = workspace.newDocument(profileID: profile.id, text: "SELECT exact FROM native_fixture")
+            let second = workspace.newDocument(profileID: profile.id, text: "SELECT absent FROM native_fixture")
+            #expect(workspace.services.isEmpty && first.runtime == nil && second.runtime == nil)
+            await workspace.connectProfile(profile.id)
+            let service = try #require(workspace.services[profile.id])
+            try #require(service.connectionState == .connected, Comment(rawValue: service.errorMessage ?? "DuckDB connection failed"))
+            #expect(service.engine == .duckdb && service.policy.readOnly)
+            #expect(service.capabilities.contains(duckDBReadOnlyCapability) && service.capabilities.contains("execute") &&
+                    !service.capabilities.contains("gridEditing") &&
+                    !service.capabilities.contains("catalog") && !service.capabilities.contains("tableStructureEditorV1"))
+            await workspace.run(first, sql: first.text)
+            await workspace.run(second, sql: second.text)
+            let firstRuntime = try #require(first.runtime)
+            let secondRuntime = try #require(second.runtime)
+            let sessions = try [service.sessionId, firstRuntime.sessionId, secondRuntime.sessionId].map { try #require($0) }
+            #expect(Set(sessions).count == 3)
+            try #require(firstRuntime.queryFailure == nil && secondRuntime.queryFailure == nil)
+            #expect(firstRuntime.result?.rows == [["9223372036854775807"]])
+            #expect(firstRuntime.result?.nativeValues?.first?.first?.kind == "integer")
+            #expect(firstRuntime.result?.nativeValues?.first?.first?.engine == "duckdb")
+            #expect(secondRuntime.result?.rows == [[nil]])
+            #expect(secondRuntime.result?.nativeValues?.first?.first?.kind == "null")
+            restoredId = first.id
+        } catch {
+            await workspace.shutdown()
+            throw error
+        }
+        await workspace.flushDocuments()
+        await workspace.shutdown()
+
+        let restored = makeWorkspace()
+        await restored.start()
+        let restoredDocument = restored.documents.first { $0.id == restoredId }
+        #expect(restoredDocument?.profileID == profile.id && restoredDocument?.text == "SELECT exact FROM native_fixture")
+        #expect(restoredDocument?.runtime == nil && restored.services.isEmpty)
+        await restored.shutdown()
+    }
+}

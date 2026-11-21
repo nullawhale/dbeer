@@ -21,6 +21,7 @@ const MaxIDBytes = 128
 
 type Connection struct {
 	SQLite          *SQLiteSettings  `json:"sqlite,omitempty"`
+	DuckDB          *DuckDBSettings  `json:"duckdb,omitempty"`
 	SessionPurpose  string           `json:"sessionPurpose,omitempty"`
 	MongoDB         *MongoDBSettings `json:"mongodb,omitempty"`
 	PasswordCommand *PasswordCommand `json:"passwordCommand,omitempty"`
@@ -363,6 +364,9 @@ func ParseCommand(frame []byte) (Command, error) {
 		if !ok {
 			return command, failure
 		}
+		if connection.DuckDB != nil && command.Type != "connect" {
+			return command, failure
+		}
 		command.Connection = &connection
 		if command.Type != "connect" && command.Type != "sqlite.create" && connection.SSH == nil {
 			return command, failure
@@ -579,7 +583,7 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 	}
-	if (command.NativeCommand != nil || command.Operations != nil || command.ResultValues != "" || command.SchemaComparison != nil || command.Catalog != nil && command.Catalog.HasNativeValue()) && !JSONUnicodeValid(frame) {
+	if (command.NativeCommand != nil || command.Operations != nil || command.ResultValues != "" || command.SchemaComparison != nil || command.Catalog != nil && command.Catalog.HasNativeValue() || command.Connection != nil && command.Connection.DuckDB != nil) && !JSONUnicodeValid(frame) {
 		failure.RequestID, failure.SessionID, failure.QueryID = "", "", ""
 		return Command{}, failure
 	}
@@ -777,6 +781,14 @@ func parseConnection(raw json.RawMessage) (Connection, bool) {
 			return connection, false
 		}
 	}
+	if raw, exists := fields["duckdb"]; exists {
+		settings, ok := changesObject(raw, "path", "path")
+		var duckDB DuckDBSettings
+		if !ok || !stringField(settings, "path", &duckDB.Path) || !duckDB.Valid() {
+			return connection, false
+		}
+		connection.DuckDB = &duckDB
+	}
 	if raw, exists := fields["mongodb"]; exists {
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
@@ -804,7 +816,7 @@ func parseConnection(raw json.RawMessage) (Connection, bool) {
 	}
 	for name := range fields {
 		switch name {
-		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite":
+		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite", "duckdb":
 		default:
 			return connection, false
 		}

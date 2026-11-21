@@ -5,34 +5,40 @@ enum BackendProtocol {
     static let maxFrameBytes = 16 * 1_024 * 1_024
 }
 
-enum DatabaseEngine: String, Codable, CaseIterable, Identifiable, Sendable {
-    case postgresql, mysql, mariadb, cassandra, mongodb, sqlite
+let duckDBReadOnlyCapability = "duckdbReadOnlyV1"
 
-    static let availableCases: [Self] = [.postgresql, .mysql, .mariadb, .cassandra, .mongodb, .sqlite]
+enum DatabaseEngine: String, Codable, CaseIterable, Identifiable, Sendable {
+    case postgresql, mysql, mariadb, cassandra, mongodb, sqlite, duckdb
+
+    static let availableCases: [Self] = [.postgresql, .mysql, .mariadb, .cassandra, .mongodb, .sqlite, .duckdb]
     var id: String { rawValue }
+    var usesLocalDatabaseFile: Bool { self == .sqlite || self == .duckdb }
     /// Shared lexical quoting; engine identity and server capabilities stay distinct.
     var usesMySQLSyntax: Bool { self == .mysql || self == .mariadb }
-    var displayName: String { switch self { case .postgresql: "PostgreSQL"; case .mysql: "MySQL"; case .mariadb: "MariaDB"; case .cassandra: "Apache Cassandra"; case .mongodb: "MongoDB"; case .sqlite: "SQLite" } }
-    var defaultPort: Int { switch self { case .postgresql: 5432; case .mysql, .mariadb: 3306; case .cassandra: 9042; case .mongodb: 27017; case .sqlite: 0 } }
-    var defaultDatabase: String { switch self { case .postgresql: "postgres"; case .mysql, .mariadb: "mysql"; case .cassandra, .mongodb, .sqlite: "" } }
-    var defaultUser: String { switch self { case .postgresql: "postgres"; case .mysql, .mariadb: "root"; case .cassandra, .mongodb, .sqlite: "" } }
+    var displayName: String { switch self { case .postgresql: "PostgreSQL"; case .mysql: "MySQL"; case .mariadb: "MariaDB"; case .cassandra: "Apache Cassandra"; case .mongodb: "MongoDB"; case .sqlite: "SQLite"; case .duckdb: "DuckDB" } }
+    var defaultPort: Int { switch self { case .postgresql: 5432; case .mysql, .mariadb: 3306; case .cassandra: 9042; case .mongodb: 27017; case .sqlite, .duckdb: 0 } }
+    var defaultDatabase: String { switch self { case .postgresql: "postgres"; case .mysql, .mariadb: "mysql"; case .cassandra, .mongodb, .sqlite, .duckdb: "" } }
+    var defaultUser: String { switch self { case .postgresql: "postgres"; case .mysql, .mariadb: "root"; case .cassandra, .mongodb, .sqlite, .duckdb: "" } }
     var sslModes: [String] {
         switch self {
         case .postgresql: ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
         case .mysql, .mariadb: ["disable", "require", "verify-ca", "verify-full"]
         case .cassandra, .mongodb: ["verify-full", "disable"]
-        case .sqlite: ["disable"]
+        case .sqlite, .duckdb: ["disable"]
         }
     }
 }
 
-struct SQLiteSettings: Codable, Sendable, Equatable {
+struct LocalDatabaseFileSettings: Codable, Sendable, Equatable {
     var path: String
 
     var isValid: Bool {
         path.hasPrefix("/") && !path.hasPrefix("//") && !path.contains("\0") && path.utf8.count <= 4_096
     }
 }
+
+typealias SQLiteSettings = LocalDatabaseFileSettings
+typealias DuckDBSettings = LocalDatabaseFileSettings
 
 struct ConnectionSettings: Codable, Sendable, Equatable {
     var sessionPurpose: String?
@@ -52,13 +58,15 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     var ssh: SSHSettings?
     var mongodb: MongoDBSettings?
     var sqlite: SQLiteSettings?
+    var duckdb: DuckDBSettings?
 
     init(host: String, port: Int, database: String, user: String, password: String,
          sslMode: String, sslRootCert: String? = nil, engine: DatabaseEngine = .postgresql,
          policy: ExecutionPolicy = ExecutionPolicy(), contactPoints: [String]? = nil,
          localDatacenter: String? = nil, consistency: String? = nil, ssh: SSHSettings? = nil,
-         passwordCommand: PasswordCommand? = nil, mongodb: MongoDBSettings? = nil, sqlite: SQLiteSettings? = nil) {
+         passwordCommand: PasswordCommand? = nil, mongodb: MongoDBSettings? = nil, sqlite: SQLiteSettings? = nil, duckdb: DuckDBSettings? = nil) {
         self.sqlite = sqlite
+        self.duckdb = duckdb
         self.mongodb = mongodb
         self.passwordCommand = passwordCommand
         self.ssh = ssh
@@ -77,13 +85,14 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite
+        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite, duckdb
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessionPurpose = try values.decodeIfPresent(String.self, forKey: .sessionPurpose)
         sqlite = try values.decodeIfPresent(SQLiteSettings.self, forKey: .sqlite)
+        duckdb = try values.decodeIfPresent(DuckDBSettings.self, forKey: .duckdb)
         mongodb = try values.decodeIfPresent(MongoDBSettings.self, forKey: .mongodb)
         ssh = try values.decodeIfPresent(SSHSettings.self, forKey: .ssh)
         engine = try values.decodeIfPresent(DatabaseEngine.self, forKey: .engine) ?? .postgresql

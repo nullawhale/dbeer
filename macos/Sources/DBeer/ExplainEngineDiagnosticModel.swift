@@ -20,6 +20,7 @@ extension DatabaseEngine {
         switch self {
         case .postgresql, .mysql, .mariadb, .sqlite, .mongodb: true
         case .cassandra: mode == .analyze
+        case .duckdb: false
         }
     }
 }
