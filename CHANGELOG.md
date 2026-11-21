@@ -8,6 +8,8 @@
   private working copy.
 - Capture native DuckDB Text and DOT plans through explicit read-only
   Explain and Analyze actions.
+- Inspect the latest eligible DuckDB Estimate for a read-only ART index suggestion.
+- Inspect bounded row-group and segment storage for persistent DuckDB tables.
 - Profile one scalar column from a fresh bounded read-only DuckDB snapshot
   on the original table connection.
 

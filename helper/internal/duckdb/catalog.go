@@ -218,7 +218,7 @@ func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Resp
 	result := s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
 		return s.executeCatalog(ctx, c)
 	})
-	if c.ValidDuckDBIncomingRelations() && result.Type == "query.result" && !s.sameFile() {
+	if (c.ValidDuckDBIncomingRelations() || c.ValidDuckDBStorageInfo()) && result.Type == "query.result" && !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), true)
 	}
@@ -289,6 +289,8 @@ func (s *Session) catalog(ctx context.Context, c protocol.Command, request proto
 		return s.readCatalog(ctx, c, visibleCatalogRelations+catalogObjectList+`
 			WHERE system.main.instr(system.main.lower(name), system.main.lower(?)) > 0 AND (? = '' OR schema_name = ?)
 			ORDER BY schema_name, name, kind LIMIT 1001`, request.Search, request.Schema, request.Schema)
+	case protocol.DuckDBStorageInfoCatalogKind:
+		return s.readStorageInfo(ctx, c)
 	case "indexes":
 		if request.ObjectKind != "table" || !s.SupportsDuckDBIndexCatalog() {
 			return s.failure(ctx, c, "capability", "DuckDB index metadata requires an ordinary connection to a stored table.", false), nil

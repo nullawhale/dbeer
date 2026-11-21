@@ -22,6 +22,7 @@ final class CatalogNode: ObservableObject, Identifiable {
     let localOID: String?
     let typeKind: String?
     let typeOrigin: PostgresTypeCatalogOrigin?
+    let duckDBStorageOwnerID: String?
     let parentObjectKind: String?
     let detail: String?
     @Published var children: [CatalogNode]?
@@ -32,7 +33,7 @@ final class CatalogNode: ObservableObject, Identifiable {
     init(profileID: UUID, name: String, kind: Kind, schema: String,
          object: String = "", objectKind: String = "", identity: String? = nil, detail: String? = nil,
          engine: DatabaseEngine? = nil, localOID: String? = nil, typeKind: String? = nil,
-         parentObjectKind: String? = nil, typeOrigin: PostgresTypeCatalogOrigin? = nil) {
+         parentObjectKind: String? = nil, typeOrigin: PostgresTypeCatalogOrigin? = nil, duckDBStorageOwnerID: String? = nil) {
         self.profileID = profileID
         self.name = name
         self.kind = kind
@@ -44,6 +45,7 @@ final class CatalogNode: ObservableObject, Identifiable {
         self.localOID = localOID
         self.typeKind = typeKind
         self.typeOrigin = typeOrigin
+        self.duckDBStorageOwnerID = duckDBStorageOwnerID
         self.parentObjectKind = parentObjectKind
         self.detail = detail
     }
@@ -78,6 +80,7 @@ final class CatalogNode: ObservableObject, Identifiable {
 struct CatalogInspection: Identifiable {
     let id = UUID()
     let title: String
+    var showsStorageInfo = false
     var structure: BackendMessage?
     var definition: String?
     var error: String?

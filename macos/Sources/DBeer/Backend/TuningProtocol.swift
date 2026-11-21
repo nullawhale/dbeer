@@ -3,21 +3,34 @@ import Foundation
 // Tuning evidence carries no grant; execution requests require fresh current-owner review.
 struct TuningInspectRequest: Codable, Sendable, Equatable {
     static let capability = "tuningV1"
+    static let duckDBCapability = "duckdbTuningInspectV1"
     var version: Int
     var source: ExplainRequest
     var capture: ExplainResult
     var target: StructureTarget
-    var valid: Bool { version == 1 && source.tuningSourceValid && source.context?.transactionStatus == "idle" && capture.valid && capture.mode == source.mode && capture.options == source.options && target.tuningTargetValid }
+    var estimateQueryId: String? = nil
+    var valid: Bool {
+        guard version == 1, source.tuningSourceValid, source.context?.transactionStatus == "idle", capture.valid,
+              capture.mode == source.mode, capture.options == source.options, target.tuningTargetValid else { return false }
+        if capture.support.engine == .duckdb {
+            return estimateQueryId.map(BackendMessage.validID) == true && source.mode == .plan && source.parameters == nil &&
+                source.options == nil && source.planKind == nil && source.duckDBWorkingCopy != true && source.duckDBFormat == nil &&
+                capture.format == "json" && capture.support.format == "json" && capture.status == "tree" &&
+                capture.complete && capture.raw.utf8.count <= 8_192
+        }
+        return estimateQueryId == nil
+    }
 }
 extension TuningInspectRequest {
-    private enum CodingKeys: String, CodingKey { case version, source, capture, target }
+    private enum CodingKeys: String, CodingKey { case version, source, capture, target, estimateQueryId }
     init(from decoder: Decoder) throws {
-        try requireExplainKeys(decoder, required: ["version", "source", "capture", "target"])
+        try requireExplainKeys(decoder, required: ["version", "source", "capture", "target"], optional: ["estimateQueryId"])
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         version = try fields.decode(Int.self, forKey: .version)
         source = try fields.decode(ExplainRequest.self, forKey: .source)
         capture = try fields.decode(ExplainResult.self, forKey: .capture)
         target = try fields.decode(StructureTarget.self, forKey: .target)
+        estimateQueryId = fields.contains(.estimateQueryId) ? try fields.decode(String.self, forKey: .estimateQueryId) : nil
         guard valid else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid tuning contract.")) }
     }
 }
@@ -117,6 +130,25 @@ extension TuningVariant {
         guard valid else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid tuning contract.")) }
     }
 }
+struct DuckDBTuningARTAdvice: Codable, Sendable, Equatable {
+    var nodeId: String
+    var column: String
+    var estimatedRows: String
+    var valid: Bool {
+        nodeId == "1" && column.range(of: #"\A[a-z_][a-z0-9_]{0,62}\z"#, options: .regularExpression) != nil &&
+            UInt64(estimatedRows).map { $0 > 0 && String($0) == estimatedRows } == true
+    }
+    private enum CodingKeys: String, CodingKey { case nodeId, column, estimatedRows }
+    init(from decoder: Decoder) throws {
+        try requireExplainKeys(decoder, required: ["nodeId", "column", "estimatedRows"])
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        nodeId = try fields.decode(String.self, forKey: .nodeId)
+        column = try fields.decode(String.self, forKey: .column)
+        estimatedRows = try fields.decode(String.self, forKey: .estimatedRows)
+        guard valid else { throw BackendTransportError(.invalidMessage) }
+    }
+}
+
 struct TuningInspection: Codable, Sendable, Equatable {
     var version: Int
     var engine: String
@@ -129,12 +161,20 @@ struct TuningInspection: Codable, Sendable, Equatable {
     var limitations: [String]
     var workMemKiB: Int? = nil
     var mariaDBOptimizer: MariaDBOptimizerObservation? = nil
-    var valid: Bool { version == 1 && ["postgresql", "mysql", "mariadb"].contains(engine) && serverVersion.utf8.count <= 256 && evidenceOrigin == "suppliedCapture" && tuningDigest(metadataFingerprint) && target.tuningTargetValid && indexes.count <= 1 && variants.count <= 1 && indexes.allSatisfy(\.valid) && variants.allSatisfy(\.valid) && tuningTexts(limitations) && (workMemKiB.map { engine == "postgresql" && (64...1_048_576).contains($0) } ?? true) && (mariaDBOptimizer.map { engine == "mariadb" && $0.valid } ?? true) }
+    var duckDBART: DuckDBTuningARTAdvice? = nil
+    var valid: Bool {
+        if engine == "duckdb" {
+            return version == 1 && !serverVersion.isEmpty && serverVersion.utf8.count <= 256 && evidenceOrigin == "ownedEstimate" &&
+                tuningDigest(metadataFingerprint) && target.tuningTargetValid && indexes.isEmpty && variants.isEmpty &&
+                workMemKiB == nil && mariaDBOptimizer == nil && tuningTexts(limitations) && (duckDBART?.valid ?? true)
+        }
+        return duckDBART == nil && version == 1 && ["postgresql", "mysql", "mariadb"].contains(engine) && serverVersion.utf8.count <= 256 && evidenceOrigin == "suppliedCapture" && tuningDigest(metadataFingerprint) && target.tuningTargetValid && indexes.count <= 1 && variants.count <= 1 && indexes.allSatisfy(\.valid) && variants.allSatisfy(\.valid) && tuningTexts(limitations) && (workMemKiB.map { engine == "postgresql" && (64...1_048_576).contains($0) } ?? true) && (mariaDBOptimizer.map { engine == "mariadb" && $0.valid } ?? true)
+    }
 }
 extension TuningInspection {
-    private enum CodingKeys: String, CodingKey { case version, engine, serverVersion, evidenceOrigin, metadataFingerprint, target, indexes, variants, limitations, workMemKiB, mariaDBOptimizer }
+    private enum CodingKeys: String, CodingKey { case version, engine, serverVersion, evidenceOrigin, metadataFingerprint, target, indexes, variants, limitations, workMemKiB, mariaDBOptimizer, duckDBART }
     init(from decoder: Decoder) throws {
-        try requireExplainKeys(decoder, required: ["version", "engine", "serverVersion", "evidenceOrigin", "metadataFingerprint", "target", "indexes", "variants", "limitations"], optional: ["workMemKiB", "mariaDBOptimizer"])
+        try requireExplainKeys(decoder, required: ["version", "engine", "serverVersion", "evidenceOrigin", "metadataFingerprint", "target", "indexes", "variants", "limitations"], optional: ["workMemKiB", "mariaDBOptimizer", "duckDBART"])
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         version = try fields.decode(Int.self, forKey: .version)
         engine = try fields.decode(String.self, forKey: .engine)
@@ -147,6 +187,7 @@ extension TuningInspection {
         limitations = try fields.decode([String].self, forKey: .limitations)
         workMemKiB = fields.contains(.workMemKiB) ? try fields.decode(Int.self, forKey: .workMemKiB) : nil
         mariaDBOptimizer = fields.contains(.mariaDBOptimizer) ? try fields.decode(MariaDBOptimizerObservation.self, forKey: .mariaDBOptimizer) : nil
+        duckDBART = fields.contains(.duckDBART) ? try fields.decode(DuckDBTuningARTAdvice.self, forKey: .duckDBART) : nil
         guard valid else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid tuning contract.")) }
     }
 }

@@ -15,6 +15,7 @@ enum DuckDBCatalogAdmission {
     static let sampleCapabilities: Set<String> = [catalogCapability, browseCapability, sampleCapability, NativeValue.capability]
     static let negotiatedCapabilities = capabilities.union([
         indexCapability, metadataCapability, sampleCapability, sortCapability, DuckDBIncomingRelationsAdmission.capability,
+        DuckDBStorageInfoAdmission.capability,
     ])
 
     static func validSampleIdentifier(_ name: String) -> Bool {
@@ -79,6 +80,9 @@ enum DuckDBCatalogAdmission {
     }
 
     static func admits(_ request: CatalogRequest, capabilities: Set<String>) -> Bool {
+        if request.kind == DuckDBStorageInfoAdmission.kind {
+            return DuckDBStorageInfoAdmission.ownerCapabilities.isSubset(of: capabilities) && DuckDBStorageInfoAdmission.admits(request)
+        }
         if request.kind == DuckDBIncomingRelationsAdmission.kind {
             return DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: capabilities) &&
                 DuckDBIncomingRelationsAdmission.admits(request)

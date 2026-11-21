@@ -1406,6 +1406,14 @@ engine/diagnostic kind has no relational tree comparison; missing measurements
 never become zero. Trace session IDs identify captured trace evidence rather
 than live application sessions.
 
+### DuckDB table storage
+
+On a connected read-only DuckDB profile, use **Inspect Storage…** on a
+persistent table. The report lists row groups, columns and physical segments
+with their local row offsets, entry counts, compression and persistence.
+The report reads the original connection and marks results beyond 200 segments
+as partial. It omits stored values and leaves WAL data as it is.
+
 ### Tuning recommendations and experiments
 
 Tuning inspection uses a captured plan, its original SQL and typed bindings, and
@@ -1417,6 +1425,12 @@ redundant advice. Incomplete catalogs, custom index/operator semantics and
 ambiguous scans remain explicit limitations. MySQL uses the existing structure
 editor's complete global SELECT/TRIGGER metadata visibility proof. No latency,
 selectivity threshold or performance gain is invented from node counters.
+
+For DuckDB, **Tuning…** inspects the latest eligible JSON Estimate on its
+original read-only query tab. It checks one unbound BIGINT equality against
+fresh table and index metadata. For an eligible nonkey column with no
+existing index, it can show one ART index suggestion with the estimated row
+count from the plan. Inspection performs no changes and predicts no speedup.
 
 Repeated numeric equalities on the same column can propose an IN-list variant.
 The original SQL and typed bindings remain intact. A proposal is unvalidated;
@@ -2233,8 +2247,8 @@ WHERE customer_id = :customer_id AND created_at >= :since;
 Define `customer_id` as **Integer** and `since` as **Timestamp**. **Run**,
 **Run Script**, and **Run to File** ask for values before connecting or executing
 SQL. Each row has a separate **NULL** checkbox; an empty Text value is an empty
-string. Values are bound by the PostgreSQL/MySQL driver, never inserted into SQL
-text. Names are case-sensitive ASCII identifiers, up to 64 characters, with at
+string. The driver binds values separately from the SQL text. Names are
+case-sensitive ASCII identifiers, up to 64 characters, with at
 most 128 definitions. Placeholders represent values, not table or column names.
 Repeated placeholders reuse the entered value; definitions unused by a selected
 statement are allowed. Native `$1` and `?` placeholders cannot be mixed with named
@@ -2252,7 +2266,9 @@ never retain entered values. Snapshots retain the template with an explicit note
 that parameter values were omitted. Production and destructive-operation previews
 show SQL and bound values separately; changing the SQL, connection or parameter
 definitions invalidates a pending run. Parameterized query results currently
-remain read-only. Cassandra, MongoDB and Explain do not use saved query parameters.
+remain read-only. Support depends on the selected engine and action. DuckDB
+supports its six parameter types in eligible ordinary read-only queries and
+Explain actions on the original tab.
 
 ## Independent table views
 

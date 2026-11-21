@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "capability": "duckdbTuningInspectV1",
+  "command": {
+    "type": "tuning.inspect",
+    "requestId": "inspect",
+    "sessionId": "fixture-owner",
+    "queryId": "inspection",
+    "tuningInspect": {
+      "version": 1,
+      "source": {
+        "sql": "SELECT id FROM main.sample WHERE lookup_key = 515",
+        "mode": "plan",
+        "context": {
+          "documentId": "doc",
+          "targetDocumentId": "doc",
+          "rangeLocation": 0,
+          "rangeLength": 49,
+          "profileId": "profile",
+          "sessionId": "fixture-owner",
+          "transactionStatus": "idle"
+        }
+      },
+      "capture": {
+        "support": {
+          "engine": "duckdb",
+          "serverVersion": "v2.0.0",
+          "format": "json",
+          "modes": [
+            "plan",
+            "analyze"
+          ]
+        },
+        "mode": "plan",
+        "status": "tree",
+        "format": "json",
+        "raw": "[{\"name\":\"SEQ_SCAN\",\"children\":[],\"extra_info\":{\"Type\":\"Sequential Scan\",\"Table\":\"\\\"selected database\\\".main.\\\"sample\\\"\",\"Projections\":\"id\",\"Filters\":\"(lookup_key = 515)\",\"Estimated Cardinality\":\"1\"}}]",
+        "complete": true,
+        "roots": [
+          "1"
+        ],
+        "nodes": [
+          {
+            "id": "1",
+            "children": [],
+            "operation": "SEQ_SCAN",
+            "details": {
+              "Type": "Sequential Scan",
+              "Table": "\"selected database\".main.\"sample\"",
+              "Projections": "id",
+              "Filters": "(lookup_key = 515)"
+            },
+            "execution": "estimated",
+            "metrics": {
+              "estimatedCardinality": {
+                "value": "1",
+                "unit": "rows",
+                "basis": "total"
+              }
+            }
+          }
+        ],
+        "metrics": {}
+      },
+      "target": {
+        "schema": "main",
+        "table": "sample",
+        "create": false
+      },
+      "estimateQueryId": "original-estimate"
+    }
+  },
+  "reply": {
+    "type": "tuning.inspect.result",
+    "requestId": "inspect",
+    "sessionId": "fixture-owner",
+    "queryId": "inspection",
+    "transactionStatus": "idle",
+    "tuningInspection": {
+      "version": 1,
+      "engine": "duckdb",
+      "serverVersion": "v2.0.0",
+      "evidenceOrigin": "ownedEstimate",
+      "metadataFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": {
+        "schema": "main",
+        "table": "sample",
+        "create": false
+      },
+      "indexes": [],
+      "variants": [],
+      "limitations": [
+        "Estimated rows do not establish selectivity, execution time or a speedup."
+      ],
+      "duckDBART": {
+        "nodeId": "1",
+        "column": "lookup_key",
+        "estimatedRows": "1"
+      }
+    }
+  }
+}

@@ -12,7 +12,7 @@ struct TuningPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Tuning · captured evidence and explicit experiments").font(.headline)
+                Text(model.duckDBInspectionOnly ? "Tuning · read-only Estimate inspection" : "Tuning · captured evidence and explicit experiments").font(.headline)
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).controlHover()
             }
@@ -22,14 +22,16 @@ struct TuningPanelView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     sourceSection
                     inspectionSection
-                if model.plan.result?.support.engine == .mariadb { optimizerSection }
-                else { settingsSection }
-                    collectorSection
-                    GroupBox("Saved baseline comparison · offline") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Save captures to the plan library and compare existing baselines. Comparisons require exact engine/version/format, SQL, typed bindings, options and scope. Duplicate structural paths and partial, parallel, logical or incompatible loop measurements stay unavailable. Comparison never connects or recaptures.")
-                            if let openLibrary { Button("Compare Saved Plans…") { dismiss(); openLibrary() }.controlHover() }
-                        }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    if !model.duckDBInspectionOnly {
+                        if model.plan.result?.support.engine == .mariadb { optimizerSection }
+                        else { settingsSection }
+                        collectorSection
+                        GroupBox("Saved baseline comparison · offline") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Save captures to the plan library and compare existing baselines. Comparisons require exact engine/version/format, SQL, typed bindings, options and scope. Duplicate structural paths and partial, parallel, logical or incompatible loop measurements stay unavailable. Comparison never connects or recaptures.")
+                                if let openLibrary { Button("Compare Saved Plans…") { dismiss(); openLibrary() }.controlHover() }
+                            }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }.padding(2)
             }
@@ -49,12 +51,15 @@ struct TuningPanelView: View {
                     }
                 }
                 if let options = model.plan.request.options { Text(options.summary).font(.caption) }
-                Text("Advice uses supplied capture evidence and fresh metadata. It does not establish equivalence or predict performance gains.").font(.caption).foregroundStyle(.secondary)
+                Text(model.duckDBInspectionOnly
+                    ? "Inspect the original Estimate and current catalog for a possible ART index."
+                    : "Advice uses supplied capture evidence and fresh metadata. It does not establish equivalence or predict performance gains.")
+                    .font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
     private var inspectionSection: some View {
-        GroupBox("Inspect one ordinary table · index advice and query candidates") {
+        GroupBox(model.duckDBInspectionOnly ? "Inspect the original table" : "Inspect one ordinary table · index advice and query candidates") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     TextField("Schema / database", text: schema.projectedValue)
@@ -65,6 +70,10 @@ struct TuningPanelView: View {
                 if let reason = model.inspectReason { Text(reason).font(.caption).foregroundStyle(.orange) }
                 if let inspection = model.inspection {
                     ForEach(inspection.limitations, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                    if let advice = inspection.duckDBART {
+                        Text("Consider a nonunique ART index on \(advice.column).").fontWeight(.medium)
+                        Text("Estimated rows at scan \(advice.nodeId) · \(advice.estimatedRows)").font(.caption)
+                    }
                     ForEach(inspection.indexes, id: \.id) { advice in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(advice.explanation).fontWeight(.medium)

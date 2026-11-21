@@ -248,6 +248,12 @@ type CatalogFilter struct {
 }
 
 func (request CatalogRequest) Valid() bool {
+	if request.Kind == DuckDBStorageInfoCatalogKind {
+		return (CatalogRelationTarget{Schema: request.Schema, Name: request.Object}).Valid() && request.ObjectKind == "table" &&
+			request.Identity == "" && request.Search == "" && request.Cursor == "" && request.Page == 0 && request.Sort == nil &&
+			request.Filters == nil && request.FilterExpression == nil && request.RelationshipScope == nil && request.TypeChange == nil &&
+			request.DuckDBProfileSample == nil && request.DuckDBIncomingSourceQueryID == ""
+	}
 	if request.Kind == DuckDBIncomingRelationsCatalogKind {
 		return (CatalogRelationTarget{Schema: request.Schema, Name: request.Object}).Valid() && request.ObjectKind == "table" &&
 			ValidID(request.DuckDBIncomingSourceQueryID) && !strings.ContainsRune(request.DuckDBIncomingSourceQueryID, 0) &&
@@ -643,7 +649,11 @@ func ParseCommand(frame []byte) (Command, error) {
 		failure.Message = "Unknown protocol command."
 		return command, failure
 	}
-	if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBIncomingRelationsCatalogKind {
+	if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBStorageInfoCatalogKind {
+		if len(fields) != 5 || !command.ValidDuckDBStorageInfo() || !uniqueObjectKeys(frame) || !JSONUnicodeValid(frame) {
+			return command, failure
+		}
+	} else if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBIncomingRelationsCatalogKind {
 		if !command.ValidDuckDBIncomingRelations() || !uniqueObjectKeys(frame) || !JSONUnicodeValid(frame) {
 			return command, failure
 		}
@@ -671,6 +681,11 @@ func parseCatalog(raw json.RawMessage) (CatalogRequest, bool) {
 	var fields map[string]json.RawMessage
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &fields) != nil || fields == nil || !stringField(fields, "kind", &request.Kind) {
 		return request, false
+	}
+	if request.Kind == DuckDBStorageInfoCatalogKind {
+		valid := len(fields) == 4 && stringField(fields, "schema", &request.Schema) &&
+			stringField(fields, "object", &request.Object) && stringField(fields, "objectKind", &request.ObjectKind) && request.Valid()
+		return request, valid
 	}
 	if request.Kind == DuckDBIncomingRelationsCatalogKind {
 		valid := len(fields) == 5 && stringField(fields, "schema", &request.Schema) &&

@@ -2,21 +2,25 @@ package protocol
 
 import (
 	"bytes"
-	"dbeer/helper/internal/tableedit"
 	"encoding/json"
 	"reflect"
+	"strconv"
+
+	"dbeer/helper/internal/tableedit"
 )
 
 const TuningCapability = "tuningV1"
+const DuckDBTuningInspectCapability = "duckdbTuningInspectV1"
 const MaxTuningRows = 10000
 const MaxTuningBytes = 4 << 20
 const MaxTuningTimeoutMS = 30000
 
 type TuningInspectRequest struct {
-	Version int              `json:"version"`
-	Source  ExplainRequest   `json:"source"`
-	Capture ExplainResult    `json:"capture"`
-	Target  tableedit.Target `json:"target"`
+	EstimateQueryID string           `json:"estimateQueryId,omitempty"`
+	Version         int              `json:"version"`
+	Source          ExplainRequest   `json:"source"`
+	Capture         ExplainResult    `json:"capture"`
+	Target          tableedit.Target `json:"target"`
 }
 type TuningValidationRequest struct {
 	Version             int                      `json:"version"`
@@ -63,7 +67,17 @@ func tuningSource(r ExplainRequest) bool {
 	return r.Valid() && r.Context != nil && r.WriteIntent == nil && !r.DuckDBWorkingCopy && r.DuckDBFormat == "" && (r.Context.TransactionStatus == "idle" || r.Context.TransactionStatus == "transaction")
 }
 func (r TuningInspectRequest) Valid() bool {
-	return r.Version == 1 && tuningSource(r.Source) && r.Source.Context.TransactionStatus == "idle" && r.Capture.DuckDBWorkingCopy == "" && r.Capture.Valid() && r.Capture.Mode == r.Source.Mode && reflect.DeepEqual(r.Capture.Options, r.Source.Options) && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile
+	if r.Version != 1 || !tuningSource(r.Source) || r.Source.Context.TransactionStatus != "idle" ||
+		r.Capture.DuckDBWorkingCopy != "" || !r.Capture.Valid() || r.Capture.Mode != r.Source.Mode ||
+		!reflect.DeepEqual(r.Capture.Options, r.Source.Options) || !r.Target.Valid() || r.Target.Create || r.Target.Reconcile {
+		return false
+	}
+	if r.Capture.Support.Engine == "duckdb" {
+		return ValidID(r.EstimateQueryID) && r.Source.Mode == "plan" && r.Source.Parameters == nil &&
+			r.Source.Options == nil && r.Source.PlanKind == "" && r.Capture.Format == "json" && r.Capture.Support.Format == "json" &&
+			r.Capture.Status == "tree" && r.Capture.Complete && len(r.Capture.Raw) <= 8<<10
+	}
+	return r.EstimateQueryID == ""
 }
 func (r TuningValidationRequest) Valid() bool {
 	if r.Version != 1 || !tuningSource(r.Original) || !tuningSource(r.Variant) || r.Original.Context.TransactionStatus != "idle" || r.Variant.Context.TransactionStatus != "idle" || r.Original.Mode != "plan" || r.Variant.Mode != "plan" || r.Original.PlanKind == "generic" || r.Variant.PlanKind == "generic" || !r.Target.Valid() || r.Target.Create || r.Target.Reconcile || !tableedit.IsDigest(r.MetadataFingerprint) || r.MaxRows < 1 || r.MaxRows > MaxTuningRows || r.MaxBytes < 1024 || r.MaxBytes > MaxTuningBytes || r.TimeoutMS < 100 || r.TimeoutMS > MaxTuningTimeoutMS || r.Comparison != "multiset" || !(len(r.Original.Parameters) == 0 && len(r.Variant.Parameters) == 0 || reflect.DeepEqual(r.Original.Parameters, r.Variant.Parameters)) || !reflect.DeepEqual(r.Original.Options, r.Variant.Options) || r.Original.PlanKind != r.Variant.PlanKind {
@@ -95,7 +109,28 @@ type TuningVariant struct {
 	Validation  string         `json:"validation"`
 	Request     ExplainRequest `json:"request"`
 }
+type DuckDBTuningARTAdvice struct {
+	NodeID        string `json:"nodeId"`
+	Column        string `json:"column"`
+	EstimatedRows string `json:"estimatedRows"`
+}
+
+func (r DuckDBTuningARTAdvice) Valid() bool {
+	if r.NodeID != "1" || len(r.Column) == 0 || len(r.Column) > 63 {
+		return false
+	}
+	for i, c := range []byte(r.Column) {
+		if c != '_' && (c < 'a' || c > 'z') && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	rows, err := strconv.ParseUint(r.EstimatedRows, 10, 64)
+	return err == nil && rows > 0 &&
+		strconv.FormatUint(rows, 10) == r.EstimatedRows
+}
+
 type TuningInspection struct {
+	DuckDBART           *DuckDBTuningARTAdvice       `json:"duckDBART,omitempty"`
 	Version             int                          `json:"version"`
 	Engine              string                       `json:"engine"`
 	ServerVersion       string                       `json:"serverVersion"`
@@ -146,7 +181,7 @@ func parseTuning(raw json.RawMessage, kind string) (any, bool) {
 		requiredKeys = []string{"version", "context", "name"}
 		dst = &TuningSettingObservationRequest{}
 	case "tuning.inspect":
-		allowed = "version|source|capture|target"
+		allowed = "version|source|capture|target|estimateQueryId"
 		requiredKeys = []string{"version", "source", "capture", "target"}
 		dst = &TuningInspectRequest{}
 	case "tuning.validate":
@@ -166,6 +201,12 @@ func parseTuning(raw json.RawMessage, kind string) (any, bool) {
 	}
 	for _, k := range requiredKeys {
 		if bytes.Equal(bytes.TrimSpace(fields[k]), []byte("null")) {
+			return nil, false
+		}
+	}
+	if _, exists := fields["estimateQueryId"]; exists {
+		var id string
+		if !stringField(fields, "estimateQueryId", &id) || !ValidID(id) {
 			return nil, false
 		}
 	}
@@ -234,7 +275,14 @@ func tuningTexts(a []string) bool {
 	return true
 }
 func (r TuningInspection) Valid() bool {
-	if r.Version != 1 || (r.Engine != "postgresql" && r.Engine != "mysql" && r.Engine != "mariadb") || len(r.ServerVersion) > 256 || r.EvidenceOrigin != "suppliedCapture" || !tableedit.IsDigest(r.MetadataFingerprint) || !r.Target.Valid() || r.Target.Create || r.Target.Reconcile || len(r.Indexes) > 1 || len(r.Variants) > 1 || !tuningTexts(r.Limitations) || r.WorkMemKiB != nil && (r.Engine != "postgresql" || *r.WorkMemKiB < 64 || *r.WorkMemKiB > 1048576) {
+	if r.Engine == "duckdb" {
+		return r.Version == 1 && r.ServerVersion != "" && len(r.ServerVersion) <= 256 &&
+			r.EvidenceOrigin == "ownedEstimate" && tableedit.IsDigest(r.MetadataFingerprint) &&
+			r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile && len(r.Indexes) == 0 && len(r.Variants) == 0 &&
+			r.WorkMemKiB == nil && r.MariaDBOptimizer == nil && tuningTexts(r.Limitations) &&
+			(r.DuckDBART == nil || r.DuckDBART.Valid())
+	}
+	if r.DuckDBART != nil || r.Version != 1 || (r.Engine != "postgresql" && r.Engine != "mysql" && r.Engine != "mariadb") || len(r.ServerVersion) > 256 || r.EvidenceOrigin != "suppliedCapture" || !tableedit.IsDigest(r.MetadataFingerprint) || !r.Target.Valid() || r.Target.Create || r.Target.Reconcile || len(r.Indexes) > 1 || len(r.Variants) > 1 || !tuningTexts(r.Limitations) || r.WorkMemKiB != nil && (r.Engine != "postgresql" || *r.WorkMemKiB < 64 || *r.WorkMemKiB > 1048576) {
 		return false
 	}
 	if r.MariaDBOptimizer != nil && (r.Engine != "mariadb" || !r.MariaDBOptimizer.Valid()) {

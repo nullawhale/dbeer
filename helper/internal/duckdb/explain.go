@@ -43,6 +43,7 @@ func (s *Session) PrepareExplain(request protocol.ExplainRequest) (adapter.Prepa
 }
 
 func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) protocol.Response {
+	s.tuningEstimate = nil
 	if !s.canExplain() {
 		return s.failure(ctx, command, "capability", "DuckDB Explain requires its original idle read-only owner.", false)
 	}
@@ -105,6 +106,7 @@ func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) 
 	} else if capture.Limited && capture.Raw == "" {
 		response.Explain.Diagnostic = "DuckDB completed Explain. The native plan exceeded the 4 MiB capture limit."
 	}
+	s.retainTuningEstimate(ctx, command, response)
 	return response
 }
 

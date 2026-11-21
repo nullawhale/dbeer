@@ -193,6 +193,9 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 		case protocol.DuckDBFreshSampleCatalogKind:
 			sample, ok := physical.(interface{ SupportsDuckDBFreshSample() bool })
 			return ok && sample.SupportsDuckDBFreshSample() && command.ValidDuckDBProfileSample()
+		case protocol.DuckDBStorageInfoCatalogKind:
+			storage, ok := physical.(interface{ SupportsDuckDBStorageInfo() bool })
+			return ok && storage.SupportsDuckDBStorageInfo() && command.ValidDuckDBStorageInfo()
 		case protocol.DuckDBIncomingRelationsCatalogKind:
 			incoming, ok := physical.(interface{ SupportsDuckDBIncomingRelations() bool })
 			return ok && incoming.SupportsDuckDBIncomingRelations() && command.ValidDuckDBIncomingRelations()
@@ -205,6 +208,9 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	case "explain.run":
 		_, ok := duckDBExplainSupport(physical)
 		return ok && command.Explain != nil
+	case "tuning.inspect":
+		tuning, ok := physical.(duckDBTuningInspector)
+		return ok && tuning.SupportsDuckDBTuningInspect() && command.TuningInspect != nil && command.TuningInspect.Valid()
 	case "duckdb.backup":
 		_, ok := physical.(adapter.DuckDBBackupSession)
 		return ok && command.DuckDBBackup != nil && command.DuckDBBackup.Valid()
@@ -278,7 +284,7 @@ func duckDBExplainSupport(physical adapter.Session) (protocol.ExplainSupport, bo
 func rejectedCommand(command protocol.Command, category, message string) protocol.Response {
 	response := protocol.ErrorResponse(command, category, message)
 	response.SQLNotExecuted = strings.HasPrefix(command.Type, "tuning.") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || isImport(command.Type) ||
-		command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind
+		command.Catalog != nil && (command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind || command.Catalog.Kind == protocol.DuckDBStorageInfoCatalogKind)
 	return response
 }
 
@@ -903,6 +909,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 								sample.SupportsDuckDBFreshSample() && txStatus == "idle" {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBFreshSampleCapability)
 							}
+							if storage, ok := physical.(interface{ SupportsDuckDBStorageInfo() bool }); ok &&
+								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && storage.SupportsDuckDBStorageInfo() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBStorageInfoCapability)
+							}
 							if incoming, ok := physical.(interface{ SupportsDuckDBIncomingRelations() bool }); ok &&
 								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && incoming.SupportsDuckDBIncomingRelations() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBIncomingRelationsCapability)
@@ -936,6 +946,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							response.ExplainSupport = &support
 							response.Capabilities = append(response.Capabilities,
 								protocol.VisualExplainCapability, protocol.DuckDBExplainCapability, protocol.DuckDBRawExplainFormatsCapability)
+							if tuning, ok := physical.(duckDBTuningInspector); ok && tuning.SupportsDuckDBTuningInspect() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBTuningInspectCapability)
+							}
 							if copyOwner, ok := physical.(interface{ SupportsDuckDBWorkingCopyExplain() bool }); ok && copyOwner.SupportsDuckDBWorkingCopyExplain() {
 								response.Capabilities = append(response.Capabilities,
 									protocol.DuckDBWorkingCopyExplainCapability, protocol.DuckDBWorkingCopyExplainCTECapability)
@@ -1032,6 +1045,14 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			default:
 			}
+			if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBStorageInfoCatalogKind &&
+				(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") {
+				owner.manager.forgetPending(command)
+				response := rejectedCommand(command, "capability", "DuckDB storage inspection requires the original read-only table session.")
+				response.Connected, response.TransactionStatus = physical != nil, txStatus
+				outgoing = append(outgoing, response)
+				continue
+			}
 			if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBIncomingRelationsCatalogKind &&
 				(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") {
 				owner.manager.forgetPending(command)
@@ -1060,7 +1081,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				!duckDBAllowsCommand(physical, command) ||
 				hasDuckDBParameterIntent(command) &&
 					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" || !duckDBTypedParametersSupported(physical) || command.Export != nil) ||
-				command.Type == "explain.run" && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
+				(command.Type == "explain.run" || command.Type == "tuning.inspect") && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
 				command.Type == "operation.assess" && len(command.Operations) == 1 && command.Operations[0].Export != nil &&
 					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle")) {
 				owner.manager.forgetPending(command)

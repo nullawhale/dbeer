@@ -66,6 +66,7 @@ type Session struct {
 	schemaWatch            *duckDBSchemaWatchLease
 	changesReview          *reviewedChangeLease
 	loadedBrowse           *loadedBrowseLease
+	tuningEstimate         *duckDBTuningEstimate
 }
 
 func Available() bool { return true }
@@ -332,6 +333,7 @@ func (s *Session) TransactionStatus() string {
 func (s *Session) Close() {
 	s.changesReview = nil
 	s.loadedBrowse = nil
+	s.tuningEstimate = nil
 	if s.conn.Ptr == nil {
 		return
 	}

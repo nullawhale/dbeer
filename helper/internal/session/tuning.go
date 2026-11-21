@@ -269,6 +269,12 @@ func tuningInspection(r protocol.TuningInspectRequest, b tableedit.Baseline) pro
 	out.Indexes = append(out.Indexes, advice)
 	return out
 }
+
+type duckDBTuningInspector interface {
+	SupportsDuckDBTuningInspect() bool
+	InspectDuckDBTuning(context.Context, protocol.Command) protocol.Response
+}
+
 func (owner *owner) runTuning(ctx context.Context, physical adapter.Session, c protocol.Command, engine string) protocol.Response {
 	reject := func(category, msg string) protocol.Response {
 		r := rejectedCommand(c, category, msg)
@@ -281,6 +287,16 @@ func (owner *owner) runTuning(ctx context.Context, physical adapter.Session, c p
 	}
 	if owner.structureOnly || owner.importOnly || owner.monitorOnly {
 		return reject("policy", "Tuning requires an ordinary query-tab owner.")
+	}
+	if engine == "duckdb" {
+		if tuning, ok := physical.(duckDBTuningInspector); ok && c.Type == "tuning.inspect" &&
+			tuning.SupportsDuckDBTuningInspect() && physical.TransactionStatus() == "idle" {
+			owner.invalidateGrant()
+			child, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return tuning.InspectDuckDBTuning(child, c)
+		}
+		return reject("capability", "DuckDB provides only read-only tuning inspection of its original Estimate.")
 	}
 	if !tuningAvailable(physical) {
 		return reject("capability", "Tuning requires recognized PostgreSQL 14+, Oracle MySQL 8.0.30+ or MariaDB 10.11.9+/11.4.3+ with complete relational metadata and native values. MongoDB/Cassandra diagnostics and SQLite are not tuning models.")

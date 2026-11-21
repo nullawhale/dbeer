@@ -499,7 +499,8 @@ struct BackendCommand: Codable, Sendable, Equatable {
     }
 
     static func catalog(sessionId: String, queryId: String = UUID().uuidString, request: CatalogRequest) -> Self {
-        Self(type: "catalog", requestId: UUID().uuidString, sessionId: sessionId, queryId: queryId, catalog: request, stream: true)
+        Self(type: "catalog", requestId: UUID().uuidString, sessionId: sessionId, queryId: queryId, catalog: request,
+            stream: request.kind == DuckDBStorageInfoAdmission.kind ? nil : true)
     }
 
     static func duckDBProfileSample(sessionId: String, queryId: String, request: CatalogRequest) -> Self {

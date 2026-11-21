@@ -152,6 +152,7 @@ actor BackendClient {
     private var explainDMLGrants: [String: ExplainDMLGrant] = [:]
     private var explainDMLExecutionTargets: [String: ExplainDMLTarget] = [:]
     private var tuningSupported = false
+    private var duckDBTuningInspectSupported = false
     private var sessionTuningSupport: [String: ExplainSupport] = [:]
     private var sessionTuningTransaction: [String: TransactionStatus] = [:]
     private var tuningGrants = TuningGrantLedger()
@@ -1145,7 +1146,7 @@ actor BackendClient {
         if hasTuningPayload || command.type.hasPrefix("tuning.") {
             guard let session = command.sessionId, let owner = sessionTuningSupport[session],
                   TuningTransportAdmission.validOwner(support: owner, engine: owner.engine,
-                      capabilities: sessionCapabilities[session] ?? [], helperSupports: tuningSupported) else { throw BackendRequestError.invalidCommand }
+                      capabilities: sessionCapabilities[session] ?? [], helperSupports: tuningSupported && (owner.engine != .duckdb || duckDBTuningInspectSupported)) else { throw BackendRequestError.invalidCommand }
             try TuningTransportAdmission.validateCommand(command, owner: owner, transaction: sessionTuningTransaction[session])
         }
         let tuningOperations = (command.operations ?? []).filter { $0.tuningValidation != nil || $0.tuningSetting != nil || $0.type.hasPrefix("tuning.") }
@@ -1638,6 +1639,9 @@ actor BackendClient {
                   command.operations == nil, command.authorization == nil, command.sequence == nil,
                   command.sshTrust == nil, command.insert == nil else { throw BackendRequestError.invalidCommand }
         } else if command.comparison != nil { throw BackendRequestError.invalidCommand }
+        if let catalog = command.catalog, catalog.kind == DuckDBStorageInfoAdmission.kind {
+            try validateDuckDBStorageInfoCommand(command, catalog: catalog)
+        }
         if let catalog = command.catalog, catalog.kind == DuckDBIncomingRelationsAdmission.kind || catalog.duckDBIncomingSourceQueryId != nil {
             try validateDuckDBIncomingCommand(command, catalog: catalog)
         }
@@ -1980,6 +1984,7 @@ actor BackendClient {
             (!workingCopy || ordinaryReadOnly && explains && duckDBWorkingCopyExplainSupported) &&
             (!rawExplain || ordinaryReadOnly && explains && duckDBRawExplainFormatsSupported) &&
             (!workingCopyCTE || workingCopy && duckDBWorkingCopyExplainCTESupported) &&
+            (!capabilities.contains(TuningInspectRequest.duckDBCapability) || ordinaryReadOnly && explains && tuningSupported && duckDBTuningInspectSupported) &&
             (!capabilities.contains(DuckDBCatalogAdmission.sortCapability) ||
                 ordinaryReadOnly && DuckDBCatalogAdmission.supportsSorting(capabilities)) &&
             pagedCatalog == capabilities.contains("catalogMetadataV1") &&
@@ -1987,6 +1992,9 @@ actor BackendClient {
                 capabilities.contains(DuckDBCatalogAdmission.catalogCapability)) &&
             (!capabilities.contains(DuckDBCatalogAdmission.indexCapability) || !expectsAgentIdentity &&
                 connection?.sessionPurpose == nil && capabilities.contains(DuckDBCatalogAdmission.catalogCapability)) &&
+            (!capabilities.contains(DuckDBStorageInfoAdmission.capability) || ordinaryReadOnly &&
+                duckDBCatalogCapabilities.contains(DuckDBStorageInfoAdmission.capability) &&
+                DuckDBStorageInfoAdmission.ownerCapabilities.isSubset(of: capabilities)) &&
             (!capabilities.contains(DuckDBIncomingRelationsAdmission.capability) || ordinaryReadOnly &&
                 DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: capabilities)) &&
             (!capabilities.contains(DuckDBCatalogAdmission.sampleCapability) || !expectsAgentIdentity &&
@@ -2364,6 +2372,7 @@ actor BackendClient {
             duckDBDataComparisonJobs.removeAll()
             synchronizationPlanSupported = reply.capabilities?.contains("synchronizationPlanV1") == true
             tuningSupported = reply.capabilities?.contains(TuningInspectRequest.capability) == true
+            duckDBTuningInspectSupported = reply.capabilities?.contains(TuningInspectRequest.duckDBCapability) == true
             explainDMLSupported = reply.capabilities?.contains(ExplainDMLSupport.capability) == true
             explainMetricsSupported = reply.capabilities?.contains(ExplainNodeMetrics.capability) == true
             explainOptionsSupported = reply.capabilities?.contains("explainOptionsV1") == true
@@ -2505,7 +2514,7 @@ actor BackendClient {
         } else { sessionDuckDBExplainSupport.removeValue(forKey: session) }
         if purpose == nil,
            TuningTransportAdmission.validOwner(support: reply.explainSupport, engine: reply.engine,
-               capabilities: capabilities, helperSupports: tuningSupported) {
+               capabilities: capabilities, helperSupports: tuningSupported && (reply.engine != .duckdb || duckDBTuningInspectSupported)) {
             sessionTuningSupport[session] = reply.explainSupport
         } else { sessionTuningSupport.removeValue(forKey: session) }
         reconstructionSessions[session] = false
@@ -2658,6 +2667,19 @@ actor BackendClient {
     }
 
     @inline(never)
+    private func validateDuckDBStorageInfoCommand(_ command: BackendCommand, catalog: CatalogRequest) throws {
+        guard duckDBCatalogCapabilities.contains(DuckDBStorageInfoAdmission.capability),
+              let session = command.sessionId, let query = command.queryId, BackendMessage.validID(query),
+              sessionEngines[session] == .duckdb, sessionTuningTransaction[session] == .idle,
+              DuckDBStorageInfoAdmission.admits(catalog),
+              DuckDBStorageInfoAdmission.ownerCapabilities.isSubset(of: sessionCapabilities[session] ?? []),
+              command == BackendCommand(type: "catalog", requestId: command.requestId, sessionId: session,
+                                        queryId: query, catalog: catalog) else {
+            throw BackendRequestError.invalidCommand
+        }
+    }
+
+    @inline(never)
     private func validateDuckDBIncomingCommand(_ command: BackendCommand, catalog: CatalogRequest) throws {
         guard duckDBCatalogCapabilities.contains(DuckDBIncomingRelationsAdmission.capability),
               let session = command.sessionId, let query = command.queryId, BackendMessage.validID(query),
@@ -2673,6 +2695,12 @@ actor BackendClient {
     @inline(never)
     private func validateOwnedTerminalPayload(_ reply: BackendMessage, request: Pending) throws {
         let command = request.command
+        if command.catalog?.kind == DuckDBStorageInfoAdmission.kind, reply.type != "error" {
+            guard request.started, reply.sessionId == command.sessionId, reply.queryId == command.queryId,
+                  DuckDBStorageInfoAdmission.validReply(reply) else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         if let catalog = command.catalog, catalog.kind == DuckDBIncomingRelationsAdmission.kind, reply.type != "error" {
             guard request.started, DuckDBIncomingRelationsAdmission.validReply(reply, request: catalog) else {
                 throw BackendTransportError(.invalidMessage)

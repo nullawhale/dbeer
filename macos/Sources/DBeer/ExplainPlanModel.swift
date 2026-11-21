@@ -53,6 +53,7 @@ struct ExplainPlanModel {
     var transactionStatus: TransactionStatus?
     var sourceEvidence: ExplainSourceEvidence?
     var result: ExplainResult?
+    var captureQueryID: String?
     var dmlOutcome: ExplainDMLResult?
     var status = "Starting"
     var clientDurationMs: Double?

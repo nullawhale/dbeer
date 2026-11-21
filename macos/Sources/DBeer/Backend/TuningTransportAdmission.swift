@@ -3,8 +3,11 @@ import Foundation
 /// Tuning authority belongs to the ordinary physical owner, never a saved capture.
 enum TuningTransportAdmission {
     static func validOwner(support: ExplainSupport?, engine: DatabaseEngine?, capabilities: Set<String>, helperSupports: Bool) -> Bool {
-        guard helperSupports, capabilities.contains(TuningInspectRequest.capability), let support, support.valid,
-              support.engine == engine, support.modes.contains(.plan) else { return false }
+        guard helperSupports, let support, support.valid, support.engine == engine, support.modes.contains(.plan) else { return false }
+        if support.engine == .duckdb {
+            return capabilities.contains(TuningInspectRequest.duckDBCapability) && capabilities.contains(DuckDBExplainAdmission.capability)
+        }
+        guard capabilities.contains(TuningInspectRequest.capability) else { return false }
         if support.engine == .postgresql {
             guard support.serverVersion.range(of: #"^[0-9]+\.[0-9]+"#, options: .regularExpression) != nil,
                   let major = Int(support.serverVersion.split(separator: ".").first ?? "") else { return false }
@@ -51,6 +54,7 @@ enum TuningTransportAdmission {
 
     static func validateCommand(_ command: BackendCommand, owner: ExplainSupport, transaction: TransactionStatus?) throws {
         guard let session = command.sessionId, BackendMessage.validID(session), command.queryId.map(BackendMessage.validID) == true else { throw BackendRequestError.invalidCommand }
+        if owner.engine == .duckdb, command.type != "tuning.inspect" { throw BackendRequestError.invalidCommand }
         let payload: String
         switch command.type {
         case "tuning.inspect":
@@ -82,6 +86,7 @@ enum TuningTransportAdmission {
     }
 
     static func validateOperation(_ operation: OperationRequest, session: String, owner: ExplainSupport, transaction: TransactionStatus?) throws {
+        guard owner.engine != .duckdb else { throw BackendRequestError.invalidCommand }
         let expected: Set<String>
         if let request = operation.tuningValidation {
             guard operation.type == "tuning.validate", request.valid, transaction == .idle,
@@ -108,6 +113,19 @@ enum TuningTransportAdmission {
                       expected.context?.rangeLength = expected.sql.utf16.count
                       return exact(expected) == exact(variant.request)
                   }) else { throw BackendTransportError(.invalidMessage) }
+            if owner.engine == .duckdb {
+                guard inspection.valid, reply.transactionStatus == .idle, request.estimateQueryId != nil else {
+                    throw BackendTransportError(.invalidMessage)
+                }
+                if let advice = inspection.duckDBART {
+                    guard request.capture.nodes.count == 1, let scan = request.capture.nodes.first, scan.id == advice.nodeId,
+                          scan.operation == "SEQ_SCAN", scan.execution == "estimated", scan.children.isEmpty,
+                          scan.details["Filters"]?.hasPrefix("(\(advice.column) = ") == true,
+                          scan.metrics["estimatedCardinality"]?.value == advice.estimatedRows else {
+                        throw BackendTransportError(.invalidMessage)
+                    }
+                }
+            }
         }
         if let request = command.tuningValidation, let result = reply.tuningValidation {
             guard result.originalRows <= request.maxRows, result.variantRows <= request.maxRows,

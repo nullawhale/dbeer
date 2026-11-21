@@ -40,7 +40,10 @@ struct ExplainPlanView: View {
                 }
                 if let openLibrary { Button("Saved Plans…", action: openLibrary).controlHover().disabled(!canSave()) }
                 if let makeTuning {
-                    Button("Tuning…") { tuning.wrappedValue = makeTuning() }.controlHover().disabled(stale || tuningUnavailableReason != nil || plan.result == nil || !canSave()).help(tuningUnavailableReason ?? "Open explicit tuning advice, experiments and bounded collection")
+                    Button("Tuning…") { tuning.wrappedValue = makeTuning() }.controlHover()
+                        .disabled(stale || tuningUnavailableReason != nil || plan.result == nil || !canSave())
+                        .help(tuningUnavailableReason ?? (engine == .duckdb ? "Inspect this DuckDB Estimate for advisory ART evidence" :
+                            "Open explicit tuning advice, experiments and bounded collection"))
                 }
                 if plan.request.duckDBFormat == nil {
                     Picker("Plan display", selection: display.projectedValue) {

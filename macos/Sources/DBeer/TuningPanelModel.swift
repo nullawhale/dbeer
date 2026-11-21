@@ -17,7 +17,7 @@ final class TuningPanelModel: ObservableObject, Identifiable {
     @Published private(set) var validation: TuningValidation?
     @Published private(set) var settingObservation: TuningSettingObservation?
     @Published private(set) var settingResult: TuningSettingResult?
-    @Published private(set) var status = "Choose an explicit action. Captured evidence is untrusted advice input."
+    @Published private(set) var status = ""
     @Published private(set) var isBusy = false
     private var generation = UUID()
     private let readOnly: @MainActor () -> Bool
@@ -48,6 +48,8 @@ final class TuningPanelModel: ObservableObject, Identifiable {
         self.current = current; self.readOnly = readOnly; self.operationEpoch = operationEpoch; self.transaction = transaction; self.send = send; self.authorize = authorize
         self.adopt = adopt; self.editIndex = editIndex; self.cancel = cancel
         self.startCollector = startCollector; self.persistConfiguration = persistConfiguration
+        status = duckDBInspectionOnly ? "Inspect an existing Estimate for a simple BIGINT equality lookup." :
+            "Choose an explicit action. Captured evidence is untrusted advice input."
     }
     var currentReason: String? {
         if !current() { return "The original document, typed parameter definitions, profile or physical SQL owner changed. Collect a new plan and reopen tuning." }
@@ -63,8 +65,10 @@ final class TuningPanelModel: ObservableObject, Identifiable {
             plan.result?.support.engine != .mariadb || plan.request.mode != .plan ? "Optimizer trials need an estimated MariaDB read plan." :
             inspection?.mariaDBOptimizer == nil || optimizerInspectionEpoch != operationEpoch() ? "Inspect current metadata and optimizer state before a trial." : nil)
     }
+    var duckDBInspectionOnly: Bool { plan.result?.support.engine == .duckdb }
     var collectorReason: String? {
-        inspectReason ?? (plan.request.mode != .plan || plan.request.writeIntent != nil || ExplainDMLAdmission.possibleDML(plan.request.sql, engine: plan.result?.support.engine ?? .postgresql) ? "Background collection accepts estimated read plans only. Each capture needs a fresh allow assessment; writes and review-required queries stop collection." : nil)
+        if duckDBInspectionOnly { return "DuckDB tuning accepts only explicit inspection of an existing Estimate." }
+        return inspectReason ?? (plan.request.mode != .plan || plan.request.writeIntent != nil || ExplainDMLAdmission.possibleDML(plan.request.sql, engine: plan.result?.support.engine ?? .postgresql) ? "Background collection accepts estimated read plans only. Each capture needs a fresh allow assessment; writes and review-required queries stop collection." : nil)
     }
     private func context() throws -> ExplainContext {
         guard current(), var context = plan.request.context, let transaction = transaction() else { throw ExecutionPolicyError(message: currentReason ?? "The source context is unavailable.") }
@@ -86,13 +90,15 @@ final class TuningPanelModel: ObservableObject, Identifiable {
             guard inspectReason == nil, let capture = plan.result else { throw ExecutionPolicyError(message: inspectReason ?? "Captured evidence is unavailable.") }
             var source = plan.request; source.context = try context()
             let target = StructureTarget(schema: schema, table: table, create: false)
-            let request = TuningInspectRequest(version: 1, source: source, capture: capture, target: target)
+            let request = TuningInspectRequest(version: 1, source: source, capture: capture, target: target,
+                estimateQueryId: duckDBInspectionOnly ? plan.captureQueryID : nil)
             guard request.valid else { throw ExecutionPolicyError(message: "Enter one qualified ordinary table. This source is not eligible for tuning inspection.") }
             inspection = nil; validation = nil; optimizerInspectionEpoch = nil
             let reply = try await send(.tuningInspect(sessionId: source.context!.sessionId, request: request))
             try valid(token); inspection = reply.tuningInspection
             if inspection?.mariaDBOptimizer != nil { optimizerInspectionEpoch = operationEpoch() }
-            status = "Metadata inspected. Recommendations predict neither equivalence nor speedup."
+            status = duckDBInspectionOnly ? "Original Estimate and current native metadata inspected." :
+                "Metadata inspected. Recommendations predict neither equivalence nor speedup."
         }
     }
     func validateOptimizer() async {
@@ -124,7 +130,7 @@ final class TuningPanelModel: ObservableObject, Identifiable {
     }
     func validate(_ variant: TuningVariant) async {
         await perform { token in
-            guard inspectReason == nil, plan.request.mode == .plan, let inspection,
+            guard !duckDBInspectionOnly, inspectReason == nil, plan.request.mode == .plan, let inspection,
                   inspection.variants.contains(variant) else { throw ExecutionPolicyError(message: inspectReason ?? "Collect an estimated plan and inspect again before paired validation.") }
             var original = plan.request; original.context = try context()
             var candidate = variant.request
@@ -147,12 +153,12 @@ final class TuningPanelModel: ObservableObject, Identifiable {
         }
     }
     func adoptVariant(_ variant: TuningVariant) {
-        guard current(), !isBusy, inspection?.variants.contains(variant) == true else { return }
+        guard !duckDBInspectionOnly, current(), !isBusy, inspection?.variants.contains(variant) == true else { return }
         adopt(variant.request.portable)
         status = "Candidate opened in a new SQL document. Normal Explain or execution needs that document's fresh context and review."
     }
     func openIndex(_ advice: TuningIndexAdvice) async {
-        guard inspectReason == nil, !isBusy, let inspection, inspection.indexes.contains(advice) else { return }
+        guard !duckDBInspectionOnly, inspectReason == nil, !isBusy, let inspection, inspection.indexes.contains(advice) else { return }
         await editIndex(inspection.target, advice.edit)
     }
     func observeSetting() async {

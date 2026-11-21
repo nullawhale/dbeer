@@ -66,6 +66,16 @@ func (c Command) ValidDuckDBIncomingRelations() bool {
 		c.ResultValues == "" && !c.Stream && c.SQL == "" && c.Parameters == nil && c.Export == nil
 }
 
+const DuckDBStorageInfoCapability = "duckdbStorageInfoV1"
+const DuckDBStorageInfoCatalogKind = "duckdbStorageInfo"
+const DuckDBStorageInfoLimit = 200
+const DuckDBStorageInfoPartialNotice = "Additional native storage segments were omitted."
+
+func (c Command) ValidDuckDBStorageInfo() bool {
+	return c.Type == "catalog" && c.Catalog != nil && c.Catalog.Kind == DuckDBStorageInfoCatalogKind && c.Catalog.Valid() &&
+		ValidID(c.SessionID) && ValidID(c.QueryID) && c.ResultValues == "" && !c.Stream && c.SQL == "" && c.Parameters == nil && c.Export == nil
+}
+
 const DuckDBIndexCatalogCapability = "duckdbIndexCatalogV1"
 const DuckDBBrowseFilterValueBytes = 1 << 20
 const DuckDBSchemaComparisonCapability = "duckdbSchemaComparisonV1"

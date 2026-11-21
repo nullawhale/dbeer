@@ -227,6 +227,9 @@ struct CatalogBranchView: View {
                 Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .payloadWiden) }
             }
         }
+        if workspace.canInspectDuckDBStorage(node) {
+            menu.addCatalogAction("Inspect Storage…") { Task { await workspace.inspectDuckDBStorage(node) } }
+        }
         if workspace.canManagePhysicalStructure(node) {
             menu.addCatalogAction(PhysicalOperationLabels.title(for: workspace.services[node.profileID]?.engine) + "…") { workspace.openPhysicalStructure(node) }
         }
@@ -320,8 +323,12 @@ struct CatalogInspectionView: View {
                 Text(error).foregroundStyle(.orange).textSelection(.enabled).padding(.horizontal, 20)
             }
             if let result = inspection.structure {
-                Text("Columns").font(.headline).padding(.horizontal, 20)
-                ResultTableView(columns: result.columns ?? [], rows: result.rows ?? [], sqliteValues: result.sqliteValues, nativeValues: result.nativeValues).frame(minHeight: 180)
+                Text(inspection.showsStorageInfo ? "Storage Segments" : "Columns").font(.headline).padding(.horizontal, 20)
+                ResultTableView(columns: inspection.showsStorageInfo ? DuckDBStorageInfoAdmission.displayColumns : result.columns ?? [],
+                    rows: result.rows ?? [], sqliteValues: result.sqliteValues, nativeValues: result.nativeValues).frame(minHeight: 180)
+                if inspection.showsStorageInfo, let notice = result.displayNotice {
+                    Text(notice).foregroundStyle(.secondary).padding(.horizontal, 20)
+                }
             }
             if let definition = inspection.definition {
                 Text("Definition").font(.headline).padding(.horizontal, 20)

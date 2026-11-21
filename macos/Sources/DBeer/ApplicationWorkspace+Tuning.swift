@@ -4,11 +4,17 @@ import Foundation
 extension ApplicationWorkspace {
     func tuningUnavailableReason(_ document: SQLDocument, plan: ExplainPlanModel) -> String? {
         guard let result = plan.result else { return "Collect plan evidence explicitly before opening tuning." }
-        guard [.postgresql, .mysql, .mariadb].contains(result.support.engine) else { return "Tuning is available only for supported PostgreSQL, Oracle MySQL and MariaDB SQL owners." }
+        let duckDB = result.support.engine == .duckdb
+        guard [.postgresql, .mysql, .mariadb, .duckdb].contains(result.support.engine) else { return "Tuning is unavailable for this SQL owner." }
+        if duckDB, plan.request.mode != .plan || plan.captureQueryID == nil || plan.request.duckDBWorkingCopy == true ||
+            plan.request.duckDBFormat != nil {
+            return "Collect an eligible Estimate on the original DuckDB SQL tab."
+        }
         guard let context = plan.request.context,
               let target = allOwnedSQLDocuments.first(where: { $0.id.uuidString == context.targetDocumentId }),
               target.runtime?.connectionState == .connected, target.runtime?.sessionId == context.sessionId else { return "The original physical SQL owner is disconnected or has changed. Collect a new plan explicitly." }
-        guard target.runtime?.capabilities.contains(TuningInspectRequest.capability) == true else { return "This helper or SQL owner does not advertise tuning support. PostgreSQL 14+, recognized Oracle MySQL 8.0.30+, or a supported MariaDB session and paired helper support are required." }
+        let capability = duckDB ? TuningInspectRequest.duckDBCapability : TuningInspectRequest.capability
+        guard target.runtime?.capabilities.contains(capability) == true else { return "This helper or SQL owner does not advertise the required tuning support." }
         guard plan.request.writeIntent == nil else { return "DML Analyze evidence cannot authorize tuning or background collection." }
         if document.isRunning || target.isRunning { return "Wait for the active SQL operation to finish." }
         return nil
@@ -24,6 +30,8 @@ extension ApplicationWorkspace {
               let profile = library.savedConnections.first(where: { $0.id == plan.profileID }),
               let binding = plan.profileBinding ?? ExplainProfileBinding(profile), binding.matches(profile),
               plan.request.writeIntent == nil else { return nil }
+        let duckDB = result.support.engine == .duckdb
+        let capability = duckDB ? TuningInspectRequest.duckDBCapability : TuningInspectRequest.capability
         let definitions = selectedSQLLibraryEntry(for: document)?.parameters ?? document.queryParameters
         guard definitions == (plan.request.parameters ?? []).map({ SQLParameterDefinition(name: $0.name, type: $0.type) }) else { return nil }
         let sourceFence = tuningSourceFence(document)
@@ -38,7 +46,8 @@ extension ApplicationWorkspace {
                   target.profileID == profile.id, runtime.activeConnectionId == profile.id,
                   binding.matches(self.library.savedConnections.first { $0.id == profile.id }), binding.matchesRuntime(runtime),
                   runtime.explainSupport == result.support,
-                  runtime.capabilities.contains(TuningInspectRequest.capability),
+                  runtime.capabilities.contains(capability),
+                  !duckDB || plan.captureQueryID != nil && document.explainPlan?.captureQueryID == plan.captureQueryID,
                   !plan.isStaleSource(text: document.text, profileID: document.profileID,
                       profile: self.library.savedConnections.first { $0.id == document.profileID }) else { return false }
             return TuningTransportAdmission.validOwner(support: runtime.explainSupport, engine: runtime.engine,
@@ -71,7 +80,7 @@ extension ApplicationWorkspace {
             operationEpoch: { [weak runtime] in runtime?.tuningOperationEpoch ?? UUID() },
             transaction: { [weak runtime] in runtime?.transactionStatus }, send: send,
             authorize: { [weak self] operation, preview in
-                guard let self, current() else { throw CancellationError() }
+                guard !duckDB, let self, current() else { throw CancellationError() }
                 let client = try await self.ensureHelper()
                 guard current(), await client.supportsTuning() else { throw CancellationError() }
                 let grant = try await self.authorizeOperations([operation], sessionID: session, profile: profile,
@@ -79,18 +88,18 @@ extension ApplicationWorkspace {
                 guard current() else { _ = try? await client.request(.cancel(sessionId: session, queryId: UUID().uuidString)); throw CancellationError() }
                 return grant
             }, adopt: { [weak self] request in
-                guard let self, current() else { return }
+                guard !duckDB, let self, current() else { return }
                 let candidate = self.newDocument(profileID: profile.id, text: request.sql)
                 candidate.queryParameters = (request.parameters ?? []).map { .init(name: $0.name, type: $0.type) }
             }, editIndex: { [weak self] target, edit in
-                guard let self, current(), runtime.transactionStatus == .idle else { return }
+                guard !duckDB, let self, current(), runtime.transactionStatus == .idle else { return }
                 let node = CatalogNode(profileID: profile.id, name: target.table, kind: .object,
                     schema: target.schema, object: target.table, objectKind: "table", engine: profile.engine)
                 let draft = StructureDraft(columns: [], indexes: [edit], authoringVersion: 3)
                 // This opens a NEW dedicated E2 session/baseline. Advice never supplies a baseline or apply identity.
                 await self.openTableStructure(node, create: false, bindingIsCurrent: current, initialDraft: draft)
             }, cancel: cancel, startCollector: { [weak self, weak document, weak target, weak runtime, weak collector] configuration in
-                guard let self, let document, let target, let runtime, let collector, current(), runtime.transactionStatus == .idle,
+                guard !duckDB, let self, let document, let target, let runtime, let collector, current(), runtime.transactionStatus == .idle,
                       plan.request.mode == .plan, plan.request.writeIntent == nil,
                       !ExplainDMLAdmission.possibleDML(plan.request.sql, engine: profile.engine) else { return }
                 let epoch = runtime.tuningOperationEpoch

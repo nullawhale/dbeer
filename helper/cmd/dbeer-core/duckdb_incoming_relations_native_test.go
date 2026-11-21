@@ -77,8 +77,9 @@ func TestDuckDBFramedIncomingRelationsRequiresOriginalReadonlyBrowse(t *testing.
 			}
 		}
 	}
-	if hello, _ := execute(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version}); !slices.Contains(hello.Capabilities, protocol.DuckDBIncomingRelationsCapability) {
-		t.Fatal("hello omitted incoming-relations negotiation")
+	if hello, _ := execute(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version}); !slices.Contains(hello.Capabilities, protocol.DuckDBIncomingRelationsCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBStorageInfoCapability) {
+		t.Fatal("hello omitted read-only catalog scopes")
 	}
 	connect := func(id, purpose string) protocol.Response {
 		t.Helper()
@@ -99,6 +100,23 @@ func TestDuckDBFramedIncomingRelationsRequiresOriginalReadonlyBrowse(t *testing.
 	catalog := func(id, session, kind, table string) protocol.Command {
 		return protocol.Command{Type: "catalog", RequestID: id, SessionID: session, QueryID: id,
 			Catalog: &protocol.CatalogRequest{Kind: kind, Schema: "main", Object: table, ObjectKind: "table"}}
+	}
+	if !slices.Contains(owner.Capabilities, protocol.DuckDBStorageInfoCapability) ||
+		slices.Contains(search.Capabilities, protocol.DuckDBStorageInfoCapability) {
+		t.Fatal("storage inspection capability escaped the ordinary owner")
+	}
+	storage := catalog("storage", owner.SessionID, protocol.DuckDBStorageInfoCatalogKind, "parent")
+	reply, started := execute(storage)
+	if !started || reply.Type != "query.result" || reply.SessionID != owner.SessionID ||
+		reply.TransactionStatus != "idle" || len(reply.Columns) != 11 || reply.Columns[0].Name != "rowGroup" ||
+		reply.Columns[10].Name != "persistent" || len(reply.Rows) != 2 || reply.Truncated ||
+		reply.Rows[0][1] == nil || *reply.Rows[0][1] != "k" || reply.Rows[0][10] == nil || *reply.Rows[0][10] != "true" {
+		t.Fatal("native storage inspection lost the original owner or exact segment receipt", reply.Type, reply.Category)
+	}
+	storage.RequestID, storage.QueryID, storage.SessionID = "storage-dedicated", "storage-dedicated", search.SessionID
+	if reply, started := execute(storage); started || reply.Type != "error" ||
+		reply.Category != "capability" || !reply.SQLNotExecuted {
+		t.Fatal("dedicated search owner acquired storage information authority", reply.Type, reply.Category)
 	}
 	browse := catalog("browse-parent", owner.SessionID, "browse", "parent")
 	browse.ResultValues = protocol.NativeResultValuesFormat

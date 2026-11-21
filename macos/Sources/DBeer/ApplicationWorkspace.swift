@@ -2657,6 +2657,11 @@ final class ApplicationWorkspace: ObservableObject {
                 }
                 if statement.action == .plan {
                     source.explainPlan?.result = completion?.reply?.explain
+                    if request.mode == .plan, request.duckDBWorkingCopy != true, request.duckDBFormat == nil,
+                       let evidence = completion?.reply?.explain,
+                       evidence.support.engine == .duckdb, evidence.status == "tree", evidence.format == "json" {
+                        source.explainPlan?.captureQueryID = completion?.reply?.queryId
+                    }
                     source.explainPlan?.dmlOutcome = completion?.reply?.explain?.dml ?? completion?.reply?.explainDML
                     if let outcome = source.explainPlan?.dmlOutcome,
                        outcome.execution != "estimated" && outcome.execution != "notExecuted" {
@@ -4169,7 +4174,8 @@ final class ApplicationWorkspace: ObservableObject {
                     identity: record["identity"] ?? String(index), detail: type ?? record["definition"],
                     engine: library.savedConnections.first { $0.id == node.profileID }?.engine,
                     localOID: ["enum", "type"].contains(record["kind"] ?? node.objectKind) ? record["identity"] : nil,
-                    typeKind: record["typeKind"])
+                    typeKind: record["typeKind"],
+                    duckDBStorageOwnerID: isObject && nodeEngine == .duckdb ? result.sessionId : nil)
             }
         } catch {
             if isPostgresGroup {
@@ -4725,7 +4731,7 @@ final class ApplicationWorkspace: ObservableObject {
                         object: name, objectKind: record["kind"] ?? "table", identity: record["identity"],
                         engine: library.savedConnections.first { $0.id == profileID }?.engine,
                         localOID: ["enum", "type"].contains(record["kind"] ?? "") ? record["identity"] : nil,
-                        typeKind: record["typeKind"])
+                        typeKind: record["typeKind"], duckDBStorageOwnerID: library.savedConnections.first { $0.id == profileID }?.engine == .duckdb ? result.sessionId : nil)
                 }
             } catch {
                 guard !Task.isCancelled, catalogSearch.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }

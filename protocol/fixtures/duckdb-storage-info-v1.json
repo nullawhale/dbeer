@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "capability": "duckdbStorageInfoV1",
+  "command": {
+    "type": "catalog",
+    "requestId": "storage",
+    "sessionId": "owner",
+    "queryId": "inspect",
+    "catalog": {
+      "kind": "duckdbStorageInfo",
+      "schema": "main",
+      "object": "items",
+      "objectKind": "table"
+    }
+  },
+  "reply": {
+    "type": "query.result",
+    "requestId": "storage",
+    "sessionId": "owner",
+    "queryId": "inspect",
+    "durationMs": 0,
+    "truncated": false,
+    "commandTag": "SELECT",
+    "transactionStatus": "idle",
+    "columns": [
+      {
+        "index": 0,
+        "name": "rowGroup",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 1,
+        "name": "column",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 2,
+        "name": "columnId",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 3,
+        "name": "columnPath",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 4,
+        "name": "segment",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 5,
+        "name": "segmentType",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 6,
+        "name": "rowOffset",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 7,
+        "name": "entryCount",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 8,
+        "name": "compression",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 9,
+        "name": "hasUpdates",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      },
+      {
+        "index": 10,
+        "name": "persistent",
+        "engine": "duckdb",
+        "nativeType": "VARCHAR"
+      }
+    ],
+    "rows": [
+      [
+        "0",
+        "id",
+        "0",
+        "[0]",
+        "0",
+        "INTEGER",
+        "0",
+        "1",
+        "Constant",
+        "false",
+        "true"
+      ],
+      [
+        "0",
+        "id",
+        "0",
+        "[0]",
+        "1",
+        "INTEGER",
+        "1",
+        "1",
+        "Uncompressed",
+        "false",
+        "false"
+      ]
+    ],
+    "rowCount": 2,
+    "displayedRowCount": 2
+  }
+}
