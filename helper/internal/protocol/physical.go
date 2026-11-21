@@ -10,6 +10,7 @@ const StructurePhysicalCapability = tableedit.PhysicalCapability
 const StructureMariaDBRangeTailCapability = "tableStructureMariaDBRangeTailV1"
 const StructureMariaDBRangeTailDropCapability = "tableStructureMariaDBRangeTailDropV1"
 const StructureMariaDBStorageConversionCapability = "tableStructureMariaDBStorageConversionV1"
+const StructureMariaDBRangeTailSplitCapability = "tableStructureMariaDBRangeTailSplitV1"
 
 func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, bool) {
 	var r tableedit.Request
@@ -20,7 +21,7 @@ func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, b
 	if !ok {
 		return r, false
 	}
-	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion")
+	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion|mariaDBRangeTailSplit")
 	if !ok {
 		return r, false
 	}
@@ -105,6 +106,9 @@ func physicalIntentShape(raw json.RawMessage) bool {
 	case tableedit.MariaDBRangeTailDropOperation:
 		allowed += "|partitions"
 		required = append(required, "partitions")
+	case tableedit.MariaDBRangeTailSplitOperation:
+		allowed += "|partitions|definitions"
+		required = append(required, "partitions", "definitions")
 	case tableedit.MariaDBRangeTailOperation:
 		allowed += "|definitions"
 		required = append(required, "definitions")

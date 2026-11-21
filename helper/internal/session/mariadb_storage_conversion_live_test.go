@@ -89,7 +89,8 @@ func TestMariaDBManagerStorageConversionRequiresOptedInspectLive(t *testing.T) {
 		if refused := run(request("preview", tableedit.PhysicalRequest{Draft: &draft})); refused.Type != "error" {
 			t.Fatal("legacy physical owner prepared COPY without a negotiated inspection")
 		}
-		inspected := run(request("inspect", tableedit.PhysicalRequest{Target: &target, MariaDBRangeTail: &on, MariaDBRangeTailDrop: &on, MariaDBStorageConversion: &on}))
+		inspected := run(request("inspect", tableedit.PhysicalRequest{Target: &target, MariaDBRangeTail: &on, MariaDBRangeTailDrop: &on,
+			MariaDBRangeTailSplit: &on, MariaDBStorageConversion: &on}))
 		if inspected.Structure == nil || inspected.Structure.Physical == nil || inspected.Structure.Physical.Inspection == nil {
 			t.Fatal("scoped inspection failed with existing RANGE flags present")
 		}

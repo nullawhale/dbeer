@@ -93,6 +93,15 @@ func mariaDBRangeTailSQL(b tableedit.Baseline, layout mariaDBRangeLayout, d tabl
 		return "", mariaDBRangePartition{}, tableedit.ErrUnsupported
 	}
 	alter := mariaDBDDLPrefix + "ALTER TABLE " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	if d.Intent.Kind == tableedit.MariaDBRangeTailSplitOperation {
+		children, err := mariaDBRangeTailSplitPartitions(b, layout, d.Intent)
+		if err != nil {
+			return "", mariaDBRangePartition{}, err
+		}
+		tail := layout.Partitions[len(layout.Partitions)-1]
+		return alter + " REORGANIZE PARTITION " + QuoteIdentifier(tail.Name) + " INTO (" +
+			mariaDBRangeTailClause(children[0]) + ", " + mariaDBRangeTailClause(children[1]) + ");", tail, nil
+	}
 	if d.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 		if !mariaDBRangeTailCanDrop(b, layout) {
 			return "", mariaDBRangePartition{}, tableedit.ErrUnsupported
@@ -227,6 +236,12 @@ func (s *Session) prepareMariaDBRangeTail(ctx context.Context, d tableedit.Physi
 		effect = "Removes only the empty final partition and lowers the exclusive table cutoff from " + partition.UpperBound +
 			" to " + layout.Partitions[len(layout.Partitions)-2].UpperBound + ". Future values outside the remaining ranges will be rejected."
 	}
+	if d.Intent.Kind == tableedit.MariaDBRangeTailSplitOperation {
+		object.Limitations = []string{mariaDBRangeTailSplitLimitation}
+		children := d.Intent.Definitions
+		effect = "Splits " + partition.Name + " at exclusive boundary " + *children[0].Bound.To[0].Value +
+			". Native reorganization can move existing rows between the new partitions. The exclusive table cutoff stays at " + partition.UpperBound + "."
+	}
 	return tableedit.PhysicalPlan{Engine: "mariadb", ServerVersion: b.Facts.ServerVersion, Draft: d, Objects: []tableedit.PhysicalObject{object},
 		SQL: []string{sql}, Evidence: evidence, EvidenceDigest: tableedit.Fingerprint(evidence), TransactionMode: "implicitCommit",
 		Locking:       "Apply holds an exclusive WRITE table lock during the bounded row and partition checks. Each lock acquisition waits at most five seconds. MariaDB chooses the ALTER algorithm and lock level using its native defaults.",
@@ -240,8 +255,14 @@ func mariaDBRangeTailPreserved(before, after tableedit.Baseline, added mariaDBRa
 	b, bok := mariaDBPhysicalRangeLayout(before)
 	a, aok := mariaDBPhysicalRangeLayout(after)
 	if !bok || !aok || a.Column != b.Column || len(a.Partitions) != len(b.Partitions)+1 ||
-		!reflect.DeepEqual(b.Partitions, a.Partitions[:len(b.Partitions)]) || !reflect.DeepEqual(added, a.Partitions[len(b.Partitions)]) ||
-		before.Target != after.Target || before.Scope != after.Scope || before.Guard != after.Guard ||
+		!reflect.DeepEqual(b.Partitions, a.Partitions[:len(b.Partitions)]) || !reflect.DeepEqual(added, a.Partitions[len(b.Partitions)]) {
+		return false
+	}
+	return mariaDBRangePhysicalDefinitionPreserved(before, after, b, a)
+}
+
+func mariaDBRangePhysicalDefinitionPreserved(before, after tableedit.Baseline, b, a mariaDBRangeLayout) bool {
+	if a.Column != b.Column || before.Target != after.Target || before.Scope != after.Scope || before.Guard != after.Guard ||
 		!reflect.DeepEqual(before.Advanced, after.Advanced) || !reflect.DeepEqual(before.Columns, after.Columns) {
 		return false
 	}
@@ -273,6 +294,14 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		return invalid
 	}
 	removing := p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation
+	splitting := p.Draft.Intent.Kind == tableedit.MariaDBRangeTailSplitOperation
+	var children [2]mariaDBRangePartition
+	if splitting {
+		children, err = mariaDBRangeTailSplitPartitions(b, layout, p.Draft.Intent)
+		if err != nil {
+			return invalid
+		}
+	}
 	qualified := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
 	var refusalMessage string
 	var observation *tableedit.PhysicalObject
@@ -287,7 +316,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			return err
 		}
 		readLocked := func() (tableedit.Baseline, error) {
-			if removing {
+			if removing || splitting {
 				return s.readLockedMariaDBStructure(ctx, b.Target)
 			}
 			return s.readMariaDBStructure(b.Target, s.readStructureFacts)
@@ -296,7 +325,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		execute := func(statement string) error {
 			result, err := s.work.client.Execute(statement)
 			if result != nil {
-				if removing && statement == sql && result.Warnings != 0 {
+				if (removing || splitting) && statement == sql && result.Warnings != 0 {
 					nativeWarnings = true
 				}
 				result.Close()
@@ -333,6 +362,14 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			refusalMessage = "MariaDB sent no ALTER because the selected final partition was not proven empty under the write lock."
 			return guard(refusalMessage)
 		}
+		var childRows [2]*mariaDBStructureRows
+		if splitting {
+			childRows, err = mariaDBRangeTailRowsForSplit(oldRows[tail.Name], layout.Column, children[0].UpperBound)
+			if err != nil {
+				refusalMessage = "MariaDB sent no ALTER because exact signed split values could not be proven under the write lock."
+				return guard(refusalMessage)
+			}
+		}
 		run := func() error {
 			if progress != nil {
 				progress(0, "running")
@@ -353,7 +390,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			if dispatched && errors.As(err, &native) && !s.closed.Load() {
 				current, e := readLocked()
 				changedAfterError = e != nil || current.Fingerprint != fresh.Fingerprint
-				if removing && !changedAfterError {
+				if (removing || splitting) && !changedAfterError {
 					currentIDs, e := s.readRangeTailIdentity(current, layout)
 					changedAfterError = e != nil || !reflect.DeepEqual(currentIDs, ids)
 				}
@@ -368,14 +405,19 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		if err != nil {
 			return guard(proofFailed)
 		}
-		short, long := fresh, after
-		if removing {
-			short, long = after, fresh
+		if !splitting {
+			short, long := fresh, after
+			if removing {
+				short, long = after, fresh
+			}
+			if !mariaDBRangeTailPreserved(short, long, tail) {
+				return guard(proofFailed)
+			}
 		}
-		if !mariaDBRangeTailPreserved(short, long, tail) {
+		afterLayout, observedLayout := mariaDBPhysicalRangeLayout(after)
+		if !observedLayout {
 			return guard(proofFailed)
 		}
-		afterLayout, _ := retainedMariaDBRangeLayout(after)
 		afterIDs, err := s.readRangeTailIdentity(after, afterLayout)
 		if err != nil {
 			return guard(proofFailed)
@@ -383,6 +425,18 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 		afterRows, err := s.captureMariaDBPartitionRows(after)
 		if err != nil {
 			return guard(proofFailed)
+		}
+		if splitting {
+			if !mariaDBRangeTailSplitPreserved(fresh, after, layout, afterLayout, tail, children, ids, afterIDs, oldRows, afterRows, childRows) {
+				return guard(proofFailed)
+			}
+			verified = !nativeWarnings
+			if verified {
+				object := mariaDBRangeTailObject(after, afterLayout)
+				object.Limitations = []string{mariaDBRangeTailSplitLimitation}
+				observation = &object
+			}
+			return nil
 		}
 		if removing {
 			delete(ids, tail.Name)

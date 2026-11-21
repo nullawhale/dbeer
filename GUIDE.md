@@ -144,6 +144,12 @@ exact rows before releasing the lock. The original execution receipt retains
 that observation. Removing the tail lowers the exclusive upper bound for
 future inserts.
 
+Split Final RANGE Partition replaces one eligible final partition with two
+new names at a strictly interior integer boundary. The existing upper bound
+stays the same. Apply uses MariaDB's native ALTER defaults and an exclusive
+table write lock. It checks every original row against the expected destination
+partition and preserves the other partitions' native identities and indexes.
+
 Required-column backfill supports one new signed `INT` or `BIGINT` column on
 an ordinary InnoDB table. The reviewed expression uses integer literals, exact
 quoted column names, parentheses, and `+`, `-` or `*`. The workflow requires

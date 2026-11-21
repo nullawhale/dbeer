@@ -74,6 +74,9 @@ extension ApplicationWorkspace {
             }, supportsRangeTailDropInspection: { session in
                 guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeTailDropCapability) else { return false }
                 return await client.supportsMariaDBRangeTailDrop(sessionId: session)
+            }, supportsRangeTailSplitInspection: { session in
+                guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeTailSplitCapability) else { return false }
+                return await client.supportsMariaDBRangeTailSplit(sessionId: session)
             }, supportsStorageConversionInspection: { session in
                 guard let client = lease.client else { return false }
                 return await client.supportsMariaDBStorageConversion(sessionId: session)

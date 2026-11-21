@@ -26,7 +26,7 @@ struct PhysicalStructureView: View {
                     if model.report == nil {
                         PhysicalIntentEditor(intent: $model.intent, kinds: model.operationKinds, engine: model.profile.engine,
                             schema: model.target.schema, columns: model.columnNames, partitions: model.objects.first?.partitions.map(\.name) ?? [],
-                            storageDestination: model.mariaDBStorageDestination)
+                            mariaDBSplitUpperBound: model.objects.first?.mariaDBSplittableRangeTail?.description, storageDestination: model.mariaDBStorageDestination)
                             .disabled(!model.editable)
                     }
                     if let plan = model.preview { PhysicalPlanReviewView(plan: plan) }
@@ -133,14 +133,18 @@ private struct PhysicalIntentEditor: View {
     let schema: String
     let columns: [String]
     let partitions: [String]
+    let mariaDBSplitUpperBound: String?
     let storageDestination: String?
     var body: some View {
         GroupBox("Selected operation") {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Operation", selection: Binding(get: { intent.kind }, set: { kind in
                     var selected = PhysicalStructureModel.emptyIntent(kind, engine: engine, schema: schema, storageDestination: storageDestination)
-                    if kind == structureMariaDBRangeTailDropOperation {
+                    if kind == structureMariaDBRangeTailDropOperation || kind == structureMariaDBRangeTailSplitOperation {
                         selected.partitions = partitions.last.map { [$0] }
+                    }
+                    if kind == structureMariaDBRangeTailSplitOperation, let upper = mariaDBSplitUpperBound {
+                        selected.definitions?[1].bound.to = [.init(kind: "integer", value: upper)]
                     }
                     intent = selected
                 })) {
@@ -155,6 +159,9 @@ private struct PhysicalIntentEditor: View {
                         .font(.caption).appSecondaryText()
                 } else if intent.kind == structureMariaDBRangeTailDropOperation {
                     Text("Apply checks that the final partition is empty under an exclusive table write lock. Values outside the remaining ranges will be rejected.")
+                        .font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBRangeTailSplitOperation {
+                    Text("Apply verifies the rows in both new partitions under an exclusive table write lock. The table’s upper bound stays the same.")
                         .font(.caption).appSecondaryText()
                 } else if engine == .mariadb && intent.kind == "storageEngine" {
                     Text("ALGORITHM=COPY and LOCK=EXCLUSIVE").font(.caption).appSecondaryText()
@@ -180,7 +187,7 @@ private struct PhysicalIntentEditor: View {
             Toggle("Detach CONCURRENTLY (outside a transaction)", isOn: Binding(get: { intent.concurrent == true }, set: { intent.concurrent = $0 ? true : nil })).controlHover()
         }
         if intent.bound != nil { PhysicalBoundEditor(bound: Binding(get: { intent.bound ?? .init(kind: "default") }, set: { if intent.bound != nil { intent.bound = $0 } }), allowsFrom: true) }
-        if intent.kind == structureMariaDBRangeTailDropOperation {
+        if intent.kind == structureMariaDBRangeTailDropOperation || intent.kind == structureMariaDBRangeTailSplitOperation {
             if let name = intent.partitions?.first { LabeledContent("Final partition", value: name).textSelection(.enabled) }
         } else if intent.partitions != nil {
             StructureOrderedColumnsEditor(title: "Exact selected partition names", options: partitions.isEmpty ? nil : partitions,
@@ -206,6 +213,18 @@ private struct PhysicalIntentEditor: View {
                 get: { definition.wrappedValue.bound.to?.first?.value ?? "" },
                 set: { definition.wrappedValue.bound.to = [.init(kind: "integer", value: $0)] }
             )).textFieldStyle(.roundedBorder)
+        } else if intent.kind == structureMariaDBRangeTailSplitOperation {
+            let lower = definitionBinding(0)
+            let upper = definitionBinding(1)
+            TextField("Lower partition name", text: lower.name).textFieldStyle(.roundedBorder)
+            TextField("Split boundary", text: Binding(
+                get: { lower.wrappedValue.bound.to?.first?.value ?? "" },
+                set: { lower.wrappedValue.bound.to = [.init(kind: "integer", value: $0)] }
+            )).textFieldStyle(.roundedBorder)
+            TextField("Upper partition name", text: upper.name).textFieldStyle(.roundedBorder)
+            if let cutoff = upper.wrappedValue.bound.to?.first?.value {
+                LabeledContent("Unchanged upper bound", value: cutoff).textSelection(.enabled)
+            }
         } else if intent.definitions != nil { definitions }
         if intent.count != nil {
             TextField("Partition count", value: Binding(get: { intent.count ?? 1 }, set: { intent.count = $0 }), format: .number)

@@ -1010,6 +1010,74 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "range-req",
+      "sessionId": "range-owner",
+      "queryId": "range-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "app",
+            "table": "ranges",
+            "create": false
+          },
+          "mariaDBRangeTail": true,
+          "mariaDBRangeTailDrop": true,
+          "mariaDBRangeTailSplit": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "range-req",
+      "sessionId": "range-owner",
+      "queryId": "range-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "app",
+              "table": "ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeTailSplit",
+              "partitions": [
+                "p_high"
+              ],
+              "definitions": [
+                {
+                  "name": "p_split_lower",
+                  "bound": {
+                    "kind": "range",
+                    "to": [
+                      {
+                        "kind": "integer",
+                        "value": "0"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "p_split_upper",
+                  "bound": {
+                    "kind": "range",
+                    "to": [
+                      {
+                        "kind": "integer",
+                        "value": "20"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
     }
   ],
   "invalid": [
@@ -1025,7 +1093,9 @@
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"p\",\"create\":false},\"intent\":{\"kind\":\"createPartition\",\"child\":{\"schema\":\"app\",\"table\":\"child\",\"create\":false},\"bound\":null}}}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"p\",\"create\":false},\"intent\":{\"kind\":\"createPartition\",\"child\":{\"schema\":\"app\",\"table\":\"child\",\"create\":false},\"bound\":{\"kind\":\"range\",\"from\":[{\"kind\":\"integer\",\"value\":\"01\"}],\"to\":[{\"kind\":\"integer\",\"value\":\"10\"}]}}}}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"p\",\"create\":false},\"intent\":{\"kind\":\"createPartition\",\"child\":{\"schema\":\"app\",\"table\":\"child\",\"create\":false},\"bound\":{\"kind\":\"range\",\"from\":[{\"kind\":\"integer\",\"value\":\"0\"}],\"to\":[{\"kind\":\"integer\",\"value\":\"10\"}]}}}},\"target\":{\"schema\":\"app\",\"table\":\"p\",\"create\":false}}}",
-    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"p\",\"create\":false},\"intent\":{\"kind\":\"createPartition\",\"child\":{\"schema\":\"app\",\"table\":\"child\",\"create\":false},\"bound\":{\"kind\":\"range\",\"from\":[{\"kind\":\"integer\",\"value\":\"0\"}],\"to\":[{\"kind\":\"integer\",\"value\":\"10\"}]}}}}},\"sql\":\"SELECT 1\"}"
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"p\",\"create\":false},\"intent\":{\"kind\":\"createPartition\",\"child\":{\"schema\":\"app\",\"table\":\"child\",\"create\":false},\"bound\":{\"kind\":\"range\",\"from\":[{\"kind\":\"integer\",\"value\":\"0\"}],\"to\":[{\"kind\":\"integer\",\"value\":\"10\"}]}}}}},\"sql\":\"SELECT 1\"}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"range-req\",\"sessionId\":\"range-owner\",\"queryId\":\"range-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"app\",\"table\":\"ranges\",\"create\":false},\"mariaDBRangeTail\":true,\"mariaDBRangeTailDrop\":true,\"mariaDBRangeTailSplit\":false}}}",
+    "{\"type\":\"structure.physical.preview\",\"requestId\":\"range-req\",\"sessionId\":\"range-owner\",\"queryId\":\"range-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTailSplit\",\"partitions\":[\"p_high\"],\"definitions\":[{\"name\":\"p_split_lower\",\"bound\":{\"kind\":\"range\",\"to\":[{\"kind\":\"integer\",\"value\":\"0\"}]}},{\"name\":\"p_split_upper\",\"bound\":{\"kind\":\"range\",\"to\":[{\"kind\":\"integer\",\"value\":\"20\"}]}}],\"algorithm\":\"INPLACE\"}}}}}"
   ],
   "validReplies": [
     {
@@ -1752,6 +1822,211 @@
             "operations": [
               "mariaDBRangeTailAppend",
               "mariaDBRangeTailDrop"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "app",
+              "table": "ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeTailSplit",
+              "partitions": [
+                "p_high"
+              ],
+              "definitions": [
+                {
+                  "name": "p_split_lower",
+                  "bound": {
+                    "kind": "range",
+                    "to": [
+                      {
+                        "kind": "integer",
+                        "value": "0"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "p_split_upper",
+                  "bound": {
+                    "kind": "range",
+                    "to": [
+                      {
+                        "kind": "integer",
+                        "value": "20"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "plan": {
+            "id": "plan-range",
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "app",
+                "table": "ranges",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBRangeTailSplit",
+                "partitions": [
+                  "p_high"
+                ],
+                "definitions": [
+                  {
+                    "name": "p_split_lower",
+                    "bound": {
+                      "kind": "range",
+                      "to": [
+                        {
+                          "kind": "integer",
+                          "value": "0"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "name": "p_split_upper",
+                    "bound": {
+                      "kind": "range",
+                      "to": [
+                        {
+                          "kind": "integer",
+                          "value": "20"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101119,
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `app`.`ranges` REORGANIZE PARTITION `p_high` INTO (PARTITION `p_split_lower` VALUES LESS THAN (0), PARTITION `p_split_upper` VALUES LESS THAN (20));"
+            ],
+            "objects": [
+              {
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "int(11)",
+                    "nullable": false,
+                    "canModify": false
+                  }
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1,
+                "target": {
+                  "schema": "app",
+                  "table": "ranges",
+                  "create": false
+                },
+                "identity": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "partitions": [
+                  {
+                    "name": "p_low",
+                    "method": "range",
+                    "description": "-10"
+                  },
+                  {
+                    "name": "p_high",
+                    "method": "range",
+                    "description": "20"
+                  }
+                ],
+                "indexes": [],
+                "limitations": []
+              }
+            ],
+            "prerequisites": [],
+            "risks": [],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "p_high",
+                "message": "Splits p_high at exclusive boundary 0. Native reorganization can move existing rows between the new partitions. The exclusive table cutoff stays at 20."
+              }
+            ],
+            "transactionMode": "implicitCommit",
+            "locking": "MariaDB selects its native defaults. Apply holds an exclusive WRITE table lock.",
+            "destructive": true
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101119,
+            "objects": [
+              {
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "int(11)",
+                    "nullable": false,
+                    "canModify": false
+                  }
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1,
+                "target": {
+                  "schema": "app",
+                  "table": "ranges",
+                  "create": false
+                },
+                "identity": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "partitions": [
+                  {
+                    "name": "p_low",
+                    "method": "range",
+                    "description": "-10"
+                  },
+                  {
+                    "name": "p_high",
+                    "method": "range",
+                    "description": "20"
+                  }
+                ],
+                "indexes": [],
+                "limitations": []
+              }
+            ],
+            "operations": [
+              "mariaDBRangeTailAppend",
+              "mariaDBRangeTailDrop",
+              "mariaDBRangeTailSplit"
             ]
           }
         }

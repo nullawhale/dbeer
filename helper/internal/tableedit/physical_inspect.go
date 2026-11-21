@@ -13,14 +13,10 @@ type PhysicalInspector interface {
 	PhysicalInspect(context.Context, Target) (PhysicalInspection, error)
 }
 
-type MariaDBRangeTailInspector interface {
-	PhysicalInspectMariaDBRangeTail(context.Context, Target) (PhysicalInspection, error)
+type MariaDBPhysicalInspectionOptions struct {
+	AppendTail, DropTail, SplitTail, StorageConversion bool
 }
 
-type MariaDBRangeTailDropInspector interface {
-	PhysicalInspectMariaDBRangeTailDrop(context.Context, Target, bool) (PhysicalInspection, error)
-}
-
-type MariaDBStorageConversionInspector interface {
-	PhysicalInspectMariaDBStorageConversion(context.Context, Target, bool, bool) (PhysicalInspection, error)
+type MariaDBScopedPhysicalInspector interface {
+	PhysicalInspectMariaDB(context.Context, Target, MariaDBPhysicalInspectionOptions) (PhysicalInspection, error)
 }

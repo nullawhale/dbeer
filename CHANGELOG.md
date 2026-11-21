@@ -15,6 +15,8 @@
 - Review appending or removing an empty final partition on eligible MariaDB
   RANGE tables with native algorithm defaults, a write lock and exact retained
   partition and row evidence.
+- Review splitting the final MariaDB RANGE partition at a finite integer
+  boundary and verify exact rows in each new partition.
 - Review required `INT` and `BIGINT` backfills for eligible MariaDB InnoDB
   tables with phase-specific locks and exact retained-row checks.
 - Review signedness changes for independent MariaDB `INT` and `BIGINT`

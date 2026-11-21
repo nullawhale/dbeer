@@ -36,7 +36,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 	var reply tableedit.PhysicalReply
 	var e error
 	request := c.Structure.Physical
-	storageInspector, mariaDB := a.(tableedit.MariaDBStorageConversionInspector)
+	scopedInspector, mariaDB := a.(tableedit.MariaDBScopedPhysicalInspector)
 	switch c.Type {
 	case "structure.physical.inspect":
 		o.mariaDBStorageConversionSource = nil
@@ -45,29 +45,21 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			return reject("Physical catalog inspection is unavailable.")
 		}
 		var inspection tableedit.PhysicalInspection
-		if request.MariaDBStorageConversion != nil {
+		options := tableedit.MariaDBPhysicalInspectionOptions{
+			AppendTail: request.MariaDBRangeTail != nil, DropTail: request.MariaDBRangeTailDrop != nil,
+			SplitTail: request.MariaDBRangeTailSplit != nil, StorageConversion: request.MariaDBStorageConversion != nil,
+		}
+		if options != (tableedit.MariaDBPhysicalInspectionOptions{}) {
 			if !mariaDB {
-				return reject("MariaDB storage conversion inspection is unavailable on this owner.")
+				return reject("Scoped MariaDB physical inspection is unavailable on this owner.")
 			}
-			inspection, e = storageInspector.PhysicalInspectMariaDBStorageConversion(ctx, *request.Target, request.MariaDBRangeTail != nil, request.MariaDBRangeTailDrop != nil)
-			if e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 && slices.Contains(inspection.Operations, "storageEngine") {
+			inspection, e = scopedInspector.PhysicalInspectMariaDB(ctx, *request.Target, options)
+			if options.StorageConversion && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 && slices.Contains(inspection.Operations, "storageEngine") {
 				source := inspection.Objects[0]
 				o.mariaDBStorageConversionSource = &source
 			}
-		} else if c.Structure.Physical.MariaDBRangeTailDrop != nil {
-			rangeInspector, ok := a.(tableedit.MariaDBRangeTailDropInspector)
-			if !ok {
-				return reject("MariaDB RANGE tail removal inspection is unavailable on this owner.")
-			}
-			inspection, e = rangeInspector.PhysicalInspectMariaDBRangeTailDrop(ctx, *c.Structure.Physical.Target, c.Structure.Physical.MariaDBRangeTail != nil)
-		} else if c.Structure.Physical.MariaDBRangeTail != nil {
-			rangeInspector, ok := a.(tableedit.MariaDBRangeTailInspector)
-			if !ok {
-				return reject("MariaDB RANGE tail inspection is unavailable on this owner.")
-			}
-			inspection, e = rangeInspector.PhysicalInspectMariaDBRangeTail(ctx, *c.Structure.Physical.Target)
 		} else {
-			inspection, e = inspector.PhysicalInspect(ctx, *c.Structure.Physical.Target)
+			inspection, e = inspector.PhysicalInspect(ctx, *request.Target)
 		}
 		reply.Inspection = &inspection
 	case "structure.physical.preview":

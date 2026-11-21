@@ -36,27 +36,27 @@ func mariaDBPhysicalObject(b tableedit.Baseline) tableedit.PhysicalObject {
 }
 
 func (s *Session) PhysicalInspect(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, false, false, false)
+	return s.PhysicalInspectMariaDB(ctx, target, tableedit.MariaDBPhysicalInspectionOptions{})
 }
 
 func (s *Session) PhysicalInspectMariaDBRangeTail(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, true, false, false)
+	return s.PhysicalInspectMariaDB(ctx, target, tableedit.MariaDBPhysicalInspectionOptions{AppendTail: true})
 }
 
 func (s *Session) PhysicalInspectMariaDBRangeTailDrop(ctx context.Context, target tableedit.Target, appendTail bool) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, appendTail, true, false)
+	return s.PhysicalInspectMariaDB(ctx, target, tableedit.MariaDBPhysicalInspectionOptions{AppendTail: appendTail, DropTail: true})
 }
 
-func (s *Session) PhysicalInspectMariaDBStorageConversion(ctx context.Context, target tableedit.Target, appendTail, dropTail bool) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, appendTail, dropTail, true)
+func (s *Session) PhysicalInspectMariaDBRangeTailSplit(ctx context.Context, target tableedit.Target, appendTail, dropTail bool) (tableedit.PhysicalInspection, error) {
+	return s.PhysicalInspectMariaDB(ctx, target, tableedit.MariaDBPhysicalInspectionOptions{AppendTail: appendTail, DropTail: dropTail, SplitTail: true})
 }
 
-func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.Target, appendTail, dropTail, storageConversion bool) (tableedit.PhysicalInspection, error) {
+func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.Target, options tableedit.MariaDBPhysicalInspectionOptions) (tableedit.PhysicalInspection, error) {
 	b, err := s.StructureLoad(ctx, target)
 	if err != nil {
 		return tableedit.PhysicalInspection{}, err
 	}
-	if storageConversion && s.mariaDBStorageConversionInspectable(ctx, b) {
+	if options.StorageConversion && s.mariaDBStorageConversionInspectable(ctx, b) {
 		operations := []string{"storageEngine"}
 		if mariaDBOnlineIndexEligible(b) {
 			operations = append([]string{"onlineIndex"}, operations...)
@@ -64,19 +64,26 @@ func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.T
 		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
 			Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: operations}, nil
 	}
-	if appendTail || dropTail {
+	if options.AppendTail || options.DropTail || options.SplitTail {
 		if d, ok := mariaDBPhysicalRangeLayout(b); ok {
 			operations := []string{}
 			object := mariaDBRangeTailObject(b, d)
-			if appendTail && len(d.Partitions) < mariaDBRangePartitionLimit {
+			if options.AppendTail && len(d.Partitions) < mariaDBRangePartitionLimit {
 				operations = append(operations, tableedit.MariaDBRangeTailOperation)
 			}
-			if dropTail && mariaDBRangeTailCanDrop(b, d) {
+			if options.DropTail && mariaDBRangeTailCanDrop(b, d) {
 				if len(operations) == 0 {
 					object.Limitations = nil
 				}
 				object.Limitations = append(object.Limitations, mariaDBRangeTailDropLimitation)
 				operations = append(operations, tableedit.MariaDBRangeTailDropOperation)
+			}
+			if _, _, canSplit := mariaDBRangeTailSplitBounds(b, d); options.SplitTail && canSplit {
+				if len(operations) == 0 {
+					object.Limitations = nil
+				}
+				object.Limitations = append(object.Limitations, mariaDBRangeTailSplitLimitation)
+				operations = append(operations, tableedit.MariaDBRangeTailSplitOperation)
 			}
 			if len(operations) != 0 {
 				if _, err := s.rangeTailInspection(ctx, b, d); err != nil {
@@ -87,7 +94,10 @@ func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.T
 			}
 		}
 		if b.Advanced != nil {
-			if dropTail {
+			if options.SplitTail {
+				return tableedit.PhysicalInspection{}, errors.New("Splitting requires a reviewed finite signed-integer final RANGE partition and at least one preceding partition.")
+			}
+			if options.DropTail {
 				return tableedit.PhysicalInspection{}, errors.New("Tail removal requires at least two plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
 			}
 			return tableedit.PhysicalInspection{}, errors.New("Tail append requires at most 15 plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
@@ -104,7 +114,7 @@ func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft
 	if d.Intent.Kind == "storageEngine" {
 		return s.prepareMariaDBStorageConversion(ctx, d)
 	}
-	if d.Intent.Kind == tableedit.MariaDBRangeTailOperation || d.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
+	if mariaDBRangeTailOperation(d.Intent.Kind) {
 		return s.prepareMariaDBRangeTail(ctx, d)
 	}
 	if !d.Valid() || !mariaDBOnlineIndex(d.Intent) {
@@ -174,7 +184,7 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 	if p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine" {
 		return []tableedit.Execution{s.applyMariaDBStorageConversion(ctx, p, progress)}
 	}
-	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation || p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
+	if mariaDBRangeTailOperation(p.Draft.Intent.Kind) {
 		return []tableedit.Execution{s.applyMariaDBRangeTail(ctx, p, progress)}
 	}
 	evidence, ok := p.Evidence.(mariaDBPhysicalEvidence)
@@ -207,11 +217,14 @@ func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan)
 		}
 		return []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, nil
 	}
-	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation || p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
+	if mariaDBRangeTailOperation(p.Draft.Intent.Kind) {
 		if layout, ok := mariaDBPhysicalRangeLayout(b); ok {
 			object := mariaDBRangeTailObject(b, layout)
 			if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 				object.Limitations = []string{mariaDBRangeTailDropLimitation}
+			}
+			if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailSplitOperation {
+				object.Limitations = []string{mariaDBRangeTailSplitLimitation}
 			}
 			return []tableedit.PhysicalObject{object}, nil
 		}

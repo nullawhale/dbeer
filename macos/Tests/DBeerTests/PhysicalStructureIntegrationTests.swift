@@ -213,7 +213,7 @@ struct PhysicalStructureIntegrationTests {
             let model = try f.open(table)
             #expect(!model.operationKinds.contains(structureMariaDBRangeTailOperation))
             await model.inspect()
-            try #require(model.error == nil && model.operationKinds == [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation])
+            try #require(model.error == nil && model.operationKinds == [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation, structureMariaDBRangeTailSplitOperation])
             #expect(model.objects.first?.partitions.map(\.description) == ["-10", "20"])
             model.intent = .init(kind: structureMariaDBRangeTailOperation, definitions: [
                 .init(name: "p_tail", bound: .init(kind: "range", to: [.init(kind: "integer", value: "20")]))
@@ -279,6 +279,51 @@ struct PhysicalStructureIntegrationTests {
             #expect(f.decisions.reviews.last?.generatedPreview?.contains("Future values outside the remaining ranges will be rejected.") == true)
             try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
             #expect(f.rows == [["-12", "00FF"], ["-10", ""], ["19", nil]])
+            await model.checkStatus()
+            #expect(model.report?.id == report.id && model.report?.outcome == report.outcome && !model.canApply)
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedRangeTailSplitPreservesExactChildRowsAndReceipt() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("maria_split_tail")
+            try await f.run("CREATE TABLE \(table)(id BIGINT PRIMARY KEY, payload VARBINARY(8), KEY keep_payload(payload)) ENGINE=InnoDB PARTITION BY RANGE(id) (PARTITION p_early VALUES LESS THAN(0), PARTITION p_source VALUES LESS THAN(40))")
+            try await f.run("INSERT INTO \(table) VALUES (-9223372036854775808,X'00FF'),(0,X''),(19,NULL),(20,X'00'),(39,X'FF')")
+            let model = try f.open(table)
+            #expect(!model.operationKinds.contains(structureMariaDBRangeTailSplitOperation))
+            await model.inspect()
+            try #require(model.error == nil && model.operationKinds.contains(structureMariaDBRangeTailSplitOperation))
+            model.intent = .init(kind: structureMariaDBRangeTailSplitOperation, partitions: ["p_source"], definitions: [
+                .init(name: "p_left", bound: .init(kind: "range", to: [.init(kind: "integer", value: "0")])),
+                .init(name: "p_right", bound: .init(kind: "range", to: [.init(kind: "integer", value: "40")]))
+            ])
+            #expect(!model.canPreview)
+            model.intent.definitions?[0].bound.to?[0].value = "20"
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed range split"))
+            #expect(plan.matchesMariaDBRangeTailSplit && plan.locking.contains("native defaults"))
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            f.decisions.approve = true
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing range split outcome"))
+            #expect(report.outcome.state == "applied" && report.outcome.reconciled)
+            #expect(report.outcome.observed?.first?.partitions.map(\.name) == ["p_early", "p_left", "p_right"])
+            #expect(report.outcome.observed?.first?.partitions.map(\.description) == ["0", "20", "40"])
+            #expect(report.outcome.observed?.first?.indexes.contains { $0.name == "keep_payload" } == true)
+            try await f.run("SELECT id,HEX(payload) FROM \(table) PARTITION (p_left) ORDER BY id")
+            #expect(f.rows == [["0", ""], ["19", nil]])
+            try await f.run("SELECT id,HEX(payload) FROM \(table) PARTITION (p_right) ORDER BY id")
+            #expect(f.rows == [["20", "00"], ["39", "FF"]])
             await model.checkStatus()
             #expect(model.report?.id == report.id && model.report?.outcome == report.outcome && !model.canApply)
             await f.finish()

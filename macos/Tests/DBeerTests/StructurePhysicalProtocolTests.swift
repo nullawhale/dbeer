@@ -97,6 +97,26 @@ import Testing
         try PhysicalTransportAdmission.validate(inspection, command: opted)
     }
 
+    @Test func mariaDBRangeTailSplitRequiresExactChildrenAndOptedInInspection() throws {
+        let f = try fixture()
+        let physical = try #require(f.validReplies.compactMap(\.structure.physical).first { $0.plan?.draft.intent.kind == structureMariaDBRangeTailSplitOperation })
+        var plan = try #require(physical.plan)
+        let command = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(physical, command: command)
+        #expect(!plan.draft.valid(for: .mysql))
+        plan.sql[0] = plan.sql[0].replacingOccurrences(of: "LESS THAN (20)", with: "LESS THAN (21)")
+        #expect(throws: BackendTransportError.self) {
+            try PhysicalTransportAdmission.validate(.init(draft: plan.draft, plan: plan), command: command)
+        }
+        let inspected = try #require(f.validReplies.compactMap(\.structure.physical).first { $0.inspection?.operations.contains(structureMariaDBRangeTailSplitOperation) == true })
+        var inspect = BackendCommand(type: "structure.physical.inspect", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(mariaDBRangeTail: true, mariaDBRangeTailDrop: true, target: plan.draft.target)))
+        #expect(throws: BackendTransportError.self) { try PhysicalTransportAdmission.validate(inspected, command: inspect) }
+        inspect.structure?.physical?.mariaDBRangeTailSplit = true
+        try PhysicalTransportAdmission.validate(inspected, command: inspect)
+    }
+
     @Test func portableDraftExcludesEvidenceAndExecutionAuthority() throws {
         var draft = try fixture().portable
         #expect(draft.valid)
