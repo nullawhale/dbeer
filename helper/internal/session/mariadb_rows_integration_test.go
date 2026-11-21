@@ -248,9 +248,14 @@ func TestMariaDBNormalManagerSystemPeriodBrowseWitnessLive(t *testing.T) {
 
 func mariaDBManagerTerminal(t *testing.T, manager *Manager) protocol.Response {
 	t.Helper()
-	r := receive(t, manager)
+	return mariaDBManagerTerminalWithin(t, manager, 2*time.Second)
+}
+
+func mariaDBManagerTerminalWithin(t *testing.T, manager *Manager, timeout time.Duration) protocol.Response {
+	t.Helper()
+	r := receiveWithin(t, manager, timeout)
 	if r.Type == "query.started" {
-		r = receive(t, manager)
+		r = receiveWithin(t, manager, timeout)
 	}
 	return r
 }

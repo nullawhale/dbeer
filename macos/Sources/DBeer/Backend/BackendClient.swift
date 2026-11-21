@@ -193,6 +193,7 @@ actor BackendClient {
     private var mariaDBFiniteRangeRemoveSupported = false
     private var mariaDBRangeTruncateSupported = false
     private var mariaDBRangeExchangeSupported = false
+    private var mariaDBRangeInteriorDropSupported = false
     private var mariaDBFiniteRangeLeases: [String: MariaDBFiniteRangeLease] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -428,12 +429,20 @@ actor BackendClient {
             (retainedStatus || sessionEngines[sessionId] == .mariadb)
     }
 
+    func supportsMariaDBRangeInteriorDrop(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBRangeInteriorDropSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBRangeInteriorDropCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
     private func supportsMariaDBFiniteRangeScope(_ intent: StructurePhysicalIntent, session: String, retained: Bool = false) -> Bool {
         switch intent.kind {
         case structureMariaDBFiniteRangeCreateOperation: supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained)
         case structureMariaDBFiniteRangeRemoveOperation: supportsMariaDBFiniteRangeRemove(sessionId: session, retainedStatus: retained)
         case structureMariaDBRangeTruncateOperation: supportsMariaDBRangeTruncate(sessionId: session, retainedStatus: retained)
         case structureMariaDBRangeExchangeOperation: supportsMariaDBRangeExchange(sessionId: session, retainedStatus: retained)
+        case structureMariaDBRangeInteriorDropOperation: supportsMariaDBRangeInteriorDrop(sessionId: session, retainedStatus: retained)
         default: false
         }
     }
@@ -1661,6 +1670,7 @@ actor BackendClient {
             mariaDBFiniteRangeRemoveSupported = reply.capabilities?.contains(structureMariaDBFiniteRangeRemoveCapability) == true
             mariaDBRangeTruncateSupported = reply.capabilities?.contains(structureMariaDBRangeTruncateCapability) == true
             mariaDBRangeExchangeSupported = reply.capabilities?.contains(structureMariaDBRangeExchangeCapability) == true
+            mariaDBRangeInteriorDropSupported = reply.capabilities?.contains(structureMariaDBRangeInteriorDropCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -1780,6 +1790,10 @@ actor BackendClient {
             if mariaDBRangeExchangeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                capabilities.contains(structureMariaDBRangeExchangeCapability) {
                 structureCapabilities.insert(structureMariaDBRangeExchangeCapability)
+            }
+            if mariaDBRangeInteriorDropSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+               capabilities.contains(structureMariaDBRangeInteriorDropCapability) {
+                structureCapabilities.insert(structureMariaDBRangeInteriorDropCapability)
             }
             if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
             else { retainedStructureCapabilities.removeValue(forKey: session) }
@@ -2336,12 +2350,18 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
+        if payload.mariaDBRangeInteriorDrop != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBRangeInteriorDrop(sessionId: session) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
         if let draft = payload.draft, draft.intent.usesMariaDBFiniteRangeReceipt {
             guard command.type == "structure.physical.preview", supportsMariaDBFiniteRangeScope(draft.intent, session: session),
                   let lease, lease.operations.contains(draft.intent.kind), let source = lease.source else { throw BackendRequestError.invalidCommand }
             let eligible = switch draft.intent.kind {
             case structureMariaDBRangeExchangeOperation: source.admitsMariaDBRangeExchangeDraft(draft)
             case structureMariaDBRangeTruncateOperation: source.admitsMariaDBRangeTruncateDraft(draft)
+            case structureMariaDBRangeInteriorDropOperation: source.admitsMariaDBRangeInteriorDropDraft(draft)
             case structureMariaDBFiniteRangeRemoveOperation: source.admitsMariaDBFiniteRangeRemoveDraft(draft)
             default: source.admitsMariaDBFiniteRangeDraft(draft)
             }
@@ -2377,6 +2397,11 @@ actor BackendClient {
         }
         if reply.inspection?.operations.contains(structureMariaDBRangeExchangeOperation) == true {
             guard supportsMariaDBRangeExchange(sessionId: session), command.structure?.physical?.mariaDBRangeExchange == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if reply.inspection?.operations.contains(structureMariaDBRangeInteriorDropOperation) == true {
+            guard supportsMariaDBRangeInteriorDrop(sessionId: session), command.structure?.physical?.mariaDBRangeInteriorDrop == true else {
                 throw BackendTransportError(.invalidMessage)
             }
         }
@@ -2418,7 +2443,8 @@ actor BackendClient {
         switch command.type {
         case "structure.physical.inspect":
             let scoped = Set([structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation,
-                              structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation])
+                              structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation,
+                              structureMariaDBRangeInteriorDropOperation])
             lease.operations = scoped.intersection(result?.inspection?.operations ?? [])
             lease.source = lease.operations.isEmpty ? nil : result?.inspection?.objects.first
         case "structure.physical.preview":

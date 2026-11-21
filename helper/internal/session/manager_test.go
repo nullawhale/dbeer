@@ -43,13 +43,18 @@ func blockingSession() *testSession {
 
 func receive(t *testing.T, manager *Manager) protocol.Response {
 	t.Helper()
+	return receiveWithin(t, manager, 2*time.Second)
+}
+
+func receiveWithin(t *testing.T, manager *Manager, timeout time.Duration) protocol.Response {
+	t.Helper()
 	select {
 	case response, ok := <-manager.Responses():
 		if !ok {
 			t.Fatal("session manager closed unexpectedly")
 		}
 		return response
-	case <-time.After(2 * time.Second):
+	case <-time.After(timeout):
 		t.Fatal("session manager did not respond promptly")
 		return protocol.Response{}
 	}

@@ -8,11 +8,14 @@ let structureMariaDBRangeTruncateCapability = "tableStructureMariaDBRangeTruncat
 let structureMariaDBRangeTruncateOperation = "mariaDBRangeTruncate"
 let structureMariaDBRangeExchangeCapability = "tableStructureMariaDBRangeExchangeV1"
 let structureMariaDBRangeExchangeOperation = "mariaDBRangeExchange"
+let structureMariaDBRangeInteriorDropCapability = "tableStructureMariaDBRangeInteriorDropV1"
+let structureMariaDBRangeInteriorDropOperation = "mariaDBRangeInteriorDrop"
 
 extension StructurePhysicalIntent {
     var usesMariaDBFiniteRangeReceipt: Bool {
         kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBFiniteRangeRemoveOperation ||
-            kind == structureMariaDBRangeTruncateOperation || kind == structureMariaDBRangeExchangeOperation
+            kind == structureMariaDBRangeTruncateOperation || kind == structureMariaDBRangeExchangeOperation ||
+            kind == structureMariaDBRangeInteriorDropOperation
     }
 
     var hasMariaDBFiniteRangeDefinition: Bool {
@@ -121,6 +124,44 @@ extension StructurePhysicalObject {
         return stage.hasMariaDBFiniteRangeKey(key) && stage.preservesMariaDBFiniteRangeColumnsAndIndexes(self)
     }
 
+    var admitsMariaDBRangeInteriorDropSource: Bool {
+        admitsMariaDBRangeTruncateSource && partitions.count >= 3
+    }
+
+    var mariaDBRangeInteriorDropNames: [String] {
+        admitsMariaDBRangeInteriorDropSource ? partitions.dropFirst().dropLast().map(\.name) : []
+    }
+
+    private func mariaDBRangeInteriorDropIndex(_ partition: String) -> Int? {
+        guard admitsMariaDBRangeInteriorDropSource,
+              let index = partitions.firstIndex(where: { StructureTarget.sameIdentifier($0.name, partition) }),
+              index > 0, index < partitions.count - 1 else { return nil }
+        return index
+    }
+
+    func mariaDBRangeInteriorDropEffect(_ partition: String) -> String? {
+        guard let index = mariaDBRangeInteriorDropIndex(partition), let last = partitions.last else { return nil }
+        return "Permanently discards every row in \(partition) and removes its boundary. Future values from " +
+            "\(partitions[index - 1].description) inclusive to \(partitions[index].description) exclusive route to " +
+            "\(partitions[index + 1].name). The exclusive table cutoff remains \(last.description)."
+    }
+
+    func admitsMariaDBRangeInteriorDropDraft(_ draft: StructurePhysicalDraft) -> Bool {
+        guard draft.valid(for: .mariadb), draft.target == target, draft.intent.kind == structureMariaDBRangeInteriorDropOperation,
+              let partition = draft.intent.partitions?.first else { return false }
+        return mariaDBRangeInteriorDropIndex(partition) != nil
+    }
+
+    func matchesMariaDBRangeInteriorDropResult(_ current: StructurePhysicalObject, partition: String) -> Bool {
+        guard let index = mariaDBRangeInteriorDropIndex(partition), current.admitsMariaDBRangeTruncateSource,
+              current.target == target, current.identity != identity, current.fingerprint != fingerprint,
+              current.definition != definition, current.partitionColumns == partitionColumns,
+              current.preservesMariaDBFiniteRangeColumnsAndIndexes(self) else { return false }
+        var expected = partitions
+        expected.remove(at: index)
+        return current.partitions == expected
+    }
+
     func preservesMariaDBFiniteRangeColumnsAndIndexes(_ other: StructurePhysicalObject) -> Bool {
         guard indexes.count == other.indexes.count, columns.count == other.columns.count else { return false }
         let sameIndexes = zip(indexes, other.indexes).allSatisfy { actual, expected in
@@ -227,6 +268,30 @@ extension StructurePhysicalPlan {
         return effect.message.utf8.elementsEqual(expectedEffect.utf8) && sql[0].utf8.elementsEqual(expectedSQL.utf8)
     }
 
+    var matchesMariaDBRangeInteriorDrop: Bool {
+        guard engine == "mariadb", transactionMode == "implicitCommit", destructive, objects.count == 1,
+              let source = objects.first, source.admitsMariaDBRangeInteriorDropDraft(draft), sql.count == 1,
+              consequences.count == 1, let effect = consequences.first, let partition = draft.intent.partitions?.first,
+              effect.kind == "dataLoss", StructureTarget.sameIdentifier(effect.object, partition),
+              let expectedEffect = source.mariaDBRangeInteriorDropEffect(partition) else { return false }
+        let qualified = quoteMariaDBStructureIdentifier(draft.target.schema) + "." + quoteMariaDBStructureIdentifier(draft.target.table)
+        let expectedSQL = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(qualified) DROP PARTITION \(quoteMariaDBStructureIdentifier(partition));"
+        return effect.message.utf8.elementsEqual(expectedEffect.utf8) && sql[0].utf8.elementsEqual(expectedSQL.utf8)
+    }
+
+    func admitsMariaDBRangeInteriorDropOutcome(_ outcome: StructurePhysicalOutcome) -> Bool {
+        guard let source = objects.first, let partition = draft.intent.partitions?.first, outcome.valid,
+              outcome.planId.utf8.elementsEqual(id.utf8), outcome.steps.count == 1,
+              outcome.consequences == consequences, outcome.reconciled == (outcome.observed?.count == 1) else { return false }
+        let verifiedApply = outcome.state == "applied" && outcome.steps[0].message == nil
+        guard let observed = outcome.observed else {
+            return outcome.state != "applied" || (!verifiedApply && outcome.steps[0].message?.isEmpty == false && outcome.refreshError?.isEmpty == false)
+        }
+        guard observed.count == 1, let current = observed.first else { return false }
+        if source.matchesMariaDBRangeInteriorDropResult(current, partition: partition) { return true }
+        return !verifiedApply && current.matchesMariaDBFiniteRangeRemoveSource(source)
+    }
+
     func admitsMariaDBRangeTruncateOutcome(_ outcome: StructurePhysicalOutcome) -> Bool {
         guard let source = objects.first, outcome.planId.utf8.elementsEqual(id.utf8), outcome.steps.count == 1,
               outcome.consequences == consequences, outcome.reconciled == (outcome.observed?.count == 1) else { return false }
@@ -281,6 +346,8 @@ struct MariaDBFiniteRangeReceipt {
             guard plan.admitsMariaDBRangeExchangeOutcome(outcome) else { return false }
         } else if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation {
             guard plan.admitsMariaDBRangeTruncateOutcome(outcome) else { return false }
+        } else if plan.draft.intent.kind == structureMariaDBRangeInteriorDropOperation {
+            guard plan.admitsMariaDBRangeInteriorDropOutcome(outcome) else { return false }
         } else if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation {
             guard plan.admitsMariaDBFiniteRangeRemoveOutcome(outcome) else { return false }
         } else if !plan.admitsMariaDBFiniteRangeOutcome(outcome) { return false }

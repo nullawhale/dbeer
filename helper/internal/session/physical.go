@@ -44,6 +44,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBFiniteRangeRemoveSource = nil
 		o.mariaDBRangeTruncateSource = nil
 		o.mariaDBRangeExchangeSource = nil
+		o.mariaDBRangeInteriorDropSource = nil
 		inspector, ok := a.(tableedit.PhysicalInspector)
 		if !ok {
 			return reject("Physical catalog inspection is unavailable.")
@@ -54,6 +55,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			SplitTail: request.MariaDBRangeTailSplit != nil, StorageConversion: request.MariaDBStorageConversion != nil,
 			FiniteRangeCreate: request.MariaDBFiniteRangeCreate != nil, FiniteRangeRemove: request.MariaDBFiniteRangeRemove != nil,
 			TruncateRange: request.MariaDBRangeTruncate != nil, ExchangeRange: request.MariaDBRangeExchange != nil,
+			DropInteriorRange: request.MariaDBRangeInteriorDrop != nil,
 		}
 		if options != (tableedit.MariaDBPhysicalInspectionOptions{}) {
 			if !mariaDB {
@@ -73,6 +75,11 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 				slices.Contains(inspection.Operations, tableedit.MariaDBRangeExchangeOperation) {
 				source := inspection.Objects[0]
 				o.mariaDBRangeExchangeSource = &source
+			}
+			if options.DropInteriorRange && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
+				slices.Contains(inspection.Operations, tableedit.MariaDBRangeInteriorDropOperation) {
+				source := inspection.Objects[0]
+				o.mariaDBRangeInteriorDropSource = &source
 			}
 			if options.FiniteRangeCreate && e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 &&
 				slices.Contains(inspection.Operations, tableedit.MariaDBFiniteRangeCreateOperation) {
@@ -118,6 +125,19 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		if exchange && (!mariaDB || exchangeSource == nil || exchangeSource.Target != draft.Target) {
 			return reject("Inspect the exact finite RANGE source on this owner before reviewing an exchange.")
 		}
+		dropInterior := draft.Intent.Kind == tableedit.MariaDBRangeInteriorDropOperation
+		interiorSource := o.mariaDBRangeInteriorDropSource
+		if dropInterior {
+			if !mariaDB || interiorSource == nil || interiorSource.Target != draft.Target {
+				return reject("Inspect the exact finite RANGE table on this owner before reviewing interior partition removal.")
+			}
+			selected := slices.IndexFunc(interiorSource.Partitions, func(p tableedit.PhysicalPartition) bool {
+				return p.Name == draft.Intent.Partitions[0]
+			})
+			if selected <= 0 || selected >= len(interiorSource.Partitions)-1 {
+				return reject("Select exactly one interior partition in the inspected finite RANGE table.")
+			}
+		}
 		o.invalidateGrant()
 		o.structure.Close()
 		o.migration.Close()
@@ -140,6 +160,12 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 			o.mariaDBRangeExchangeSource = nil
 			o.physicalDDL.Close()
 			return reject("The inspected RANGE source changed. Inspect it again before reviewing an exchange.")
+		}
+		if e == nil && dropInterior && (reply.Plan == nil || len(reply.Plan.Objects) != 1 ||
+			reply.Plan.Objects[0].Identity != interiorSource.Identity || reply.Plan.Objects[0].Fingerprint != interiorSource.Fingerprint) {
+			o.mariaDBRangeInteriorDropSource = nil
+			o.physicalDDL.Close()
+			return reject("The original finite RANGE dictionary changed. Inspect the table again before Preview.")
 		}
 		if e == nil && finiteRange {
 			if reply.Plan == nil || len(reply.Plan.Objects) != 1 || reply.Plan.Objects[0].Identity != finiteSource.Identity ||
@@ -172,6 +198,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		o.mariaDBFiniteRangeRemoveSource = nil
 		o.mariaDBRangeTruncateSource = nil
 		o.mariaDBRangeExchangeSource = nil
+		o.mariaDBRangeInteriorDropSource = nil
 		reply = o.physicalDDL.Status()
 	default:
 		return reject("Unknown physical request.")

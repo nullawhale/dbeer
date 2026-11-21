@@ -33,6 +33,7 @@ extension PhysicalStructureReport {
         if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation && !plan.matchesMariaDBFiniteRangeRemove { return false }
         if plan.draft.intent.kind == structureMariaDBRangeTruncateOperation && !plan.matchesMariaDBRangeTruncate { return false }
         if plan.draft.intent.kind == structureMariaDBRangeExchangeOperation && !plan.matchesMariaDBRangeExchange { return false }
+        if plan.draft.intent.kind == structureMariaDBRangeInteriorDropOperation && !plan.matchesMariaDBRangeInteriorDrop { return false }
         return PhysicalTransportAdmission.matches(outcome, plan: plan)
     }
     func encoded() throws -> String {

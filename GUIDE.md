@@ -269,6 +269,12 @@ Apply retains its name and boundaries, verifies the other partitions and
 their bounded exact rows under the original write lock, and keeps the original
 execution receipt.
 
+Drop a populated interior RANGE partition through its own reviewed action.
+The selected rows are deleted permanently. The next partition accepts future
+keys in the vacated interval, and the final cutoff stays fixed. Apply checks
+the exact selected rows, every remaining boundary and native identity under
+the original write lock.
+
 Physical Structure can also exchange one reviewed finite RANGE partition with
 a separately selected ordinary InnoDB table in the same schema. The tables need
 matching columns, indexes and storage options.

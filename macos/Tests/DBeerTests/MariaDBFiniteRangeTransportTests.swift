@@ -25,11 +25,12 @@ struct MariaDBFiniteRangeTransportTests {
 
     private func peer(hello: Bool = true, owner: Bool = true, unsolicited: Bool = false, replacedPlan: Bool = false,
                       changedResult: Bool = false, lost: Bool = false, operation: String = structureMariaDBFiniteRangeCreateOperation,
-                      alternateScope: Bool = false) throws -> (BackendClient, StructurePhysicalDraft) {
+                      alternateScope: Bool = false, detached: Bool = false) throws -> (BackendClient, StructurePhysicalDraft) {
         let capability = switch operation {
         case structureMariaDBFiniteRangeRemoveOperation: structureMariaDBFiniteRangeRemoveCapability
         case structureMariaDBRangeTruncateOperation: structureMariaDBRangeTruncateCapability
         case structureMariaDBRangeExchangeOperation: structureMariaDBRangeExchangeCapability
+        case structureMariaDBRangeInteriorDropOperation: structureMariaDBRangeInteriorDropCapability
         default: structureMariaDBFiniteRangeCreateCapability
         }
         let fixture = try replies(operation: operation)
@@ -40,6 +41,7 @@ struct MariaDBFiniteRangeTransportTests {
         op='\(operation)'
         cap='\(capability)'
         alternate=\(alternateScope ? "True" : "False")
+        detached=\(detached ? "True" : "False")
         extra=['tableStructureMariaDBFiniteRangeRemoveV1'] if alternate else []
         physical='tableStructurePhysicalV1'
         inspect,plan,result=map(json.loads,sys.argv[1:4])
@@ -97,7 +99,9 @@ struct MariaDBFiniteRangeTransportTests {
                         body['outcome']['observed'][0]['identity']='f'*64
             else:
                 raise RuntimeError('Unexpected finite RANGE fixture command')
-            send(kind+'.result',**wire,structure=dict(physical=body),connected=True,transactionStatus='idle')
+            disconnected=detached and kind in (route+'apply',route+'status')
+            session={} if disconnected else dict(transactionStatus='idle')
+            send(kind+'.result',**wire,**session,structure=dict(physical=body),connected=not disconnected)
         """
         let client = BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
                                    arguments: ["-u", "-c", script] + fixtureBodies)
@@ -122,10 +126,11 @@ struct MariaDBFiniteRangeTransportTests {
         return .init(mariaDBFiniteRangeCreate: operation == structureMariaDBFiniteRangeCreateOperation ? true : nil,
                      mariaDBFiniteRangeRemove: operation == structureMariaDBFiniteRangeRemoveOperation ? true : nil,
                      mariaDBRangeTruncate: operation == structureMariaDBRangeTruncateOperation ? true : nil,
-                     mariaDBRangeExchange: operation == structureMariaDBRangeExchangeOperation ? true : nil, target: draft.target)
+                     mariaDBRangeExchange: operation == structureMariaDBRangeExchangeOperation ? true : nil,
+                     mariaDBRangeInteriorDrop: operation == structureMariaDBRangeInteriorDropOperation ? true : nil, target: draft.target)
     }
 
-    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation])
+    @Test(arguments: [0, 1, 2], [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation])
     func legacyCapabilityAndOtherEngineCannotOptIn(missing: Int, operation: String) async throws {
         let (client, draft) = try peer(hello: missing != 0, owner: missing != 1, operation: operation)
         try await open(client, engine: missing == 2 ? .mysql : .mariadb)
@@ -138,7 +143,7 @@ struct MariaDBFiniteRangeTransportTests {
         _ = await client.shutdown()
     }
 
-    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation])
+    @Test(arguments: [structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation, structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation])
     func markerMustBeRequestedAndPreviewMustPreserveTheInspectedIdentity(operation: String) async throws {
         let (unsolicited, draft) = try peer(unsolicited: true, operation: operation)
         try await open(unsolicited)
@@ -172,7 +177,30 @@ struct MariaDBFiniteRangeTransportTests {
         try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBRangeExchangeOperation)
     }
 
-    @Test(arguments: [structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation])
+    @Test(arguments: [false, true], [false, true])
+    func interiorDropRetainsItsReceiptAcrossStatusAndExplicitReconciliation(lost: Bool, changed: Bool) async throws {
+        try await verifyReceipt(lost: lost, changed: changed, operation: structureMariaDBRangeInteriorDropOperation)
+    }
+
+    @Test func disconnectedInteriorDropRetainsUnknownAcknowledgementThroughStatus() async throws {
+        let (client, draft) = try peer(lost: true, operation: structureMariaDBRangeInteriorDropOperation, detached: true)
+        try await open(client)
+        _ = try await client.request(request("inspect", optIn(draft)))
+        let reviewed = try await client.request(request("preview", .init(draft: draft)))
+        let plan = try #require(reviewed.structure?.physical?.plan)
+        let binding = StructureApply(planId: plan.id, digest: plan.digest, executionId: "interior-detached")
+        let write = request("apply", .init(apply: binding), authorization: "fixture-grant")
+        let terminal = try await client.request(write)
+        let receipt = try #require(terminal.structure?.physical?.outcome)
+        #expect(terminal.connected == false && receipt.state == "outcomeUnknown" && receipt.observed == nil)
+        let status = try await client.request(request("status"))
+        #expect(status.connected == false && status.structure?.physical?.outcome == receipt)
+        await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(write) }
+        await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(request("reconcile")) }
+        _ = await client.shutdown()
+    }
+
+    @Test(arguments: [structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation, structureMariaDBRangeInteriorDropOperation])
     func removalInspectionCannotAuthorizeAnotherRangeOperation(operation: String) async throws {
         let (client, draft) = try peer(operation: operation, alternateScope: true)
         try await open(client)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Review deletion of one populated MariaDB interior RANGE partition and the resulting successor bounds.
+
 - Review locked INSTANT MariaDB VARCHAR widening within the same native byte-length class.
 
 - Review an exact MariaDB RANGE partition exchange with a separate InnoDB table.

@@ -27,7 +27,8 @@ struct PhysicalStructureView: View {
                         PhysicalIntentEditor(intent: $model.intent, kinds: model.operationKinds, engine: model.profile.engine,
                             schema: model.target.schema, columns: model.columnNames, partitions: model.objects.first?.partitions.map(\.name) ?? [],
                             mariaDBSplitUpperBound: model.objects.first?.mariaDBSplittableRangeTail?.description, storageDestination: model.mariaDBStorageDestination,
-                            finiteRangeKey: model.inspection?.objects.first?.mariaDBFiniteRangeColumn)
+                            finiteRangeKey: model.inspection?.objects.first?.mariaDBFiniteRangeColumn,
+                            interiorDropSource: model.inspection?.objects.first)
                             .disabled(!model.editable)
                     }
                     if let plan = model.preview { PhysicalPlanReviewView(plan: plan) }
@@ -137,6 +138,7 @@ private struct PhysicalIntentEditor: View {
     let mariaDBSplitUpperBound: String?
     let storageDestination: String?
     let finiteRangeKey: String?
+    let interiorDropSource: StructurePhysicalObject?
     var body: some View {
         GroupBox("Selected operation") {
             VStack(alignment: .leading, spacing: 10) {
@@ -181,6 +183,10 @@ private struct PhysicalIntentEditor: View {
                 } else if intent.kind == structureMariaDBRangeExchangeOperation {
                     Text("Exchange swaps all rows in the selected partition with the separate table. Both tables must match, and every row in the separate table must fit the selected range.")
                         .font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBRangeInteriorDropOperation {
+                    let effect = intent.partitions?.first.flatMap { interiorDropSource?.mariaDBRangeInteriorDropEffect($0) }
+                    Text(effect ?? "Choose the populated interior partition to drop. Its rows will be permanently removed.")
+                        .font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {
@@ -210,13 +216,21 @@ private struct PhysicalIntentEditor: View {
         if intent.bound != nil { PhysicalBoundEditor(bound: Binding(get: { intent.bound ?? .init(kind: "default") }, set: { if intent.bound != nil { intent.bound = $0 } }), allowsFrom: true) }
         if intent.kind == structureMariaDBRangeTailDropOperation || intent.kind == structureMariaDBRangeTailSplitOperation {
             if let name = intent.partitions?.first { LabeledContent("Final partition", value: name).textSelection(.enabled) }
-        } else if intent.kind == structureMariaDBRangeTruncateOperation || intent.kind == structureMariaDBRangeExchangeOperation {
-            Picker(intent.kind == structureMariaDBRangeExchangeOperation ? "Partition to exchange" : "Partition to truncate", selection: Binding(
+        } else if intent.kind == structureMariaDBRangeTruncateOperation || intent.kind == structureMariaDBRangeExchangeOperation ||
+                    intent.kind == structureMariaDBRangeInteriorDropOperation {
+            let dropping = intent.kind == structureMariaDBRangeInteriorDropOperation
+            let choices = dropping ? (interiorDropSource?.mariaDBRangeInteriorDropNames ?? []) : partitions
+            let title = switch intent.kind {
+            case structureMariaDBRangeInteriorDropOperation: "Partition to drop"
+            case structureMariaDBRangeExchangeOperation: "Partition to exchange"
+            default: "Partition to truncate"
+            }
+            Picker(title, selection: Binding(
                 get: { intent.partitions?.first ?? "" },
                 set: { intent.partitions = $0.isEmpty ? nil : [$0] }
             )) {
                 Text("Select a partition").tag("")
-                ForEach(partitions, id: \.self) { Text($0).tag($0) }
+                ForEach(choices, id: \.self) { Text($0).tag($0) }
             }.controlHover()
         } else if intent.partitions != nil {
             StructureOrderedColumnsEditor(title: "Exact selected partition names", options: partitions.isEmpty ? nil : partitions,

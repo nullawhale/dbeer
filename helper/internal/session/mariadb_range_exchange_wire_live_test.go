@@ -67,6 +67,10 @@ func TestMariaDBRangeExchangeNormalManagerLive(t *testing.T) {
 		t.Helper()
 		c.SessionID, c.RequestID, c.QueryID = owner, tableedit.Token(), tableedit.Token()
 		submit(t, manager, c)
+		if c.Type == "structure.physical.apply" && c.Authorization != "" {
+			// The reviewed ALTER can wait five seconds for its native table locks.
+			return mariaDBManagerTerminalWithin(t, manager, 10*time.Second)
+		}
 		return mariaDBManagerTerminal(t, manager)
 	}
 	physical := func(kind string, request tableedit.PhysicalRequest) protocol.Command {

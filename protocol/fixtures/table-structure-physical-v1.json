@@ -1270,6 +1270,46 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "interior-drop-inspect",
+      "sessionId": "finite-truncate-owner",
+      "queryId": "finite-truncate-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "fixture",
+            "table": "finite_ranges",
+            "create": false
+          },
+          "mariaDBRangeInteriorDrop": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "interior-drop-preview",
+      "sessionId": "finite-truncate-owner",
+      "queryId": "finite-truncate-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeInteriorDrop",
+              "partitions": [
+                "middle"
+              ]
+            }
+          }
+        }
+      }
     }
   ],
   "invalid": [
@@ -3400,6 +3440,280 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `middle` VALUES LESS THAN (5), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "middle",
+                    "method": "range",
+                    "description": "5"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Drop one populated interior finite RANGE partition. Its successor takes over the removed interval for future writes. Apply verifies which partition was removed and preserves the remaining ordered boundaries, dictionary identities and exact bounded rows."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "operations": [
+              "mariaDBRangeInteriorDrop"
+            ]
+          }
+        }
+      },
+      "requestId": "interior-drop-inspect"
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeInteriorDrop",
+              "partitions": [
+                "middle"
+              ]
+            }
+          },
+          "plan": {
+            "id": "finite-interior-drop-plan",
+            "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "fixture",
+                "table": "finite_ranges",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBRangeInteriorDrop",
+                "partitions": [
+                  "middle"
+                ]
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `middle` VALUES LESS THAN (5), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "middle",
+                    "method": "range",
+                    "description": "5"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Drop one populated interior finite RANGE partition. Its successor takes over the removed interval for future writes. Apply verifies which partition was removed and preserves the remaining ordered boundaries, dictionary identities and exact bounded rows."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "prerequisites": [],
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `fixture`.`finite_ranges` DROP PARTITION `middle`;"
+            ],
+            "risks": [],
+            "consequences": [
+              {
+                "kind": "dataLoss",
+                "object": "middle",
+                "message": "Permanently discards every row in middle and removes its boundary. Future values from 0 inclusive to 5 exclusive route to upper. The exclusive table cutoff remains 10."
+              }
+            ],
+            "transactionMode": "implicitCommit",
+            "locking": "Original owner WRITE lock",
+            "destructive": true
+          }
+        }
+      },
+      "requestId": "interior-drop-preview"
+    },
+    {
+      "type": "structure.physical.apply.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "fixture",
+              "table": "finite_ranges",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBRangeInteriorDrop",
+              "partitions": [
+                "middle"
+              ]
+            }
+          },
+          "outcome": {
+            "executionId": "finite-interior-drop-original",
+            "planId": "finite-interior-drop-plan",
+            "state": "applied",
+            "phase": "finished",
+            "steps": [
+              {
+                "state": "applied"
+              }
+            ],
+            "consequences": [
+              {
+                "kind": "dataLoss",
+                "object": "middle",
+                "message": "Permanently discards every row in middle and removes its boundary. Future values from 0 inclusive to 5 exclusive route to upper. The exclusive table cutoff remains 10."
+              }
+            ],
+            "reconciled": true,
+            "observed": [
+              {
+                "target": {
+                  "schema": "fixture",
+                  "table": "finite_ranges",
+                  "create": false
+                },
+                "identity": "4444444444444444444444444444444444444444444444444444444444444444",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+                "definition": "CREATE TABLE `finite_ranges` (`id` bigint(20) NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB PARTITION BY RANGE (`id`) (PARTITION `lower` VALUES LESS THAN (0), PARTITION `upper` VALUES LESS THAN (10))",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "lower",
+                    "method": "range",
+                    "description": "0"
+                  },
+                  {
+                    "name": "upper",
+                    "method": "range",
+                    "description": "10"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Drop one populated interior finite RANGE partition. Its successor takes over the removed interval for future writes. Apply verifies which partition was removed and preserves the remaining ordered boundaries, dictionary identities and exact bounded rows."
+                ],
+                "partitionMethod": "range",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ]
+          }
+        }
+      },
+      "requestId": "interior-drop-apply"
     }
   ],
   "invalidReplies": [

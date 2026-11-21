@@ -92,6 +92,9 @@ extension ApplicationWorkspace {
             }, supportsRangeExchangeInspection: { session in
                 guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeExchangeCapability) else { return false }
                 return await client.supportsMariaDBRangeExchange(sessionId: session)
+            }, supportsRangeInteriorDropInspection: { session in
+                guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeInteriorDropCapability) else { return false }
+                return await client.supportsMariaDBRangeInteriorDrop(sessionId: session)
             },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }

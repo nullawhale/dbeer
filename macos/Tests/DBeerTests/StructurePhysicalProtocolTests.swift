@@ -145,6 +145,39 @@ import Testing
         outcome.observed?.removeLast()
         #expect(!PhysicalTransportAdmission.matches(outcome, plan: plan))
     }
+    @Test func mariaDBInteriorDropBindsSelectedBoundaryAndTheNextPartition() throws {
+        let replies = try fixture().validReplies.compactMap(\.structure.physical)
+        let operation = structureMariaDBRangeInteriorDropOperation
+        let reviewed = try #require(replies.first { $0.plan?.draft.intent.kind == operation })
+        let plan = try #require(reviewed.plan)
+        let source = try #require(plan.objects.first)
+        let preview = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+            structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(reviewed, command: preview)
+        #expect(plan.matchesMariaDBRangeInteriorDrop && source.mariaDBRangeInteriorDropNames == ["middle"])
+        #expect(source.mariaDBRangeInteriorDropEffect("middle")?.contains("0 inclusive to 5 exclusive route to upper") == true)
+        #expect(!plan.draft.valid(for: .mysql) && !plan.draft.valid(for: .postgresql))
+        for substitution in ["lower", "upper", "MIDDLE"] {
+            var wrong = plan.draft
+            wrong.intent.partitions = [substitution]
+            #expect(!source.admitsMariaDBRangeInteriorDropDraft(wrong))
+        }
+        var altered = plan
+        altered.consequences[0].message = "Permanently discards every row in middle."
+        #expect(!altered.matchesMariaDBRangeInteriorDrop)
+        altered = plan
+        altered.sql[0] = altered.sql[0].replacingOccurrences(of: "DROP PARTITION", with: "DROP PARTITION IF EXISTS")
+        #expect(!altered.matchesMariaDBRangeInteriorDrop)
+        let applied = try #require(replies.first { $0.draft?.intent.kind == operation && $0.outcome != nil })
+        var outcome = try #require(applied.outcome)
+        #expect(PhysicalTransportAdmission.matches(outcome, plan: plan))
+        outcome.observed?[0].partitions[1].description = "20"
+        #expect(!PhysicalTransportAdmission.matches(outcome, plan: plan))
+        outcome = try #require(applied.outcome)
+        outcome.observed?[0].identity = source.identity
+        #expect(!PhysicalTransportAdmission.matches(outcome, plan: plan))
+    }
+
     @Test func mariaDBRangeTailAdmitsOnlyTheExactReviewedNativeStatement() throws {
         let f = try fixture()
         let physical = try #require(f.validReplies.compactMap(\.structure.physical).first { $0.plan?.draft.intent.kind == structureMariaDBRangeTailOperation })

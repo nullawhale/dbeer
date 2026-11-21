@@ -444,6 +444,69 @@ struct PhysicalStructureIntegrationTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
         ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedInteriorDropDisclosesLossAndSuccessorAndRetainsReceipt() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("range_interior_drop")
+            try await f.run("CREATE TABLE \(table)(id BIGINT PRIMARY KEY, payload VARBINARY(8), KEY keep_payload(payload)) ENGINE=InnoDB PARTITION BY RANGE(id) (PARTITION p_low VALUES LESS THAN(0), PARTITION p_mid VALUES LESS THAN(10), PARTITION p_next VALUES LESS THAN(20), PARTITION p_high VALUES LESS THAN(40))")
+            try await f.run("INSERT INTO \(table) VALUES (-12,X'00FF'),(0,X'AA'),(9,X'BB'),(10,X''),(19,NULL),(20,X'CC')")
+            let model = try f.open(table)
+            let operation = structureMariaDBRangeInteriorDropOperation
+            #expect(!model.operationKinds.contains(operation))
+            await model.inspect()
+            let source = try #require(model.inspection?.objects.first)
+            try #require(model.error == nil && model.operationKinds.contains(operation) &&
+                model.operationKinds.contains(structureMariaDBRangeTruncateOperation))
+            #expect(source.mariaDBRangeInteriorDropNames == ["p_mid", "p_next"])
+            model.intent = PhysicalStructureModel.emptyIntent(operation, engine: .mariadb, schema: f.schema)
+            #expect(model.intent.partitions == nil && !model.canPreview)
+            for unreviewed in [["p_low"], ["p_high"], ["P_MID"], ["p_mid", "p_next"]] {
+                model.intent.partitions = unreviewed
+                #expect(!model.canPreview)
+            }
+            model.intent.partitions = ["p_mid"]
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed interior DROP"))
+            #expect(plan.matchesMariaDBRangeInteriorDrop && plan.destructive)
+            let portable = try model.portableIntent.encoded()
+            #expect(try PhysicalStructureIntentDocument.decode(portable) == model.portableIntent)
+            #expect(!portable.contains("DROP PARTITION") && !portable.contains("executionId") && !portable.contains("fingerprint"))
+
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            let disclosure = try #require(f.decisions.reviews.last?.generatedPreview)
+            #expect(disclosure.contains("Permanently discards every row in p_mid") &&
+                disclosure.contains("0 inclusive to 10 exclusive route to p_next") && disclosure.contains("cutoff remains 40"))
+            f.decisions.approve = true
+            try await f.run("SELECT COUNT(*) FROM \(table) PARTITION (p_mid)")
+            try #require(f.rows == [["2"]])
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing original DROP receipt"))
+            try #require(report.serverEvidence && report.outcome.state == "applied" && report.outcome.reconciled)
+            let retained = try #require(report.outcome.observed?.first)
+            #expect(retained.identity != source.identity && retained.partitions.map(\.name) == ["p_low", "p_next", "p_high"] &&
+                retained.partitions.map(\.description) == ["0", "20", "40"] && retained.indexes == source.indexes)
+            try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
+            #expect(f.rows == [["-12", "00FF"], ["10", ""], ["19", nil], ["20", "CC"]])
+            try await f.run("INSERT INTO \(table) VALUES (0,NULL),(9,NULL)")
+            try await f.run("SELECT id FROM \(table) PARTITION(p_next) ORDER BY id")
+            #expect(f.rows == [["0"], ["9"], ["10"], ["19"]])
+            await model.checkStatus()
+            #expect(model.error == nil && model.report == report && !model.canApply)
+            await model.reconcile()
+            #expect(model.error == nil && model.report == report)
+            #expect(try PhysicalStructureReport.decode(report.encoded()) == report)
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
     func mariaDBReviewedRangeTruncateRequiresAnExactPartitionAndKeepsOriginalStatus() async throws {
         let f = try await PhysicalIntegrationFixture.make(.mariadb)
         do {

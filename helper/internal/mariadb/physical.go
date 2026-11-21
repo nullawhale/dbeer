@@ -64,7 +64,7 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
 			Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: operations}, nil
 	}
-	if options.AppendTail || options.DropTail || options.SplitTail || options.FiniteRangeRemove || options.TruncateRange || options.ExchangeRange {
+	if options.AppendTail || options.DropTail || options.SplitTail || options.FiniteRangeRemove || options.TruncateRange || options.ExchangeRange || options.DropInteriorRange {
 		if d, ok := mariaDBPhysicalRangeLayout(b); ok {
 			operations := []string{}
 			object := mariaDBRangeTailObject(b, d)
@@ -113,12 +113,20 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 				object.Limitations = append(object.Limitations, mariaDBRangeExchangeLimitation)
 				operations = append(operations, tableedit.MariaDBRangeExchangeOperation)
 			}
+			dropInterior := options.DropInteriorRange && mariaDBRangeInteriorDropEligible(b, d)
+			if dropInterior {
+				if len(operations) == 0 {
+					object.Limitations = nil
+				}
+				object.Limitations = append(object.Limitations, mariaDBRangeInteriorDropLimitation)
+				operations = append(operations, tableedit.MariaDBRangeInteriorDropOperation)
+			}
 			if len(operations) != 0 {
 				ids, err := s.rangeTailInspection(ctx, b, d)
 				if err != nil {
 					return tableedit.PhysicalInspection{}, err
 				}
-				if remove || truncate || exchange {
+				if remove || truncate || exchange || dropInterior {
 					object.Identity = tableedit.Fingerprint(ids)
 				}
 				return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
@@ -128,6 +136,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 		if b.Advanced != nil {
 			if options.ExchangeRange && !options.AppendTail && !options.DropTail && !options.SplitTail && !options.TruncateRange && !options.FiniteRangeRemove {
 				return tableedit.PhysicalInspection{}, errMariaDBRangeExchange
+			}
+			if options == (tableedit.MariaDBPhysicalInspectionOptions{DropInteriorRange: true}) {
+				return tableedit.PhysicalInspection{}, errors.New(mariaDBRangeInteriorDropLimitation)
 			}
 			if options.TruncateRange && !options.AppendTail && !options.DropTail && !options.SplitTail {
 				return tableedit.PhysicalInspection{}, errors.New(mariaDBRangeTruncateLimitation)
@@ -292,6 +303,9 @@ func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan)
 	}
 	if mariaDBRangeTailOperation(p.Draft.Intent.Kind) {
 		if layout, ok := mariaDBPhysicalRangeLayout(b); ok {
+			if p.Draft.Intent.Kind == tableedit.MariaDBRangeInteriorDropOperation {
+				return s.observeMariaDBRangeInteriorDrop(ctx, p, b, layout)
+			}
 			object := mariaDBRangeTailObject(b, layout)
 			if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 				object.Limitations = []string{mariaDBRangeTailDropLimitation}
