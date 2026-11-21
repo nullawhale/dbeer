@@ -511,6 +511,7 @@ final class ApplicationWorkspace: ObservableObject {
     @Published var dataTransfer: DataTransferModel?
     @Published var databaseTools: DatabaseToolsModel?
     @Published var duckDBBackup: DuckDBBackupModel?
+    @Published var duckDBLogicalRestore: DuckDBLogicalRestoreModel?
     @Published var duckDBParquetPreview: DuckDBParquetPreviewModel?
     private var sessionMonitorWindow: SessionMonitorWindowController?
     private var sessionMonitorProfileObservation: AnyCancellable?
@@ -1044,11 +1045,14 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     func showDataTransfer(_ profile: SavedConnection, mode: String = "csv", schema: String? = nil, table: String? = nil) {
+        let duckDBSource = mode == "table" && DuckDBTransferSourceAdmission.allows(profile.settings(password: ""))
         guard canManageWorkspace, dataTransfer == nil, databaseTools == nil, tableImporter == nil,
-              structureEditor == nil, migrationComposer == nil, physicalStructure == nil, [.postgresql, .mysql, .mariadb].contains(profile.engine) else { return }
+              structureEditor == nil, migrationComposer == nil, physicalStructure == nil,
+              duckDBSource || [.postgresql, .mysql, .mariadb].contains(profile.engine) else { return }
         let store = credentialStore
         let model = DataTransferModel(profiles: library.savedConnections, resolve: { profile, attempt in
-            try await DataComparisonCredentials.settings(profile, store: store, attempt: attempt)
+            if profile.engine == .duckdb { return profile.settings(password: "") }
+            return try await DataComparisonCredentials.settings(profile, store: store, attempt: attempt)
         }, current: { [weak self] profile in
             guard let self, self.shutdownTask == nil else { return false }
             return ExplainProfileBinding(profile)?.matches(self.library.savedConnections.first { $0.id == profile.id }) == true
@@ -1063,12 +1067,12 @@ final class ApplicationWorkspace: ObservableObject {
             for document in self.documents where document.profileID == target.id { document.markQueryResultStale() }
             if self.services[target.id]?.connectionState == .connected { Task { await self.loadSchemas(target.id, refresh: true) } }
         })
-        model.targetID = profile.id
+        if !duckDBSource { model.targetID = profile.id }
         model.targetSchema = profile.engine.usesMySQLSyntax ? profile.database : "public"
         model.mode = mode
         if mode == "table" {
             model.sourceID = profile.id
-            model.sourceSchema = schema ?? (profile.engine.usesMySQLSyntax ? profile.database : "public")
+            model.sourceSchema = schema ?? (duckDBSource ? "main" : profile.engine.usesMySQLSyntax ? profile.database : "public")
             model.sourceTable = table ?? ""
             model.targetTable = table.map { $0 + "_copy" } ?? ""
         }
@@ -1081,7 +1085,7 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     func canBackUpDuckDB(_ profile: SavedConnection, kind: DuckDBBackupKind = .file) -> Bool {
-        canManageWorkspace && duckDBBackup == nil && services[profile.id]?.canBackUpDuckDB(kind) == true &&
+        canManageWorkspace && duckDBBackup == nil && duckDBLogicalRestore == nil && services[profile.id]?.canBackUpDuckDB(kind) == true &&
             services[profile.id]?.duckdb == profile.duckdb &&
             library.savedConnections.first(where: { $0.id == profile.id }) == profile
     }
@@ -1111,7 +1115,7 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     func showDuckDBParquetPreview() {
-        guard canManageWorkspace, duckDBParquetPreview == nil,
+        guard canManageWorkspace, duckDBParquetPreview == nil, duckDBLogicalRestore == nil,
               let parquet = UTType(filenameExtension: "parquet") else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [parquet]
@@ -1119,7 +1123,7 @@ final class ApplicationWorkspace: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.prompt = "Preview"
         guard panel.runModal() == .OK, let file = panel.url,
-              canManageWorkspace, duckDBParquetPreview == nil else { return }
+              canManageWorkspace, duckDBParquetPreview == nil, duckDBLogicalRestore == nil else { return }
         guard let lease = DuckDBAgentFileLease.open(at: file.path) else {
             reportError("Choose a regular Parquet file on a local filesystem.")
             return
@@ -4634,6 +4638,7 @@ final class ApplicationWorkspace: ObservableObject {
         await stopLogicalRelationshipNavigations()
         await dataTransfer?.close(); dataTransfer = nil
         await databaseTools?.close(); databaseTools = nil
+        await duckDBLogicalRestore?.close(); duckDBLogicalRestore = nil
         commands.shutdown()
         await dataComparison?.close(); dataComparison = nil
         await schemaComparison?.close(); schemaComparison = nil

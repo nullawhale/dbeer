@@ -101,6 +101,8 @@ actor BackendClient {
     private var duckDBCreateSupported = false
     private var duckDBBackupSupported = false
     private var duckDBLogicalBackupSupported = false
+    private var duckDBLogicalRestorePhase: DuckDBLogicalRestorePhase?
+    private var isDuckDBLogicalRestoreWorker: Bool { arguments == [DuckDBLogicalRestoreProtocol.workerArgument] }
     private var duckDBReadOnlySupported = false
     private var duckDBReviewedWritesSupported = false
     private var duckDBReviewedRowsSupported = false
@@ -151,6 +153,7 @@ actor BackendClient {
     private var schemaObservationSupported = false
     private var databaseToolsSupported = false
     private var dataTransferSupported = false
+    private var duckDBTransferSourceSupported = false
     private var nativeCommandsSupported = false
     private var nativeResultValuesSupported = false
     private var destructiveStructureSupported = false
@@ -1007,6 +1010,13 @@ actor BackendClient {
 
     func request(_ command: BackendCommand, captureAdmission: ExplainCollectorAdmission? = nil,
                  onEvent: (@Sendable (BackendMessage) -> Void)? = nil) async throws -> BackendMessage {
+        if isDuckDBLogicalRestoreWorker || command.duckdbLogicalRestore != nil || DuckDBLogicalRestoreProtocol.isRestoreCommand(command.type) {
+            guard isDuckDBLogicalRestoreWorker, duckDBLogicalRestorePhase != nil,
+                  captureAdmission == nil, onEvent == nil else { throw BackendRequestError.invalidCommand }
+            if Task.isCancelled { throw BackendRequestError.cancelledBeforeDispatch }
+            try duckDBLogicalRestorePhase?.admit(command)
+            return try await send(command)
+        }
         if captureAdmission != nil {
             guard command.type == "explain.run" else { throw BackendRequestError.invalidCommand }
             try checkCaptureAdmission(captureAdmission)
@@ -1134,6 +1144,9 @@ actor BackendClient {
                 settings = command.databaseTools?.connection.map { [$0] } ?? []
             } else {
                 guard dataTransferSupported, command.transfer?.valid(for: command.type) == true, command.databaseTools == nil else {
+                    throw BackendRequestError.invalidCommand
+                }
+                if command.transfer?.source?.connection.engine == .duckdb, !duckDBTransferSourceSupported {
                     throw BackendRequestError.invalidCommand
                 }
                 settings = command.transfer?.transportConnections ?? []
@@ -1863,6 +1876,7 @@ actor BackendClient {
     private func completeTerminal(_ reply: BackendMessage, request: Pending, structureReceipt: StructureReceiptAdmission) throws {
         try validateTerminalTuningAndExplain(reply, request: request)
         try validateDuckDBRunToFilePayload(reply, request: request)
+        try validateDuckDBLogicalRestoreTerminal(reply, command: request.command)
         try updateTerminalSession(reply, command: request.command)
         try validateOwnedTerminalPayload(reply, request: request)
         retainTerminalStructureReceipts(reply, command: request.command, admission: structureReceipt)
@@ -1871,6 +1885,23 @@ actor BackendClient {
             request.continuation.resume(throwing: BackendRemoteError(reply: reply))
         } else {
             request.continuation.resume(returning: reply)
+        }
+    }
+
+    @inline(never)
+    private func validateDuckDBLogicalRestoreTerminal(_ reply: BackendMessage, command: BackendCommand) throws {
+        if command.type == "hello" {
+            if isDuckDBLogicalRestoreWorker {
+                guard reply == BackendMessage(type: "hello.ack", requestId: command.requestId, protocolVersion: BackendProtocol.version,
+                    capabilities: [DuckDBLogicalRestoreProtocol.capability]) else { throw BackendTransportError(.invalidMessage) }
+                duckDBLogicalRestorePhase = .ready
+            } else if reply.capabilities?.contains(DuckDBLogicalRestoreProtocol.capability) == true {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if isDuckDBLogicalRestoreWorker, DuckDBLogicalRestoreProtocol.isRestoreCommand(command.type) {
+            guard duckDBLogicalRestorePhase != nil else { throw BackendTransportError(.invalidMessage) }
+            try duckDBLogicalRestorePhase?.receive(reply, command: command)
         }
     }
 
@@ -2039,6 +2070,7 @@ actor BackendClient {
             schemaObservationSupported = reply.capabilities?.contains("schemaObservationV1") == true
             databaseToolsSupported = reply.capabilities?.contains("databaseToolsV1") == true
             dataTransferSupported = reply.capabilities?.contains("dataTransferV1") == true
+            duckDBTransferSourceSupported = reply.capabilities?.contains(DuckDBTransferSourceAdmission.capability) == true
             nativeCommandsSupported = reply.capabilities?.contains(NativeCommand.capability) == true
             nativeResultValuesSupported = reply.capabilities?.contains(NativeValue.capability) == true
             destructiveStructureSupported = reply.capabilities?.contains("tableStructureDestructiveV1") == true
@@ -3636,7 +3668,8 @@ actor BackendClient {
         pending.removeAll()
         for request in requests {
             var contextualError = error
-            contextualError.outcomeUnknown = ["execute", "command.execute", "explain.run", "catalog", "changes.apply", "structure.apply", "structure.migration.apply", "structure.physical.apply", "import.apply", "transfer.apply", "dbtools.start", "duckdb.create"].contains(request.command.type) || DuckDBBackupKind(rawValue: request.command.type) != nil
+            contextualError.outcomeUnknown = ["execute", "command.execute", "explain.run", "catalog", "changes.apply", "structure.apply", "structure.migration.apply", "structure.physical.apply", "import.apply", "transfer.apply", "dbtools.start", "duckdb.create"].contains(request.command.type) || DuckDBBackupKind(rawValue: request.command.type) != nil ||
+                request.command.type == DuckDBLogicalRestoreProtocol.apply
             request.continuation.resume(throwing: contextualError)
         }
     }

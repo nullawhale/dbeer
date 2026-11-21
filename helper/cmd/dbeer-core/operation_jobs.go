@@ -14,6 +14,7 @@ import (
 	"dbeer/helper/internal/credential"
 	"dbeer/helper/internal/datatransfer"
 	"dbeer/helper/internal/dbtools"
+	"dbeer/helper/internal/duckdb"
 	"dbeer/helper/internal/protocol"
 	"dbeer/helper/internal/sshtunnel"
 )
@@ -33,7 +34,7 @@ type operationJobs struct {
 }
 
 func newOperationJobs(open adapter.OpenFunc, tunnels *sshtunnel.Manager) (*operationJobs, error) {
-	transfers, err := datatransfer.New(open, datatransfer.Options{Root: os.Getenv("DBEER_TRANSFER_ROOT")})
+	transfers, err := datatransfer.New(open, datatransfer.Options{Root: os.Getenv("DBEER_TRANSFER_ROOT"), OpenDuckDBSource: duckdb.OpenTransferSource})
 	if err != nil {
 		return nil, err
 	}

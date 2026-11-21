@@ -19,9 +19,9 @@ import (
 )
 
 const (
-	logicalMaxTables  = 8
+	logicalMaxTables  = protocol.DuckDBLogicalMaxTables
 	logicalMaxColumns = 16
-	logicalMaxRows    = 10_000
+	logicalMaxRows    = protocol.DuckDBLogicalMaxRows
 	logicalMaxBytes   = 32 << 20
 )
 
@@ -80,18 +80,6 @@ type logicalWitness struct {
 	bytes  int
 }
 
-func logicalIdentifier(name string) bool {
-	if name == "" || len(name) > 63 || name[0] < 'a' || name[0] > 'z' {
-		return false
-	}
-	for _, c := range name[1:] {
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
-			return false
-		}
-	}
-	return true
-}
-
 func logicalScalar(nativeType string) bool {
 	switch nativeType {
 	case "BIGINT", "BLOB", "VARCHAR":
@@ -131,7 +119,7 @@ func reviewedLogicalCatalog(ctx context.Context, conn db.Connection) (logicalWit
 		name, nameOK := row[0].(string)
 		oid, oidOK := row[1].(int64)
 		definition, definitionOK := row[2].(string)
-		if !nameOK || !oidOK || !definitionOK || !logicalIdentifier(name) || len(definition) > 16<<10 {
+		if !nameOK || !oidOK || !definitionOK || !protocol.DuckDBLogicalIdentifier(name) || len(definition) > 16<<10 {
 			return witness, errLogicalScope
 		}
 		table := logicalTable{Name: name, definition: definition}
@@ -184,7 +172,7 @@ func (table *logicalTable) reviewColumns(ctx context.Context, owner *Session, oi
 		name, nameOK := row[0].(string)
 		nativeType, typeOK := row[1].(string)
 		nullable, nullOK := row[2].(bool)
-		if !nameOK || !typeOK || !nullOK || nullable == notNull[name] || row[3] != true || !logicalIdentifier(name) || !logicalScalar(nativeType) {
+		if !nameOK || !typeOK || !nullOK || nullable == notNull[name] || row[3] != true || !protocol.DuckDBLogicalIdentifier(name) || !logicalScalar(nativeType) {
 			return errLogicalScope
 		}
 		if name == table.PrimaryKey {
@@ -202,10 +190,12 @@ func (table *logicalTable) reviewColumns(ctx context.Context, owner *Session, oi
 }
 
 func (table *logicalTable) reviewRows(ctx context.Context, conn db.Connection, witness *logicalWitness) error {
+	return table.reviewRowsFrom(ctx, conn, witness, "main."+quoteCatalogIdentifier(table.Name), logicalMaxRows-witness.rows+1)
+}
+
+func (table *logicalTable) reviewRowsFrom(ctx context.Context, conn db.Connection, witness *logicalWitness, relation string, limit int) error {
 	digest := sha256.New()
-	qualified := "main." + quoteCatalogIdentifier(table.Name)
-	sql := "SELECT * FROM " + qualified + " ORDER BY " + quoteCatalogIdentifier(table.PrimaryKey) +
-		" LIMIT " + strconv.Itoa(logicalMaxRows-witness.rows+1)
+	sql := "SELECT * FROM " + relation + " ORDER BY " + quoteCatalogIdentifier(table.PrimaryKey) + " LIMIT " + strconv.Itoa(limit)
 	_, err := runRawSelect(ctx, conn, sql, nil, rawReadCallbacks{
 		Begin: func(columns []protocol.Column) error {
 			if len(columns) != len(table.Columns) {
@@ -257,19 +247,8 @@ func (w logicalWitness) writeReviewedScripts(directoryFD int) error {
 		if unix.Fstatat(directoryFD, table.Name+".parquet", &artifact, unix.AT_SYMLINK_NOFOLLOW) != nil || artifact.Mode&unix.S_IFMT != unix.S_IFREG {
 			return errLogicalProof
 		}
-		name := "main." + quoteCatalogIdentifier(table.Name)
-		definitions := make([]string, 0, len(table.Columns))
-		for _, column := range table.Columns {
-			definition := quoteCatalogIdentifier(column.Name) + " " + column.Type
-			if column.Name == table.PrimaryKey {
-				definition += " PRIMARY KEY"
-			} else if !column.Nullable {
-				definition += " NOT NULL"
-			}
-			definitions = append(definitions, definition)
-		}
-		fmt.Fprintf(&schema, "CREATE TABLE %s (%s);\n", name, strings.Join(definitions, ", "))
-		fmt.Fprintf(&load, "COPY %s FROM %s (FORMAT 'PARQUET');\n", name, logicalLiteral(table.Name+".parquet"))
+		schema.WriteString(table.createLogicalTableSQL() + ";\n")
+		load.WriteString(table.copyLogicalParquetSQL(table.Name+".parquet") + ";\n")
 	}
 	for _, script := range []struct{ name, text string }{{"schema.sql", schema.String()}, {"load.sql", load.String()}} {
 		temporary := script.name + ".reviewed"
@@ -282,4 +261,22 @@ func (w logicalWitness) writeReviewedScripts(directoryFD int) error {
 		}
 	}
 	return nil
+}
+
+func (table logicalTable) createLogicalTableSQL() string {
+	definitions := make([]string, 0, len(table.Columns))
+	for _, column := range table.Columns {
+		definition := quoteCatalogIdentifier(column.Name) + " " + column.Type
+		if column.Name == table.PrimaryKey {
+			definition += " PRIMARY KEY"
+		} else if !column.Nullable {
+			definition += " NOT NULL"
+		}
+		definitions = append(definitions, definition)
+	}
+	return "CREATE TABLE main." + quoteCatalogIdentifier(table.Name) + " (" + strings.Join(definitions, ", ") + ")"
+}
+
+func (table logicalTable) copyLogicalParquetSQL(path string) string {
+	return "COPY main." + quoteCatalogIdentifier(table.Name) + " FROM " + logicalLiteral(path) + " (FORMAT 'PARQUET')"
 }

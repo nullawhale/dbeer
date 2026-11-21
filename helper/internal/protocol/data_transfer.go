@@ -9,6 +9,7 @@ import (
 )
 
 const DataTransferCapability = "dataTransferV1"
+const DuckDBTransferSourceCapability = "duckdbTransferSourceV1"
 const MaxTransferColumns = 256
 const MaxTransferInputRows = 10000
 const MaxTransferInputBytes = 4 << 20
@@ -83,6 +84,14 @@ func (endpoint TransferEndpoint) Valid() bool {
 	return (engine == "postgresql" || engine == "mysql" || engine == "mariadb") && endpoint.Connection.Valid() &&
 		endpoint.Connection.SessionPurpose == "" && changeNameValid(endpoint.Schema) && changeNameValid(endpoint.Table)
 }
+func (endpoint TransferEndpoint) ValidSource() bool {
+	c := endpoint.Connection
+	if c.DatabaseEngine() != "duckdb" {
+		return endpoint.Valid()
+	}
+	return c.Valid() && c.Policy != nil && c.Policy.ReadOnly && !c.DuckDB.ReviewedWrites && c.DuckDBFileIdentity == nil &&
+		changeNameValid(endpoint.Schema) && changeNameValid(endpoint.Table)
+}
 func transferDigest(value string) bool {
 	if len(value) != 64 {
 		return false
@@ -143,7 +152,7 @@ func (request TransferRequest) Valid(kind string) bool {
 			}
 		}
 	case "table":
-		if request.Source == nil || !request.Source.Valid() || request.Headers != nil || request.Rows != nil {
+		if request.Source == nil || !request.Source.ValidSource() || request.Headers != nil || request.Rows != nil {
 			return false
 		}
 		width = MaxTransferColumns

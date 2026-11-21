@@ -20,9 +20,10 @@ import (
 )
 
 type Options struct {
-	Root       string
-	QuotaBytes int64
-	Timeout    time.Duration
+	Root             string
+	QuotaBytes       int64
+	Timeout          time.Duration
+	OpenDuckDBSource adapter.OpenFunc
 }
 type plan struct {
 	target         protocol.TransferEndpoint
@@ -273,7 +274,7 @@ func (m *Manager) finished(j *job, err error) {
 		m.mu.Unlock()
 	}
 }
-func (m *Manager) openDatabase(ctx context.Context, endpoint protocol.TransferEndpoint, readonly bool) (adapter.Session, Database, error) {
+func openSession(ctx context.Context, endpoint protocol.TransferEndpoint, readonly bool, opener adapter.OpenFunc) (adapter.Session, error) {
 	settings := endpoint.Connection
 	policy := protocol.ExecutionPolicy{Environment: "unspecified"}
 	if settings.Policy != nil {
@@ -284,31 +285,62 @@ func (m *Manager) openDatabase(ctx context.Context, endpoint protocol.TransferEn
 	}
 	settings.Policy = &policy
 	opening, stop := context.WithTimeout(ctx, 45*time.Second)
-	session, err := m.open(opening, settings)
+	session, err := opener(opening, settings)
 	stop()
 	if err != nil {
 		if session != nil {
 			session.Close()
 		}
-		return nil, nil, err
+		return nil, err
 	}
-	database, ok := session.(Database)
-	if !ok {
-		session.Close()
-		return nil, nil, ErrInvalid
+	if session == nil {
+		return nil, ErrInvalid
 	}
 	if readonly {
 		mode, ok := session.(adapter.ReadOnlySession)
 		if !ok {
 			session.Close()
-			return nil, nil, ErrInvalid
+			return nil, ErrInvalid
 		}
 		if err = mode.SetReadOnly(ctx, true); err != nil {
 			session.Close()
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return session, database, nil
+	return session, nil
+}
+
+func (m *Manager) openSource(ctx context.Context, endpoint protocol.TransferEndpoint) (adapter.Session, Source, error) {
+	opener := m.open
+	if endpoint.Connection.DatabaseEngine() == "duckdb" {
+		opener = m.options.OpenDuckDBSource
+		if opener == nil {
+			return nil, nil, ErrInvalid
+		}
+	}
+	session, err := openSession(ctx, endpoint, true, opener)
+	if err != nil {
+		return nil, nil, err
+	}
+	reader, ok := session.(Source)
+	if !ok {
+		session.Close()
+		return nil, nil, ErrInvalid
+	}
+	return session, reader, nil
+}
+
+func (m *Manager) openTarget(ctx context.Context, endpoint protocol.TransferEndpoint, readonly bool) (adapter.Session, Target, error) {
+	session, err := openSession(ctx, endpoint, readonly, m.open)
+	if err != nil {
+		return nil, nil, err
+	}
+	writer, ok := session.(Target)
+	if !ok {
+		session.Close()
+		return nil, nil, ErrInvalid
+	}
+	return session, writer, nil
 }
 func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 	defer m.workers.Done()
@@ -321,18 +353,20 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 	j.reply.Phase = "describing"
 	j.mu.Unlock()
 	columns := r.Columns
+	var describedSource Source
 	description := Description{}
 	if r.Mode == "csv" {
 		if describe {
 			columns, _ = Infer(r.Headers, r.Rows, r.Target.Connection.DatabaseEngine())
 		}
 	} else {
-		session, database, err := m.openDatabase(ctx, *r.Source, true)
+		session, database, err := m.openSource(ctx, *r.Source)
 		if err != nil {
 			finalErr = err
 			return
 		}
 		defer session.Close()
+		describedSource = database
 		description, err = database.TransferDescribe(ctx, r.Source.Schema, r.Source.Table)
 		if err != nil {
 			finalErr = err
@@ -396,7 +430,7 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 		j.mu.Unlock()
 		return
 	}
-	session, target, err := m.openDatabase(ctx, *r.Target, true)
+	session, target, err := m.openTarget(ctx, *r.Target, true)
 	if err != nil {
 		finalErr = err
 		return
@@ -467,8 +501,12 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 				break
 			}
 		}
+	} else if r.Source.Connection.DatabaseEngine() == "duckdb" {
+		// The attested native file owner lives across Preview's description
+		// and capture, including the independent target preflight.
+		_, err = describedSource.TransferCapture(ctx, r.Source.Schema, r.Source.Table, r.SourceDigest, consume)
 	} else {
-		sourceSession, source, openErr := m.openDatabase(ctx, *r.Source, true)
+		sourceSession, source, openErr := m.openSource(ctx, *r.Source)
 		if openErr != nil {
 			finalErr = openErr
 			return
@@ -551,7 +589,7 @@ func (m *Manager) apply(j *job, p *plan) {
 		}
 		return row, nil
 	}
-	session, database, err := m.openDatabase(ctx, p.target, false)
+	session, database, err := m.openTarget(ctx, p.target, false)
 	if err != nil {
 		finalErr = err
 		return

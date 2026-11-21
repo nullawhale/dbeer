@@ -4,6 +4,8 @@ package duckdb
 
 import (
 	"context"
+	"errors"
+	"io"
 
 	"dbeer/helper/internal/adapter"
 	"dbeer/helper/internal/protocol"
@@ -21,6 +23,14 @@ func Create(context.Context, string) error {
 	return &adapter.ConnectionError{Category: "capability", Message: "DuckDB is unavailable in this helper build."}
 }
 
+func RunLogicalRestoreWorker(context.Context, io.Reader, io.Writer) error {
+	return errors.New("DuckDB logical restore is unavailable in this helper build.")
+}
+
 func Open(context.Context, protocol.Connection) (adapter.Session, error) {
 	return nil, &adapter.ConnectionError{Category: "capability", Message: "DuckDB is unavailable in this helper build."}
+}
+
+func OpenTransferSource(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
+	return Open(ctx, settings)
 }

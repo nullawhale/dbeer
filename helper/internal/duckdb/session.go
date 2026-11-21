@@ -48,6 +48,7 @@ type Session struct {
 	resolved               string
 	identity               fileIdentity
 	agentIdentityVerified  bool
+	transferSourceVerified bool
 	managedWrites          bool
 	managedChangesIdentity string
 	readOnlyActive         bool
@@ -150,7 +151,7 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 		return conn, "", errors.New("Disconnect the other DuckDB sessions on this file before changing its access mode.")
 	}
 	if attest && instance != nil {
-		return conn, "", errors.New("Agent access requires a fresh native DuckDB owner.")
+		return conn, "", errors.New("File identity verification requires a fresh native DuckDB owner.")
 	}
 	verifyOpen := attest || managedWrites && instance == nil
 	var before map[int32]duckDBRegularDescriptor
@@ -199,6 +200,18 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 }
 
 func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
+	return openSelectedFile(ctx, settings, false)
+}
+
+func OpenTransferSource(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
+	if settings.DatabaseEngine() != "duckdb" || settings.DuckDB == nil || settings.DuckDB.ReviewedWrites ||
+		settings.DuckDBFileIdentity != nil || settings.Policy == nil || !settings.Policy.ReadOnly {
+		return nil, &adapter.ConnectionError{Category: "policy", Message: "DuckDB table transfer requires a dedicated read-only source."}
+	}
+	return openSelectedFile(ctx, settings, true)
+}
+
+func openSelectedFile(ctx context.Context, settings protocol.Connection, transferSource bool) (adapter.Session, error) {
 	if settings.DatabaseEngine() != "duckdb" || settings.DuckDB == nil || !settings.Valid() {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: "Choose an existing local DuckDB database file."}
 	}
@@ -218,12 +231,12 @@ func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, e
 		}
 	}
 	managedWrites := settings.DuckDB.ReviewedWrites
-	conn, instanceIdentity, err := acquire(ctx, path, identity, attest, managedWrites)
+	conn, instanceIdentity, err := acquire(ctx, path, identity, attest || transferSource, managedWrites)
 	if err != nil {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
 	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest,
-		managedWrites: managedWrites, managedChangesIdentity: instanceIdentity}
+		transferSourceVerified: transferSource, managedWrites: managedWrites, managedChangesIdentity: instanceIdentity}
 	if !session.sameFile() {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "conflict", Message: "The selected DuckDB file changed while opening it."}

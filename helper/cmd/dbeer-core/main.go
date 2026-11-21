@@ -253,7 +253,7 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 						protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability, protocol.DuckDBCreateCapability,
 						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBLogicalBackupCapability,
 						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability,
-						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBParquetPreviewCapability)
+						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability)
 				}
 				if duckdb.ExplainAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability)
@@ -266,6 +266,12 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 		}
 		if !handshaken {
 			if !emit(protocol.ErrorResponse(command, "protocol", "A successful hello handshake is required.")) {
+				return
+			}
+			continue
+		}
+		if command.Type == protocol.DuckDBLogicalRestoreReviewType || command.Type == protocol.DuckDBLogicalRestoreApplyType {
+			if !emit(protocol.ErrorResponse(command, "capability", "DuckDB logical restore requires its dedicated file worker.")) {
 				return
 			}
 			continue
@@ -647,6 +653,15 @@ func runCommand(args []string, input io.Reader, output io.Writer, rawIdentity, v
 		}
 		return runParquetWorkerCLI(input, output)
 	}
+	if hasLogicalRestoreWorkerMode(args) {
+		if len(args) != 1 || args[0] != logicalRestoreWorkerFlag {
+			return errors.New("Use the DuckDB logical restore worker without additional arguments.")
+		}
+		if _, err := productidentity.OptionalCompiled(rawIdentity, version, build); err != nil {
+			return productidentity.ErrInvalid
+		}
+		return duckdb.RunLogicalRestoreWorker(context.Background(), input, output)
+	}
 	if handled, err := sshtunnel.RunUtility(args); handled {
 		return err
 	}
@@ -679,6 +694,17 @@ func runCommand(args []string, input io.Reader, output io.Writer, rawIdentity, v
 	return runProduct(input, output, identity)
 }
 
+const logicalRestoreWorkerFlag = "--duckdb-logical-restore-worker"
+
+func hasLogicalRestoreWorkerMode(args []string) bool {
+	for _, argument := range args {
+		if strings.HasPrefix(argument, "--duckdb-logical-restore") {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	args := os.Args[1:]
 	if hasParquetWorkerMode(args) {
@@ -686,8 +712,10 @@ func main() {
 			watchdog := time.AfterFunc(parquetWorkerTimeout+parquetWorkerHardGrace, func() { os.Exit(124) })
 			defer watchdog.Stop()
 		}
-	} else if handled, err := dbtools.RunUtility(args); handled {
-		os.Exit(dbtools.UtilityExitCode(err))
+	} else if !hasLogicalRestoreWorkerMode(args) {
+		if handled, err := dbtools.RunUtility(args); handled {
+			os.Exit(dbtools.UtilityExitCode(err))
+		}
 	}
 	if err := runCommand(args, os.Stdin, os.Stdout, productBuildIdentity, productVersion, productBuildNumber); err != nil {
 		fmt.Fprintln(os.Stderr, err)

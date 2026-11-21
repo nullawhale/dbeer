@@ -31,6 +31,10 @@
   eligible two-column BIGINT tables.
 - Preview up to 100 rows of a selected local Parquet file in an isolated
   helper with exact typed result values.
+- Restore a verified DuckDB logical backup into a new file after reviewing its
+  manifest and table counts.
+- Copy supported data from a read-only DuckDB table to a reviewed new table
+  on PostgreSQL, MySQL, or MariaDB.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

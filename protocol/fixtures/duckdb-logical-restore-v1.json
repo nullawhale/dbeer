@@ -1,0 +1,17 @@
+{
+  "capability": "duckdbLogicalRestoreV1",
+  "workerArgument": "--duckdb-logical-restore-worker",
+  "commands": [
+    {"type":"hello","requestId":"hello","protocolVersion":6},
+    {"type":"duckdb.logicalRestore.review","requestId":"review","duckdbLogicalRestore":{"packagePath":"/synthetic/selected backup"}},
+    {"type":"duckdb.logicalRestore.apply","requestId":"apply","duckdbLogicalRestore":{"reviewId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","destinationPath":"/synthetic/New Database.duckdb"}},
+    {"type":"shutdown","requestId":"shutdown"}
+  ],
+  "replies": [
+    {"type":"hello.ack","requestId":"hello","protocolVersion":6,"capabilities":["duckdbLogicalRestoreV1"]},
+    {"type":"duckdb.logicalRestore.review.result","requestId":"review","duckdbLogicalRestoreReview":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","packageSHA256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tables":[{"name":"demo","rowCount":2},{"name":"empty","rowCount":0}]}},
+    {"type":"duckdb.logicalRestore.apply.result","requestId":"apply","duckdbLogicalRestoreReceipt":{"reviewId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","packageSHA256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","destinationPath":"/synthetic/New Database.duckdb"}},
+    {"type":"error","requestId":"apply","category":"file","message":"The DuckDB restore may have been published. Inspect the selected destination before trying again.","connected":false,"outcomeUnknown":true},
+    {"type":"shutdown.ack","requestId":"shutdown"}
+  ]
+}

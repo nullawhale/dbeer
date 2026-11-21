@@ -100,6 +100,18 @@ before publishing the folder. Sources with views, user types, secondary
 indexes, comments, or unverified definitions are refused. Close other tabs or
 profiles connected to the source file before exporting.
 
+Choose **Restore DuckDB Logical Backup** from the Connections menu to restore
+one of those folders to a new database file. Review the manifest and table
+row counts before choosing the new path. DBeer uses verified Parquet files
+and typed table definitions from the manifest. The resulting file can be
+selected for a profile later.
+
+Use **Copy Table to Connection** on an ordinary read-only DuckDB profile to
+copy a persistent table to a new PostgreSQL, MySQL, or MariaDB table. The
+reviewed transfer supports BIGINT, DECIMAL, BLOB, VARCHAR and SQL NULL within
+the destination's type limits. Preview freezes the reviewed values. Review
+the destination column mappings and omissions before applying.
+
 You can also share a DuckDB profile with a connected MCP client. DBeer limits
 the grant to the approved file and allows single read-only SQL queries and
 bounded schema, table and column metadata. The helper verifies that it opened

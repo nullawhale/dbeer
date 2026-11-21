@@ -379,6 +379,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
     var databaseTools: DatabaseToolsRequest?
     var duckdbBackup: DuckDBBackupRequest? = nil
     var duckdbLogicalBackup: DuckDBBackupRequest? = nil
+    @OptionalTransportPayload var duckdbLogicalRestore: DuckDBLogicalRestoreRequest? = nil
     var transfer: DataTransferRequest?
     var schemaObservation: SchemaObservationRequest?
     var nativeCommand: NativeCommand? = nil
@@ -526,6 +527,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
         case "sqlite.create": "sqlite.create.result"
         case "duckdb.create": "duckdb.create.result"
         case "duckdb.backup", "duckdb.logicalBackup": type + ".result"
+        case DuckDBLogicalRestoreProtocol.review, DuckDBLogicalRestoreProtocol.apply: type + ".result"
         case "execute", "command.execute", "catalog", "changes.preview", "changes.apply": "query.result"
         case "catalog.page", "catalog.batch", "catalog.close": type + ".result"
         case "explain.run": "explain.result"
@@ -663,6 +665,8 @@ struct BackendMessage: Codable, Sendable, Equatable {
     var monitor: SessionMonitorSnapshot?
     @OptionalTransportPayload var schemaObservation: SchemaObservation? = nil
     var databaseTools: DatabaseToolsReply?
+    @OptionalTransportPayload var duckdbLogicalRestoreReview: DuckDBLogicalRestoreReview? = nil
+    @OptionalTransportPayload var duckdbLogicalRestoreReceipt: DuckDBLogicalRestoreReceipt? = nil
     var transfer: DataTransferReply?
     @OptionalTransportPayload var tuningInspection: TuningInspection? = nil
     @OptionalTransportPayload var tuningValidation: TuningValidation? = nil
@@ -806,6 +810,8 @@ struct BackendMessage: Codable, Sendable, Equatable {
                 streamed == nil && source == nil && transfer?.valid == true
         case "sqlite.create.result": return sessionId == nil && queryId == nil
         case "duckdb.create.result": return validDuckDBCreationTerminal
+        case DuckDBLogicalRestoreProtocol.reviewResult, DuckDBLogicalRestoreProtocol.applyResult:
+            return validDuckDBLogicalRestoreResult
         case "duckdb.backup.result", "duckdb.logicalBackup.result":
             return sessionId != nil && queryId != nil &&
                 self == BackendMessage(type: type, requestId: requestId, sessionId: sessionId, queryId: queryId,
@@ -845,6 +851,8 @@ struct BackendMessage: Codable, Sendable, Equatable {
     private func validateProductPayloadPlacement() throws {
         guard tableImport == nil || (type.hasPrefix("import.") || type == "error") && tableImport?.valid(for: type) == true,
               databaseTools == nil || type.hasPrefix("dbtools."),
+              !_duckdbLogicalRestoreReview.isPresent || type == DuckDBLogicalRestoreProtocol.reviewResult,
+              !_duckdbLogicalRestoreReceipt.isPresent || type == DuckDBLogicalRestoreProtocol.applyResult,
               transfer == nil || type.hasPrefix("transfer."),
               monitor == nil || type == "monitor.result",
               !_tuningInspection.isPresent || type == "tuning.inspect.result",
@@ -917,6 +925,11 @@ struct BackendMessage: Codable, Sendable, Equatable {
         if type == "duckdb.create.result" {
             return self == BackendMessage(type: type, requestId: requestId)
         }
+        return validStandaloneFileError
+    }
+
+    @inline(never)
+    var validStandaloneFileError: Bool {
         guard type == "error", connected == false, outcomeUnknown != nil,
               category?.isEmpty == false, message?.isEmpty == false else { return false }
         return self == BackendMessage(type: type, requestId: requestId, category: category,

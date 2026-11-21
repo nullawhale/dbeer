@@ -126,6 +126,10 @@ struct ApplicationWorkspaceView: View {
         .sheet(item: Binding(get: { workspace.duckDBBackup }, set: { if $0 == nil { workspace.dismissDuckDBBackup() } })) { model in
             DuckDBBackupView(model: model, close: { workspace.dismissDuckDBBackup() }).applicationTheme(appearance: appearance)
         }
+        .sheet(item: Binding(get: { workspace.duckDBLogicalRestore }, set: { if $0 == nil { workspace.dismissDuckDBLogicalRestore() } })) { model in
+            DuckDBLogicalRestoreView(model: model, save: { Task { await workspace.saveDuckDBLogicalRestore(model) } },
+                close: { workspace.dismissDuckDBLogicalRestore() }).applicationTheme(appearance: appearance)
+        }
         .sheet(item: $workspace.duckDBParquetPreview) { model in
             DuckDBParquetPreviewView(model: model) { workspace.duckDBParquetPreview = nil }.applicationTheme(appearance: appearance)
         }

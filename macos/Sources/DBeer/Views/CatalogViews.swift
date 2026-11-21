@@ -142,6 +142,11 @@ struct ProfileCatalogRow: View {
             }
         }
         if profile.engine == .duckdb {
+            if DuckDBTransferSourceAdmission.allows(profile.settings(password: "")) {
+                menu.addCatalogAction("Copy Table to Connection…", enabled: workspace.canManageWorkspace) {
+                    workspace.showDataTransfer(profile, mode: "table")
+                }
+            }
             menu.addCatalogAction("Backup Database…", enabled: workspace.canBackUpDuckDB(profile)) {
                 workspace.showDuckDBBackup(profile)
             }

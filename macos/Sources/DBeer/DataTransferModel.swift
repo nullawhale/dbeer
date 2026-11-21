@@ -89,13 +89,16 @@ final class DataTransferModel: ObservableObject, Identifiable {
          factory: @escaping @MainActor () -> any DataTransferBackend = { DataTransferHelperBackend() },
          cancelPreparation: @escaping @MainActor (SavedConnection, UUID) -> Void = { _, _ in },
          presets: TransferMappingPresetStore? = nil, changed: @escaping @MainActor (SavedConnection) -> Void = { _ in }) {
-        self.profiles = profiles.filter { [.postgresql, .mysql, .mariadb].contains($0.engine) }
+        self.profiles = profiles.filter {
+            [.postgresql, .mysql, .mariadb].contains($0.engine) || DuckDBTransferSourceAdmission.allows($0.settings(password: ""))
+        }
         self.resolve = resolve; self.current = current; self.authorize = authorize; self.factory = factory; self.changed = changed
         self.cancelPreparation = cancelPreparation
         self.presets = presets ?? TransferMappingPresetStore()
     }
     var sourceProfile: SavedConnection? { profiles.first { $0.id == sourceID } }
-    var targetProfile: SavedConnection? { profiles.first { $0.id == targetID } }
+    var targetProfiles: [SavedConnection] { profiles.filter { $0.engine != .duckdb } }
+    var targetProfile: SavedConnection? { targetProfiles.first { $0.id == targetID } }
     var canEdit: Bool { !isBusy && !isStopping && !closing && !uncertain && reply?.state != "completed" }
     var canDescribe: Bool {
         guard canEdit, let target = targetProfile, current(target), !targetTable.isEmpty else { return false }

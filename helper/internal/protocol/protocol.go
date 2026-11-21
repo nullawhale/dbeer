@@ -63,6 +63,7 @@ type Command struct {
 	DatabaseTools            *DatabaseToolsRequest            `json:"databaseTools,omitempty"`
 	DuckDBBackup             *DuckDBBackupRequest             `json:"duckdbBackup,omitempty"`
 	DuckDBLogicalBackup      *DuckDBBackupRequest             `json:"duckdbLogicalBackup,omitempty"`
+	DuckDBLogicalRestore     *DuckDBLogicalRestoreRequest     `json:"duckdbLogicalRestore,omitempty"`
 	TableImport              *TableImportRequest              `json:"tableImport,omitempty"`
 	Structure                *tableedit.Request               `json:"structure,omitempty"`
 	PreparedExplainSQL       string                           `json:"-"`
@@ -431,6 +432,13 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 		command.Comparison = &request
+	case DuckDBLogicalRestoreReviewType, DuckDBLogicalRestoreApplyType:
+		allowed["duckdbLogicalRestore"] = true
+		request, ok := parseDuckDBLogicalRestore(fields["duckdbLogicalRestore"], command.Type)
+		if !ok {
+			return command, failure
+		}
+		command.DuckDBLogicalRestore = request
 	case "formatInserts":
 		allowed["insert"] = true
 		request, ok := parseInsertFormat(fields["insert"])
@@ -935,22 +943,24 @@ func (result ResultSet) MarshalJSON() ([]byte, error) {
 }
 
 type Response struct {
-	DuckDBParquetPreview     *DuckDBParquetPreviewResult
-	TuningSettingObservation *TuningSettingObservation
-	TuningInspection         *TuningInspection
-	TuningValidation         *TuningValidation
-	TuningSetting            *TuningSettingResult
-	NativeValues             [][]NativeValue
-	SchemaObservation        *SchemaObservation
-	CatalogMetadata          *CatalogMetadataReply
-	MetadataStale            bool
-	MetadataTarget           *CatalogRelationTarget // Internal adapter proof; only the metadata store serializes it.
-	Transfer                 *TransferReply
-	DatabaseTools            *DatabaseToolsReply
-	Monitor                  *SessionMonitorSnapshot
-	SQLiteValues             [][]SQLiteValue
-	TableImport              *TableImportReply
-	Structure                *tableedit.Reply
+	DuckDBParquetPreview        *DuckDBParquetPreviewResult
+	TuningSettingObservation    *TuningSettingObservation
+	TuningInspection            *TuningInspection
+	TuningValidation            *TuningValidation
+	TuningSetting               *TuningSettingResult
+	NativeValues                [][]NativeValue
+	SchemaObservation           *SchemaObservation
+	CatalogMetadata             *CatalogMetadataReply
+	MetadataStale               bool
+	MetadataTarget              *CatalogRelationTarget // Internal adapter proof; only the metadata store serializes it.
+	Transfer                    *TransferReply
+	DatabaseTools               *DatabaseToolsReply
+	DuckDBLogicalRestoreReview  *DuckDBLogicalRestoreReview
+	DuckDBLogicalRestoreReceipt *DuckDBLogicalRestoreReceipt
+	Monitor                     *SessionMonitorSnapshot
+	SQLiteValues                [][]SQLiteValue
+	TableImport                 *TableImportReply
+	Structure                   *tableedit.Reply
 	// AcknowledgedTransactionStatus is private driver evidence, never serialized.
 	// It survives cleanup failure after the final SQL/transaction acknowledgement.
 	AcknowledgedTransactionStatus string
@@ -1147,6 +1157,20 @@ func (response Response) MarshalJSON() ([]byte, error) {
 		}
 		fields["capabilities"] = capabilities
 	case "sqlite.create.result", "duckdb.create.result", "query.started", "disconnect.ack", "shutdown.ack":
+	case DuckDBLogicalRestoreReviewReply:
+		if !ValidID(response.RequestID) || response.SessionID != "" || response.QueryID != "" ||
+			response.Connected || response.TransactionStatus != "" || response.OutcomeUnknown ||
+			response.DuckDBLogicalRestoreReview == nil || !response.DuckDBLogicalRestoreReview.Valid() || response.DuckDBLogicalRestoreReceipt != nil {
+			return nil, errors.New("invalid DuckDB logical restore review")
+		}
+		fields["duckdbLogicalRestoreReview"] = response.DuckDBLogicalRestoreReview
+	case DuckDBLogicalRestoreApplyReply:
+		if !ValidID(response.RequestID) || response.SessionID != "" || response.QueryID != "" ||
+			response.Connected || response.TransactionStatus != "" || response.OutcomeUnknown ||
+			response.DuckDBLogicalRestoreReceipt == nil || !response.DuckDBLogicalRestoreReceipt.Valid() || response.DuckDBLogicalRestoreReview != nil {
+			return nil, errors.New("invalid DuckDB logical restore receipt")
+		}
+		fields["duckdbLogicalRestoreReceipt"] = response.DuckDBLogicalRestoreReceipt
 	case "duckdb.backup.result", "duckdb.logicalBackup.result":
 		if !ValidID(response.RequestID) || !ValidID(response.SessionID) || !ValidID(response.QueryID) ||
 			!response.Connected || response.TransactionStatus != "idle" || response.OutcomeUnknown {

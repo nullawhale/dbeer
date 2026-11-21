@@ -72,10 +72,10 @@ struct DataTransferView: View {
             }.pickerStyle(.segmented).accessibilityIdentifier("dataTransferMode")
             HStack(alignment: .top, spacing: 20) {
                 if model.mode == "table" {
-                    endpoint("Source", profileID: $model.sourceID, schema: $model.sourceSchema, table: $model.sourceTable)
+                    endpoint("Source", profiles: model.profiles, profileID: $model.sourceID, schema: $model.sourceSchema, table: $model.sourceTable)
                     Image(systemName: "arrow.right").appSecondaryText().padding(.top, 32).accessibilityHidden(true)
                 }
-                endpoint("Destination", profileID: $model.targetID, schema: $model.targetSchema, table: $model.targetTable)
+                endpoint("Destination", profiles: model.targetProfiles, profileID: $model.targetID, schema: $model.targetSchema, table: $model.targetTable)
             }
             Text("The destination table must not already exist. Review the suggested column types before Preview and Apply.")
                 .font(.caption).appSecondaryText().textSelection(.enabled)
@@ -85,12 +85,12 @@ struct DataTransferView: View {
             }
         }.disabled(!model.canEdit || readingFile)
     }
-    private func endpoint(_ title: String, profileID: Binding<UUID?>, schema: Binding<String>, table: Binding<String>) -> some View {
+    private func endpoint(_ title: String, profiles: [SavedConnection], profileID: Binding<UUID?>, schema: Binding<String>, table: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
             Picker("\(title) connection", selection: profileID) {
                 Text("Choose connection").tag(UUID?.none)
-                ForEach(model.profiles) { profile in
+                ForEach(profiles) { profile in
                     Text("\(profile.name) · \(profile.engine.displayName)").tag(Optional(profile.id))
                 }
             }.labelsHidden().accessibilityIdentifier("dataTransfer\(title)Connection")
@@ -98,7 +98,7 @@ struct DataTransferView: View {
                 TextField("Schema / database", text: schema)
                 TextField(title == "Source" ? "Source table" : "New table name", text: table)
             }.textFieldStyle(.roundedBorder)
-            if let profile = model.profiles.first(where: { $0.id == profileID.wrappedValue }) {
+            if let profile = profiles.first(where: { $0.id == profileID.wrappedValue }) {
                 Text("\(profile.endpointDescription) · \(profile.policy.label)")
                     .font(.caption).appSecondaryText().lineLimit(1)
             }

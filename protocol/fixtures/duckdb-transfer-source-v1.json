@@ -1,0 +1,26 @@
+{
+  "version": 6,
+  "capability": "duckdbTransferSourceV1",
+  "describe": {
+    "type": "transfer.describe",
+    "requestId": "duckdb-transfer-describe",
+    "transfer": {
+      "mode": "table",
+      "source": {
+        "connection": {
+          "engine": "duckdb", "host": "", "port": 0, "database": "", "user": "", "password": "", "sslMode": "disable",
+          "policy": { "environment": "unspecified", "readOnly": true }, "duckdb": { "path": "/fixtures/source.duckdb" }
+        },
+        "schema": "main",
+        "table": "reviewed_rows"
+      },
+      "target": {
+        "connection": {
+          "engine": "postgresql", "host": "fixture.invalid", "port": 5432, "database": "fixture", "user": "reviewer", "password": "", "sslMode": "disable"
+        },
+        "schema": "public",
+        "table": "new_rows"
+      }
+    }
+  }
+}

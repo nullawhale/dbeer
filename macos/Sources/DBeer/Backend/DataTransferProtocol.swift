@@ -1,5 +1,14 @@
 import Foundation
 
+enum DuckDBTransferSourceAdmission {
+    static let capability = "duckdbTransferSourceV1"
+
+    static func allows(_ connection: ConnectionSettings) -> Bool {
+        connection.engine == .duckdb && connection.hasValidNativeFields && connection.policy.readOnly &&
+            connection.duckdb?.reviewedWrites == false && connection.duckdbFileIdentity == nil
+    }
+}
+
 struct DataTransferEndpoint: Codable, Equatable, Sendable {
     var connection: ConnectionSettings
     var schema: String
@@ -7,6 +16,10 @@ struct DataTransferEndpoint: Codable, Equatable, Sendable {
     var valid: Bool {
         [.postgresql, .mysql, .mariadb].contains(connection.engine) && connection.sessionPurpose == nil &&
         DataTransferColumn.validName(schema) && DataTransferColumn.validName(table)
+    }
+    var validSource: Bool {
+        valid || (DuckDBTransferSourceAdmission.allows(connection) &&
+            DataTransferColumn.validName(schema) && DataTransferColumn.validName(table))
     }
 }
 struct DataTransferColumn: Codable, Equatable, Sendable, Identifiable {
@@ -77,7 +90,7 @@ struct DataTransferRequest: Codable, Equatable, Sendable {
                 }
             }
         } else if mode == "table" {
-            guard source?.valid == true, headers == nil, rows == nil,
+            guard source?.validSource == true, headers == nil, rows == nil,
                   kind == "transfer.preview" ? Self.validDigest(sourceDigest) : sourceDigest == nil else { return false }
             width = 256
         } else { return false }

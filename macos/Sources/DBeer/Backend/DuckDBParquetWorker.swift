@@ -65,6 +65,7 @@ actor DuckDBParquetWorker {
     private let arguments: [String]
     private let timeout: Duration
     private var process: Process?
+    private var processExit: AsyncStream<Int32>.Continuation?
     private var interruption: Interruption?
 
     init(executable: URL = BackendClient.bundledExecutableURL(), arguments: [String] = ["--duckdb-parquet-preview-worker"],
@@ -91,11 +92,14 @@ actor DuckDBParquetWorker {
     }
 
     func stop(_ reason: Interruption = .cancelled) async {
-        guard let child = process, child.isRunning else { return }
+        guard let child = process else { return }
         if interruption == nil { interruption = reason }
-        child.terminate()
-        try? await Task.sleep(for: .milliseconds(350))
-        if process === child, child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+        if child.isRunning {
+            child.terminate()
+            try? await Task.sleep(for: .milliseconds(350))
+            if process === child, child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+        }
+        if process === child { processExit?.finish() }
     }
 
     private func run(path: String, identity: DuckDBAgentFileIdentity) async throws -> DuckDBParquetPreview {
@@ -114,27 +118,40 @@ actor DuckDBParquetWorker {
         child.standardInput = input
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice
+        // Observe exit separately from the pipe reader's GCD thread.
+        let (exitStatuses, exit) = AsyncStream<Int32>.makeStream()
+        child.terminationHandler = { child in
+            exit.yield(child.terminationStatus)
+            exit.finish()
+        }
         try child.run()
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
         process = child
+        processExit = exit
         interruption = nil
         let watchdog = Task { [timeout] in
             do { try await Task.sleep(for: timeout) } catch { return }
             await stop(.deadline)
         }
-        defer { watchdog.cancel(); process = nil }
+        defer { watchdog.cancel(); process = nil; processExit = nil }
+        var observedExit = exitStatuses.makeAsyncIterator()
+        let frame: Data
         do {
-            let frame = try await Self.exchange(bytes, child: child, writer: input.fileHandleForWriting, reader: output.fileHandleForReading)
-            if let interruption { throw interruption }
-            return try DuckDBParquetPreview.decode(frame, requestID: request.requestId)
+            frame = try await Self.exchange(bytes, writer: input.fileHandleForWriting, reader: output.fileHandleForReading)
         } catch {
+            if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+            _ = await observedExit.next()
             if let interruption { throw interruption }
             throw error
         }
+        let status = await observedExit.next()
+        if let interruption { throw interruption }
+        guard status == 0 else { throw BackendTransportError(.unexpectedEOF) }
+        return try DuckDBParquetPreview.decode(frame, requestID: request.requestId)
     }
 
-    nonisolated private static func exchange(_ bytes: Data, child: Process, writer: FileHandle, reader: FileHandle) async throws -> Data {
+    nonisolated private static func exchange(_ bytes: Data, writer: FileHandle, reader: FileHandle) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue(label: "dbeer.parquet.preview", qos: .userInitiated).async {
                 defer { try? writer.close(); try? reader.close() }
@@ -151,12 +168,9 @@ actor DuckDBParquetWorker {
                         }
                     }
                     try framer.finish()
-                    child.waitUntilExit()
-                    guard child.terminationStatus == 0, let response else { throw BackendTransportError(.unexpectedEOF) }
+                    guard let response else { throw BackendTransportError(.unexpectedEOF) }
                     continuation.resume(returning: response)
                 } catch {
-                    if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
-                    child.waitUntilExit()
                     continuation.resume(throwing: error)
                 }
             }

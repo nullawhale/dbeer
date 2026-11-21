@@ -39,11 +39,19 @@ type Result struct {
 type RowReader func() ([]protocol.CellValue, error)
 
 // Each method is called on an independently owned physical connection.
-type Database interface {
+type Source interface {
 	TransferDescribe(context.Context, string, string) (Description, error)
 	TransferCapture(context.Context, string, string, string, func([]protocol.CellValue) error) (Description, error)
+}
+
+type Target interface {
 	TransferPreview(context.Context, string, string, []protocol.TransferColumn) (string, string, error)
 	TransferApply(context.Context, string, string, string, []protocol.TransferColumn, RowReader, func(int64)) (Result, error)
+}
+
+type Database interface {
+	Source
+	Target
 }
 
 func Digest(value any) string {

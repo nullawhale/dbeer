@@ -152,9 +152,12 @@ func verifyStagedFile(stageFD int, stagePath, name string) (unix.Stat_t, error) 
 	file := os.NewFile(uintptr(fd), name)
 	defer file.Close()
 	info, err := file.Stat()
+	var durable unix.Stat_t
 	if err != nil || !info.Mode().IsRegular() || unix.Fstat(fd, &staged) != nil || staged.Nlink != 1 ||
-		file.Chmod(0600) != nil || file.Sync() != nil {
+		file.Chmod(0600) != nil || file.Sync() != nil || unix.Fstat(fd, &durable) != nil ||
+		durable.Dev != staged.Dev || durable.Ino != staged.Ino || durable.Nlink != 1 ||
+		durable.Mode&0o777 != 0o600 || durable.Size != staged.Size || durable.Mtim != staged.Mtim {
 		return staged, errors.New("Cannot verify and sync the private DuckDB file.")
 	}
-	return staged, nil
+	return durable, nil
 }

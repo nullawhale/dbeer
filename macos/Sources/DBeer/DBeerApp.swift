@@ -85,7 +85,7 @@ private struct WorkspaceCommands: Commands {
             commandItem(.reopenClosedTab)
             commandItem(.openSQL)
             Button("Preview Parquet…") { workspace.showDuckDBParquetPreview() }
-                .disabled(!workspace.canManageWorkspace || workspace.duckDBParquetPreview != nil)
+                .disabled(!workspace.canManageWorkspace || workspace.duckDBParquetPreview != nil || workspace.duckDBLogicalRestore != nil)
             commandItem(.attachSQLFolder)
             commandItem(.checkSQLFiles)
         }
@@ -139,6 +139,8 @@ private struct WorkspaceCommands: Commands {
             Button("Compare Schema Structure…") { workspace.showSchemaComparison() }
                 .disabled(!workspace.canManageWorkspace)
             Divider()
+            Button("Restore DuckDB Logical Backup…") { workspace.showDuckDBLogicalRestore() }
+                .disabled(!workspace.canShowDuckDBLogicalRestore)
             commandItem(.importConnections)
             commandItem(.exportConnections)
         }
