@@ -270,6 +270,7 @@ type owner struct {
 	mariaDBStorageConversionSource *tableedit.PhysicalObject
 
 	mariaDBFiniteRangeSource         *tableedit.PhysicalObject
+	mariaDBFiniteRangeRemoveSource   *tableedit.PhysicalObject
 	mariaDBNativeStorageAppendLoaded bool
 	mariaDBCharsetLoaded             bool
 	mariaDBIntegerNarrowingLoaded    bool

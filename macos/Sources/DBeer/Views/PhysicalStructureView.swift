@@ -172,6 +172,9 @@ private struct PhysicalIntentEditor: View {
                 } else if intent.kind == structureMariaDBFiniteRangeCreateOperation {
                     Text("COPY rebuilds the table under an exclusive write lock. Keys at or above the last bound will be rejected.")
                         .font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBFiniteRangeRemoveOperation {
+                    Text("COPY rebuilds the table under an exclusive write lock, preserves its rows and indexes, and removes the final key bound.")
+                        .font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {

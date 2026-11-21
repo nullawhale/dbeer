@@ -5,21 +5,25 @@ import Testing
 /// Synthetic framed helper on private pipes; no database, UI, credentials,
 /// preferences, application activation or default callbacks are used.
 struct MigrationTransportTests {
-    private func client(hello: Bool, owner: Bool) -> BackendClient {
+    private func client(hello: Bool, owner: Bool, mariaDB: Bool = false, ordinaryHello: Bool = false, ordinaryOwner: Bool = false) -> BackendClient {
         BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json, sys
         hello_cap=\(hello ? "True" : "False")
         owner_cap=\(owner ? "True" : "False")
         cap='tableStructureMigrationsV1'
+        ordinary='tableStructureMariaDBOrdinaryMigrationV1'
+        engine='\(mariaDB ? "mariadb" : "postgresql")'
+        ordinary_hello=\(ordinaryHello ? "True" : "False")
+        ordinary_owner=\(ordinaryOwner ? "True" : "False")
         connects=0
         def send(v): print(json.dumps(v),flush=True)
         for line in sys.stdin:
             c=json.loads(line);typ=c['type'];base=dict(requestId=c['requestId'])
-            if typ=='hello': send(dict(base,type='hello.ack',protocolVersion=6,capabilities=[cap] if hello_cap else []));continue
+            if typ=='hello': send(dict(base,type='hello.ack',protocolVersion=6,capabilities=([cap] if hello_cap else [])+([ordinary] if ordinary_hello else [])));continue
             if typ=='shutdown': send(dict(base,type='shutdown.ack'));break
             if typ=='connect':
                 connects+=1
-                send(dict(base,type='connect.result',sessionId='owner-'+str(connects),engine='postgresql',transactionStatus='idle',connected=True,capabilities=[cap] if owner_cap and connects==1 else []));continue
+                send(dict(base,type='connect.result',sessionId='owner-'+str(connects),engine=engine,transactionStatus='idle',connected=True,capabilities=([cap] if owner_cap and connects==1 else [])+([ordinary] if ordinary_owner and connects==1 else [])));continue
             base['sessionId']=c['sessionId']
             if typ=='disconnect':send(dict(base,type='disconnect.ack'));continue
             base['queryId']=c['queryId']
@@ -42,6 +46,31 @@ struct MigrationTransportTests {
         catch { #expect(error as? BackendRequestError == .invalidCommand) }
         let shutdown = await client.shutdown(); #expect(shutdown.acknowledged && !shutdown.forced)
     }
+    @Test(arguments: [(false, true, true), (true, false, true), (true, true, false), (true, true, true)])
+    func ordinaryMariaDBMigrationRequiresPairedCapabilityAndDedicatedOwner(_ scope: (Bool, Bool, Bool)) async throws {
+        let client = client(hello: true, owner: true, mariaDB: true, ordinaryHello: scope.0, ordinaryOwner: scope.1)
+        var connection = settings
+        connection.engine = .mariadb
+        if scope.2 { connection.sessionPurpose = "structure" }
+        try await client.start()
+        _ = try await client.request(.connect(connection))
+        let target = StructureTarget(schema: "fixture", table: "sample", create: false)
+        let column = StructureColumn(name: "added", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "null"))
+        let intent = StructureMigrationDraft(version: 1, objects: [.init(id: "ordinary", target: target, draft: .init(columns: [column]), after: [])], repairs: [])
+        do {
+            _ = try await client.request(command("preview", draft: intent))
+            Issue.record("The synthetic helper unexpectedly created a plan.")
+        } catch {
+            if scope.0 && scope.1 && scope.2 {
+                #expect((error as? BackendRemoteError)?.reply.category == "syntheticUnexpectedCommand")
+            } else {
+                #expect(error as? BackendRequestError == .invalidCommand)
+            }
+        }
+        let shutdown = await client.shutdown()
+        #expect(shutdown.acknowledged && !shutdown.forced)
+    }
+
     @Test func retiredOwnerPermitsOnlyLocalStatusAndCloseUntilPositiveDisconnect() async throws {
         let client = client(hello: true, owner: true)
         try await client.start(); _ = try await client.request(.connect(settings))

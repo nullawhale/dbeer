@@ -148,7 +148,33 @@ struct StructureMigrationPlan: Codable, Equatable, Sendable {
     var `destructive`: Bool
 }
 
+enum MariaDBOrdinaryMigrationIntent: Equatable {
+    case append(StructureColumn)
+    case rename(String)
+
+    func admits(_ target: StructureTarget) -> Bool {
+        guard !target.create, mariaDBRangeTailName(target.schema), mariaDBRangeTailName(target.table) else { return false }
+        if case .rename(let name) = self { return name.lowercased() != target.table.lowercased() }
+        return true
+    }
+}
+
 extension StructureDraft {
+    var mariaDBOrdinaryMigration: MariaDBOrdinaryMigrationIntent? {
+        guard allowDestructive != true, !requiresDestructiveAuthoring, !requiresReconstructionAuthoring,
+              mariaDBCreateEngine == nil, !mariaDBTimestampHistory, !mariaDBStoredAppend,
+              (changes ?? []).isEmpty, (indexes ?? []).isEmpty, (keys ?? []).isEmpty else { return nil }
+        if let renameTable, columns.isEmpty, mariaDBRangeTailName(renameTable) { return .rename(renameTable) }
+        guard renameTable == nil, columns.count == 1, let column = columns.first,
+              StructureTarget.identifier(column.name), column.nullable, column.generated == nil, column.identity == nil,
+              ["integer", "bigint"].contains(column.type.kind), column.type.length == nil, column.type.precision == nil,
+              column.type.scale == nil, column.type.reference == nil,
+              ["none", "null"].contains(column.default.kind), column.default.value == nil else { return nil }
+        return .append(column)
+    }
+
+    var hasMariaDBOrdinaryMigrationIntent: Bool { renameTable != nil || !columns.isEmpty }
+
     var mariaDBSupportingMigrationIndex: StructureIndexEdit? {
         guard columns.isEmpty, (changes ?? []).isEmpty, (keys ?? []).isEmpty, renameTable == nil,
               !requiresDestructiveAuthoring, !requiresReconstructionAuthoring, indexes?.count == 1,
@@ -157,7 +183,8 @@ extension StructureDraft {
         return index
     }
 
-    func isMariaDBMigrationUnit(schema: String, supportingIndexAllowed: Bool = false) -> Bool {
+    func isMariaDBMigrationUnit(schema: String, supportingIndexAllowed: Bool = false, ordinaryTarget: StructureTarget? = nil) -> Bool {
+        if let ordinaryTarget, mariaDBOrdinaryMigration?.admits(ordinaryTarget) == true { return true }
         if supportingIndexAllowed && mariaDBSupportingMigrationIndex != nil { return true }
         guard columns.isEmpty, (indexes ?? []).isEmpty, renameTable == nil, !requiresDestructiveAuthoring,
               !requiresReconstructionAuthoring, (changes?.count ?? 0) + (keys?.count ?? 0) == 1 else { return false }
@@ -169,9 +196,11 @@ extension StructureDraft {
     }
 }
 
+let structureMariaDBOrdinaryMigrationCapability = "tableStructureMariaDBOrdinaryMigrationV1"
 let structureMariaDBSupportingIndexMigrationCapability = "tableStructureMariaDBSupportingIndexMigrationV1"
 
 extension StructureMigrationDraft {
+    var wantsMariaDBOrdinaryMigration: Bool { objects.contains { $0.draft.hasMariaDBOrdinaryMigrationIntent } }
     var wantsMariaDBSupportingIndex: Bool { objects.contains { $0.draft.mariaDBSupportingMigrationIndex != nil } }
 }
 
@@ -324,6 +353,25 @@ extension StructureMigrationStep {
         migrationID(id) && migrationID(objectId) && ["repairDrop", "object", "repairAdd"].contains(phase) && target.valid && target.reconcile == nil && draft.valid && !sql.isEmpty && sql.count <= 64 && sql.allSatisfy { migrationText($0, limit: 1_048_576) } && sql.reduce(0, { $0 + $1.utf8.count }) <= 1_048_576 && StructureBaseline.digest(digest) && !before.isEmpty && before.count <= 32 && before.allSatisfy(\.valid) && after.count == before.count && after.allSatisfy(\.valid) && risks.count <= 64 && risks.allSatisfy { migrationText($0) } && (consequences?.count ?? 0) <= 512 && (consequences?.allSatisfy(\.valid) ?? true)
     }
 
+    var matchesMariaDBOrdinaryMigration: Bool {
+        guard let intent = draft.mariaDBOrdinaryMigration, intent.admits(target), phase == "object",
+              !atomic, sql.count == 1 else { return false }
+        let schema = quoteMariaDBStructureIdentifier(target.schema)
+        let qualified = schema + "." + quoteMariaDBStructureIdentifier(target.table)
+        let clause: String
+        switch intent {
+        case .append(let column):
+            let type = column.type.kind == "integer" ? "INT" : "BIGINT"
+            clause = " ADD COLUMN \(quoteMariaDBStructureIdentifier(column.name)) \(type) DEFAULT NULL, ALGORITHM=INSTANT, LOCK=NONE;"
+        case .rename(let name):
+            let destination = StructureTarget(schema: target.schema, table: name, create: true)
+            guard before.contains(where: { $0.target == destination }), after.contains(where: { $0.target == destination }) else { return false }
+            clause = " RENAME TO \(schema).\(quoteMariaDBStructureIdentifier(name)), ALGORITHM=INSTANT, LOCK=EXCLUSIVE;"
+        }
+        let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE " + qualified + clause
+        return sql[0].utf8.elementsEqual(expected.utf8)
+    }
+
     var matchesMariaDBSupportingMigrationIndex: Bool {
         guard let index = draft.mariaDBSupportingMigrationIndex, let column = index.columns?.first,
               phase == "object", sql.count == 1 else { return false }
@@ -337,9 +385,18 @@ extension StructureMigrationPlan {
         guard migrationID(id), StructureBaseline.digest(digest), ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine), draft.valid, !baselines.isEmpty, baselines.count <= 32, baselines.allSatisfy(\.valid), baselines.allSatisfy({ $0.engine == engine }), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count, risks.count <= 64, risks.allSatisfy({ migrationText($0) }) else { return false }
         guard (StructureTarget.intentBytes(self)?.count ?? Int.max) <= 6 * 1_048_576 else { return false }
         if engine == "mariadb" {
-            guard steps.allSatisfy({ !$0.target.create && !$0.atomic && $0.sql.count == 1 &&
-                $0.draft.isMariaDBMigrationUnit(schema: $0.target.schema, supportingIndexAllowed: true) &&
-                ($0.draft.mariaDBSupportingMigrationIndex == nil || $0.matchesMariaDBSupportingMigrationIndex) }) else { return false }
+            guard steps.allSatisfy({ step in
+                !step.target.create && !step.atomic && step.sql.count == 1 &&
+                    step.draft.isMariaDBMigrationUnit(schema: step.target.schema, supportingIndexAllowed: true, ordinaryTarget: step.target) &&
+                    (!step.draft.hasMariaDBOrdinaryMigrationIntent || (step.matchesMariaDBOrdinaryMigration &&
+                        draft.objects.contains { $0.id == step.objectId && $0.target == step.target && $0.draft == step.draft })) &&
+                    (step.draft.mariaDBSupportingMigrationIndex == nil || step.matchesMariaDBSupportingMigrationIndex)
+            }) else { return false }
+            for object in draft.objects where object.draft.hasMariaDBOrdinaryMigrationIntent {
+                let units = steps.indices.filter { steps[$0].objectId == object.id }
+                guard units.count == 1, let position = units.first, steps[position].matchesMariaDBOrdinaryMigration,
+                      object.after.allSatisfy({ prerequisite in steps[..<position].contains { $0.objectId == prerequisite } }) else { return false }
+            }
         }
         let ids = Set(draft.objects.map(\.id) + draft.repairs.map(\.id))
         let targets = baselines.map { migrationTargetKey($0.target) }

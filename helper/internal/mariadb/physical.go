@@ -64,7 +64,7 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
 			Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: operations}, nil
 	}
-	if options.AppendTail || options.DropTail || options.SplitTail {
+	if options.AppendTail || options.DropTail || options.SplitTail || options.FiniteRangeRemove {
 		if d, ok := mariaDBPhysicalRangeLayout(b); ok {
 			operations := []string{}
 			object := mariaDBRangeTailObject(b, d)
@@ -85,9 +85,24 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 				object.Limitations = append(object.Limitations, mariaDBRangeTailSplitLimitation)
 				operations = append(operations, tableedit.MariaDBRangeTailSplitOperation)
 			}
+			var remove bool
+			if options.FiniteRangeRemove {
+				_, remove = mariaDBFiniteRangeRemoveSource(b)
+				if remove {
+					if len(operations) == 0 {
+						object.Limitations = nil
+					}
+					object.Limitations = append(object.Limitations, mariaDBFiniteRangeRemoveLimitation)
+					operations = append(operations, tableedit.MariaDBFiniteRangeRemoveOperation)
+				}
+			}
 			if len(operations) != 0 {
-				if _, err := s.rangeTailInspection(ctx, b, d); err != nil {
+				ids, err := s.rangeTailInspection(ctx, b, d)
+				if err != nil {
 					return tableedit.PhysicalInspection{}, err
+				}
+				if remove {
+					object.Identity = tableedit.Fingerprint(ids)
 				}
 				return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
 					Objects: []tableedit.PhysicalObject{object}, Operations: operations}, nil
@@ -99,6 +114,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 			}
 			if options.DropTail {
 				return tableedit.PhysicalInspection{}, errors.New("Tail removal requires at least two plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
+			}
+			if options.FiniteRangeRemove && !options.AppendTail {
+				return tableedit.PhysicalInspection{}, errors.New(mariaDBFiniteRangeRemoveLimitation)
 			}
 			return tableedit.PhysicalInspection{}, errors.New("Tail append requires at most 15 plain finite signed-integer RANGE partitions on a fully observed InnoDB table without dependent objects.")
 		}
@@ -121,6 +139,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
 	if d.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
 		return s.prepareMariaDBFiniteRangeCreate(ctx, d)
+	}
+	if d.Intent.Kind == tableedit.MariaDBFiniteRangeRemoveOperation {
+		return s.prepareMariaDBFiniteRangeRemove(ctx, d)
 	}
 	if d.Intent.Kind == "storageEngine" {
 		return s.prepareMariaDBStorageConversion(ctx, d)
@@ -192,8 +213,8 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
-	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
-		return []tableedit.Execution{s.applyMariaDBFiniteRangeCreate(ctx, p, progress)}
+	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation || p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeRemoveOperation {
+		return []tableedit.Execution{s.applyMariaDBFiniteRangeCopy(ctx, p, progress)}
 	}
 	if p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine" {
 		return []tableedit.Execution{s.applyMariaDBStorageConversion(ctx, p, progress)}
@@ -212,6 +233,9 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
 	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeCreateOperation {
 		return s.observeMariaDBFiniteRangeCreate(ctx, p)
+	}
+	if p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeRemoveOperation {
+		return s.observeMariaDBFiniteRangeRemove(ctx, p)
 	}
 	b, err := s.StructureLoad(ctx, p.Draft.Target)
 	if err != nil {

@@ -2,8 +2,14 @@ import Foundation
 
 let structureMariaDBFiniteRangeCreateCapability = "tableStructureMariaDBFiniteRangeCreateV1"
 let structureMariaDBFiniteRangeCreateOperation = "mariaDBFiniteRangeCreate"
+let structureMariaDBFiniteRangeRemoveCapability = "tableStructureMariaDBFiniteRangeRemoveV1"
+let structureMariaDBFiniteRangeRemoveOperation = "mariaDBFiniteRangeRemove"
 
 extension StructurePhysicalIntent {
+    var isMariaDBFiniteRangeCopy: Bool {
+        kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBFiniteRangeRemoveOperation
+    }
+
     var hasMariaDBFiniteRangeDefinition: Bool {
         guard let columns, columns.count == 1, mariaDBRangeTailName(columns[0]),
               let definitions, (2...4).contains(definitions.count),
@@ -29,8 +35,12 @@ extension StructurePhysicalObject {
     }
 
     var admitsMariaDBFiniteRangeSource: Bool {
-        guard let key = mariaDBFiniteRangeColumn, mariaDBRangeTailName(key), isOrdinaryMariaDBFiniteRangeObject,
-              indexes.contains(where: { $0.name == "PRIMARY" && $0.valid && $0.ready && $0.live }),
+        guard let key = mariaDBFiniteRangeColumn, isOrdinaryMariaDBFiniteRangeObject else { return false }
+        return hasMariaDBFiniteRangeKey(key)
+    }
+
+    private func hasMariaDBFiniteRangeKey(_ key: String) -> Bool {
+        guard mariaDBRangeTailName(key), indexes.contains(where: { $0.name == "PRIMARY" && $0.valid && $0.ready && $0.live }),
               let column = columns.first(where: { StructureTarget.sameIdentifier($0.name, key) }), !column.nullable else { return false }
         let native = column.nativeType
         if native == "int" || native == "bigint" { return true }
@@ -43,6 +53,47 @@ extension StructurePhysicalObject {
     func admitsMariaDBFiniteRangeDraft(_ draft: StructurePhysicalDraft) -> Bool {
         draft.valid(for: .mariadb) && draft.intent.kind == structureMariaDBFiniteRangeCreateOperation && draft.target == target &&
             admitsMariaDBFiniteRangeSource && draft.intent.columns?.first == mariaDBFiniteRangeColumn
+    }
+
+    var admitsMariaDBFiniteRangeRemoveSource: Bool {
+        guard kind == "table", storageEngine == "InnoDB", !target.create, target.reconcile != true,
+              mariaDBRangeTailName(target.schema), mariaDBRangeTailName(target.table), StructureBaseline.digest(identity),
+              definition?.isEmpty == false, mariaDBFiniteRangeColumn == nil, partitionMethod == "range", partitionKeyCount == 1,
+              let keys = partitionColumns, keys.count == 1, hasMariaDBFiniteRangeKey(keys[0]),
+              (2...4).contains(partitions.count), Set(partitions.map { $0.name.lowercased() }).count == partitions.count else { return false }
+        var previous = Int64.min
+        for partition in partitions {
+            guard mariaDBRangeTailName(partition.name), partition.method == "range", partition.target == nil, partition.detachPending != true,
+                  let upper = Int64(partition.description), String(upper) == partition.description,
+                  upper > previous, upper < Int64.max else { return false }
+            previous = upper
+        }
+        return true
+    }
+
+    func admitsMariaDBFiniteRangeRemoveDraft(_ draft: StructurePhysicalDraft) -> Bool {
+        draft.valid(for: .mariadb) && draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation &&
+            target == draft.target && admitsMariaDBFiniteRangeRemoveSource
+    }
+
+    func matchesMariaDBFiniteRangeRemoveSource(_ other: StructurePhysicalObject) -> Bool {
+        target == other.target && identity == other.identity && fingerprint == other.fingerprint && kind == other.kind &&
+            storageEngine == other.storageEngine && partitionMethod == other.partitionMethod && partitionKeyCount == other.partitionKeyCount &&
+            partitionColumns == other.partitionColumns && partitions == other.partitions &&
+            definition.map { Data($0.utf8) } == other.definition.map { Data($0.utf8) } && preservesMariaDBFiniteRangeColumnsAndIndexes(other)
+    }
+
+    func preservesMariaDBFiniteRangeColumnsAndIndexes(_ other: StructurePhysicalObject) -> Bool {
+        guard indexes.count == other.indexes.count, columns.count == other.columns.count else { return false }
+        let sameIndexes = zip(indexes, other.indexes).allSatisfy { actual, expected in
+            StructureTarget.sameIdentifier(actual.name, expected.name) && actual.valid == expected.valid &&
+                actual.ready == expected.ready && actual.live == expected.live
+        }
+        return sameIndexes && zip(columns, other.columns).allSatisfy { actual, expected in
+            StructureTarget.sameIdentifier(actual.name, expected.name) &&
+                actual.nativeType.utf8.elementsEqual(expected.nativeType.utf8) && actual.nullable == expected.nullable &&
+                actual.defaultExpression.map { Data($0.utf8) } == expected.defaultExpression.map { Data($0.utf8) }
+        }
     }
 }
 
@@ -100,6 +151,31 @@ extension StructurePhysicalPlan {
             object.target == draft.target && object.mariaDBFiniteRangeColumn == nil && object.isOrdinaryMariaDBFiniteRangeObject
         )
     }
+
+    var matchesMariaDBFiniteRangeRemove: Bool {
+        guard engine == "mariadb", transactionMode == "implicitCommit", destructive,
+              objects.count == 1, let source = objects.first, source.admitsMariaDBFiniteRangeRemoveDraft(draft),
+              sql.count == 1, consequences.count == 1, let effect = consequences.first,
+              effect.kind == "partitionLayout", StructureTarget.sameIdentifier(effect.object, draft.target.table) else { return false }
+        let expectedEffect = "Rebuilds all reviewed partitions as one unpartitioned table, preserves their rows and indexes, and removes the final exclusive key cutoff."
+        let table = "`\(draft.target.schema)`.`\(draft.target.table)`"
+        let expectedSQL = "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE \(table) ALGORITHM=COPY, LOCK=EXCLUSIVE REMOVE PARTITIONING;"
+        return effect.message.utf8.elementsEqual(expectedEffect.utf8) && sql[0].utf8.elementsEqual(expectedSQL.utf8)
+    }
+
+    // The complete plan was checked before entering the native receipt cache.
+    func admitsMariaDBFiniteRangeRemoveOutcome(_ outcome: StructurePhysicalOutcome) -> Bool {
+        guard let source = objects.first, outcome.planId.utf8.elementsEqual(id.utf8), outcome.steps.count == 1,
+              outcome.consequences == consequences, outcome.reconciled == (outcome.observed?.count == 1) else { return false }
+        let verifiedApply = outcome.state == "applied" && outcome.steps[0].message == nil
+        guard let observed = outcome.observed else {
+            return outcome.state != "applied" || (!verifiedApply && outcome.steps[0].message?.isEmpty == false && outcome.refreshError?.isEmpty == false)
+        }
+        guard observed.count == 1, let current = observed.first, current.mariaDBFiniteRangeColumn == nil else { return false }
+        if current.target == draft.target && current.isOrdinaryMariaDBFiniteRangeObject && current.identity != source.identity &&
+           current.preservesMariaDBFiniteRangeColumnsAndIndexes(source) { return true }
+        return !verifiedApply && current.matchesMariaDBFiniteRangeRemoveSource(source)
+    }
 }
 
 struct MariaDBFiniteRangeReceipt {
@@ -108,8 +184,11 @@ struct MariaDBFiniteRangeReceipt {
     var acknowledged: StructurePhysicalOutcome?
 
     func accepts(_ reply: StructurePhysicalReply, explicitObservation: Bool) -> Bool {
-        guard reply.draft == plan.draft, let outcome = reply.outcome, plan.admitsMariaDBFiniteRangeOutcome(outcome),
+        guard reply.draft == plan.draft, let outcome = reply.outcome,
               outcome.executionId.utf8.elementsEqual(binding.executionId.utf8) else { return false }
+        if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation {
+            guard plan.admitsMariaDBFiniteRangeRemoveOutcome(outcome) else { return false }
+        } else if !plan.admitsMariaDBFiniteRangeOutcome(outcome) { return false }
         if let acknowledged {
             guard PhysicalTransportAdmission.preserves(outcome, previous: acknowledged) else { return false }
             if acknowledged.state != "applying" {

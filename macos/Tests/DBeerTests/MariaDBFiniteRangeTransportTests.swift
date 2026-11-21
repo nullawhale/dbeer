@@ -12,26 +12,28 @@ struct MariaDBFiniteRangeTransportTests {
         let validReplies: [Entry]
     }
 
-    private func replies() throws -> (inspect: StructurePhysicalReply, plan: StructurePhysicalReply, apply: StructurePhysicalReply) {
+    private func replies(operation: String) throws -> (inspect: StructurePhysicalReply, plan: StructurePhysicalReply, apply: StructurePhysicalReply) {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("protocol/fixtures/table-structure-physical-v1.json"))
         let items = try JSONDecoder().decode(Fixture.self, from: data).validReplies.compactMap(\.structure.physical)
         return (
-            try #require(items.first { $0.inspection?.operations.contains(structureMariaDBFiniteRangeCreateOperation) == true }),
-            try #require(items.first { $0.plan?.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation }),
-            try #require(items.first { $0.outcome != nil && $0.draft?.intent.kind == structureMariaDBFiniteRangeCreateOperation })
+            try #require(items.first { $0.inspection?.operations.contains(operation) == true }),
+            try #require(items.first { $0.plan?.draft.intent.kind == operation }),
+            try #require(items.first { $0.outcome != nil && $0.draft?.intent.kind == operation })
         )
     }
 
     private func peer(hello: Bool = true, owner: Bool = true, unsolicited: Bool = false, replacedPlan: Bool = false,
-                      changedResult: Bool = false, lost: Bool = false) throws -> (BackendClient, StructurePhysicalDraft) {
-        let fixture = try replies()
+                      changedResult: Bool = false, lost: Bool = false, remove: Bool = false) throws -> (BackendClient, StructurePhysicalDraft) {
+        let operation = remove ? structureMariaDBFiniteRangeRemoveOperation : structureMariaDBFiniteRangeCreateOperation
+        let capability = remove ? structureMariaDBFiniteRangeRemoveCapability : structureMariaDBFiniteRangeCreateCapability
+        let fixture = try replies(operation: operation)
         let draft = try #require(fixture.plan.draft)
         let fixtureBodies = try [fixture.inspect, fixture.plan, fixture.apply].map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
         let script = """
         import copy,json,sys
-        op='mariaDBFiniteRangeCreate'
-        cap='tableStructureMariaDBFiniteRangeCreateV1'
+        op='\(operation)'
+        cap='\(capability)'
         physical='tableStructurePhysicalV1'
         inspect,plan,result=map(json.loads,sys.argv[1:4])
         route='structure.physical.'
@@ -56,8 +58,8 @@ struct MariaDBFiniteRangeTransportTests {
             if kind==route+'inspect':
                 body=copy.deepcopy(inspect)
                 if not payload.get(op) and not \(unsolicited ? "True" : "False"):
-                    body['inspection']['operations']=['onlineIndex']
-                    body['inspection']['objects'][0].pop('mariaDBFiniteRangeColumn')
+                    body['inspection']['operations']=[] if op.endswith('Remove') else ['onlineIndex']
+                    body['inspection']['objects'][0].pop('mariaDBFiniteRangeColumn',None)
             elif kind==route+'preview':
                 body=copy.deepcopy(plan)
                 if \(replacedPlan ? "True" : "False"): body['plan']['objects'][0]['identity']='f'*64
@@ -106,37 +108,52 @@ struct MariaDBFiniteRangeTransportTests {
               authorization: authorization, structure: .init(physical: payload))
     }
 
-    @Test(arguments: [0, 1, 2])
-    func legacyCapabilityAndOtherEngineCannotOptIn(missing: Int) async throws {
-        let (client, draft) = try peer(hello: missing != 0, owner: missing != 1)
+    private func optIn(_ draft: StructurePhysicalDraft) -> StructurePhysicalRequest {
+        let remove = draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation
+        return .init(mariaDBFiniteRangeCreate: remove ? nil : true, mariaDBFiniteRangeRemove: remove ? true : nil, target: draft.target)
+    }
+
+    @Test(arguments: [0, 1, 2], [false, true])
+    func legacyCapabilityAndOtherEngineCannotOptIn(missing: Int, remove: Bool) async throws {
+        let (client, draft) = try peer(hello: missing != 0, owner: missing != 1, remove: remove)
         try await open(client, engine: missing == 2 ? .mysql : .mariadb)
         let plain = try await client.request(request("inspect", .init(target: draft.target)))
-        #expect(plain.structure?.physical?.inspection?.operations == ["onlineIndex"])
+        #expect(plain.structure?.physical?.inspection?.operations == (remove ? [] : ["onlineIndex"]))
         await #expect(throws: BackendRequestError.invalidCommand) {
-            try await client.request(request("inspect", .init(mariaDBFiniteRangeCreate: true, target: draft.target)))
+            try await client.request(request("inspect", optIn(draft)))
         }
         await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(request("preview", .init(draft: draft))) }
         _ = await client.shutdown()
     }
 
-    @Test func markerMustBeRequestedAndPreviewMustPreserveTheInspectedIdentity() async throws {
-        let (unsolicited, draft) = try peer(unsolicited: true)
+    @Test(arguments: [false, true])
+    func markerMustBeRequestedAndPreviewMustPreserveTheInspectedIdentity(remove: Bool) async throws {
+        let (unsolicited, draft) = try peer(unsolicited: true, remove: remove)
         try await open(unsolicited)
         await #expect(throws: BackendTransportError.self) { try await unsolicited.request(request("inspect", .init(target: draft.target))) }
         _ = await unsolicited.shutdown()
-        let (replaced, finite) = try peer(replacedPlan: true)
+        let (replaced, finite) = try peer(replacedPlan: true, remove: remove)
         try await open(replaced)
         await #expect(throws: BackendRequestError.invalidCommand) { try await replaced.request(request("preview", .init(draft: finite))) }
-        _ = try await replaced.request(request("inspect", .init(mariaDBFiniteRangeCreate: true, target: finite.target)))
+        _ = try await replaced.request(request("inspect", optIn(finite)))
         await #expect(throws: BackendTransportError.self) { try await replaced.request(request("preview", .init(draft: finite))) }
         _ = await replaced.shutdown()
     }
 
     @Test(arguments: [false, true], [false, true])
     func statusPreservesTheOriginalReceipt(lost: Bool, changed: Bool) async throws {
-        let (client, draft) = try peer(changedResult: changed, lost: lost)
+        try await verifyReceipt(lost: lost, changed: changed, remove: false)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func removalRetainsItsReceiptAcrossStatusAndExplicitReconciliation(lost: Bool, changed: Bool) async throws {
+        try await verifyReceipt(lost: lost, changed: changed, remove: true)
+    }
+
+    private func verifyReceipt(lost: Bool, changed: Bool, remove: Bool) async throws {
+        let (client, draft) = try peer(changedResult: changed, lost: lost, remove: remove)
         try await open(client)
-        _ = try await client.request(request("inspect", .init(mariaDBFiniteRangeCreate: true, target: draft.target)))
+        _ = try await client.request(request("inspect", optIn(draft)))
         let reviewed = try await client.request(request("preview", .init(draft: draft)))
         let plan = try #require(reviewed.structure?.physical?.plan)
         let binding = StructureApply(planId: plan.id, digest: plan.digest, executionId: "finite-original")

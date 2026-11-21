@@ -83,6 +83,9 @@ extension ApplicationWorkspace {
             }, supportsFiniteRangeCreateInspection: { session in
                 guard let client = lease.client, service.capabilities.contains(structureMariaDBFiniteRangeCreateCapability) else { return false }
                 return await client.supportsMariaDBFiniteRangeCreate(sessionId: session)
+            }, supportsFiniteRangeRemoveInspection: { session in
+                guard let client = lease.client, service.capabilities.contains(structureMariaDBFiniteRangeRemoveCapability) else { return false }
+                return await client.supportsMariaDBFiniteRangeRemove(sessionId: session)
             },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }

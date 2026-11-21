@@ -16,6 +16,10 @@ func mariaDBDropColumnSQL(b tableedit.Baseline, name string) string {
 }
 
 func (s *Session) acquireMariaDBStandaloneWriteLock(b tableedit.Baseline) error {
+	return s.acquireMariaDBStandaloneTableLock(b.Target, "")
+}
+
+func (s *Session) acquireMariaDBStandaloneTableLock(target tableedit.Target, sharedTables string) error {
 	controls, err := s.work.client.Execute("SELECT @@SESSION.innodb_table_locks,@@GLOBAL.wsrep_provider")
 	if err != nil {
 		return err
@@ -29,8 +33,8 @@ func (s *Session) acquireMariaDBStandaloneWriteLock(b tableedit.Baseline) error 
 	if lockErr != nil || providerErr != nil || locking != "1" || provider != "none" {
 		return &adapter.ConnectionError{Category: "validation", Message: "Removal requires active InnoDB table locking on standalone MariaDB."}
 	}
-	target := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
-	result, err := s.work.client.Execute("LOCK TABLES " + target + " WRITE WAIT 5")
+	qualified := QuoteIdentifier(target.Schema) + "." + QuoteIdentifier(target.Table)
+	result, err := s.work.client.Execute("LOCK TABLES " + qualified + " WRITE" + sharedTables + " WAIT 5")
 	if result != nil {
 		result.Close()
 	}

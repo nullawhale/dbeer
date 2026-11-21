@@ -10,8 +10,11 @@ import Testing
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("protocol/fixtures/table-structure-migrations-v1.json"))
         let fixture = try JSONDecoder().decode(Fixture.self, from: data)
-        #expect(fixture.valid.count == 6)
+        #expect(fixture.valid.count == 8)
         for command in fixture.valid { #expect(command.structure.migration?.valid(for: command.type) == true) }
+        let ordinary = try #require(fixture.valid.compactMap { $0.structure.migration?.draft }.first { $0.wantsMariaDBOrdinaryMigration && $0.objects.count == 2 })
+        #expect(ordinary.objects.allSatisfy { $0.draft.mariaDBOrdinaryMigration?.admits($0.target) == true })
+        #expect(ordinary.objects[1].after == ["append"])
         for raw in fixture.invalid {
             let data = Data(raw.utf8)
             var accepted = false

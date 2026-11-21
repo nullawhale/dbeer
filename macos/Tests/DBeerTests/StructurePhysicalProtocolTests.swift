@@ -49,6 +49,44 @@ import Testing
             if let reply = try? JSONDecoder().decode(Reply.self, from: Data(raw.utf8)) { #expect(!reply.structure.valid(for: reply.type), "Invalid physical reply fixture \(index) was admitted") }
         }
     }
+    @Test func mariaDBFiniteRangeRemovalBindsOriginalLayoutExactSQLAndEffect() throws {
+        let replies = try fixture().validReplies.compactMap(\.structure.physical)
+        let op = structureMariaDBFiniteRangeRemoveOperation
+        let reviewed = try #require(replies.first { $0.plan?.draft.intent.kind == op })
+        let plan = try #require(reviewed.plan)
+        let preview = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(reviewed, command: preview)
+        #expect(plan.draft.valid(for: .mariadb) && !plan.draft.valid(for: .mysql) && !plan.draft.valid(for: .postgresql))
+        for sql in [plan.sql[0].replacingOccurrences(of: "COPY", with: "INPLACE"),
+                    plan.sql[0].replacingOccurrences(of: "EXCLUSIVE REMOVE", with: "EXCLUSIVE, REMOVE"),
+                    plan.sql[0].replacingOccurrences(of: "`finite_ranges`", with: "`other`")] {
+            var altered = plan
+            altered.sql = [sql]
+            #expect(throws: BackendTransportError.self) {
+                try PhysicalTransportAdmission.validate(.init(draft: altered.draft, plan: altered), command: preview)
+            }
+        }
+        var altered = plan
+        altered.consequences[0].message = "Removes the partition."
+        #expect(!altered.matchesMariaDBFiniteRangeRemove)
+        let inspection = try #require(replies.first { $0.inspection?.operations.contains(op) == true })
+        var inspect = BackendCommand(type: "structure.physical.inspect", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(mariaDBFiniteRangeCreate: true, target: plan.draft.target)))
+        #expect(throws: BackendTransportError.self) { try PhysicalTransportAdmission.validate(inspection, command: inspect) }
+        inspect.structure?.physical?.mariaDBFiniteRangeRemove = true
+        try PhysicalTransportAdmission.validate(inspection, command: inspect)
+        var forged = try #require(inspection.inspection)
+        forged.objects[0].partitions[1].description = "MAXVALUE"
+        #expect(throws: BackendTransportError.self) {
+            try PhysicalTransportAdmission.validate(.init(inspection: forged), command: inspect)
+        }
+        let applied = try #require(replies.first { $0.draft?.intent.kind == op && $0.outcome != nil })
+        var outcome = try #require(applied.outcome)
+        #expect(PhysicalTransportAdmission.matches(outcome, plan: plan))
+        outcome.observed?[0].identity = plan.objects[0].identity
+        #expect(!PhysicalTransportAdmission.matches(outcome, plan: plan))
+    }
     @Test func mariaDBRangeTailAdmitsOnlyTheExactReviewedNativeStatement() throws {
         let f = try fixture()
         let physical = try #require(f.validReplies.compactMap(\.structure.physical).first { $0.plan?.draft.intent.kind == structureMariaDBRangeTailOperation })

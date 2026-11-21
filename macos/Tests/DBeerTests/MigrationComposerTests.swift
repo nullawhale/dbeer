@@ -111,6 +111,55 @@ struct MigrationComposerTests {
         #expect(!plan.valid)
     }
 
+    @Test func ordinaryMariaDBPlanRequiresExactUnitsOriginalTargetAndReviewedOrder() throws {
+        var draft = migrationFixtureDraft()
+        var append = draft.objects[0].draft
+        append.columns[0].default = .init(kind: "null")
+        let rename = StructureDraft(columns: [], renameTable: "renamed", authoringVersion: 2)
+        let source = draft.objects[1].target
+        let vacant = StructureTarget(schema: source.schema, table: "renamed", create: true)
+        draft.objects[0].draft = append
+        draft.objects[1].draft = rename
+        #expect(!append.isMariaDBMigrationUnit(schema: source.schema))
+        #expect(!rename.isMariaDBMigrationUnit(schema: source.schema, supportingIndexAllowed: true))
+        #expect(append.isMariaDBMigrationUnit(schema: source.schema, ordinaryTarget: draft.objects[0].target))
+        #expect(rename.isMariaDBMigrationUnit(schema: source.schema, ordinaryTarget: source))
+        var plan = migrationFixturePlan(draft)
+        plan.engine = "mariadb"
+        for index in plan.baselines.indices { plan.baselines[index].engine = "mariadb" }
+        var missing = plan.baselines[0]
+        missing.id = "missing"
+        missing.target = vacant
+        plan.baselines.append(missing)
+        for index in plan.steps.indices {
+            let before = plan.steps[index].before[0]
+            let after = plan.steps[index].after[0]
+            plan.steps[index].before.append(.init(target: vacant, initialFingerprint: before.initialFingerprint, identityDigest: before.identityDigest, afterSteps: before.afterSteps))
+            plan.steps[index].after.append(.init(target: vacant, initialFingerprint: after.initialFingerprint, identityDigest: after.identityDigest, afterSteps: after.afterSteps))
+        }
+        plan.steps[0].sql = ["SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `public`.`first` ADD COLUMN `added` INT DEFAULT NULL, ALGORITHM=INSTANT, LOCK=NONE;"]
+        plan.steps[1].sql = ["SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `public`.`second` RENAME TO `public`.`renamed`, ALGORITHM=INSTANT, LOCK=EXCLUSIVE;"]
+        #expect(plan.valid)
+        #expect(plan.steps.map(\.matchesMariaDBOrdinaryMigration) == [true, true])
+
+        var mismatch = plan
+        mismatch.steps[1].sql[0] = mismatch.steps[1].sql[0].replacingOccurrences(of: "INSTANT", with: "COPY")
+        #expect(!mismatch.valid)
+        mismatch = plan
+        mismatch.steps[1].before[2].target.create = false
+        #expect(!mismatch.valid)
+        mismatch = plan
+        mismatch.steps.removeLast()
+        #expect(!mismatch.valid)
+        mismatch = plan
+        mismatch.draft.objects[0].after = ["second"]
+        mismatch.draft.objects[1].after = []
+        #expect(!mismatch.valid)
+        let portable = try MigrationDraftDocument(draft: draft).encoded()
+        #expect(try MigrationDraftDocument.decode(portable).draft == draft)
+        #expect(!portable.contains("INSTANT") && !portable.contains("digest") && !portable.contains("authorization"))
+    }
+
     @Test func exactReviewAndPartialEvidenceRequireExplicitReconcileAndRetainedIntentReview() async throws {
         let backend = MigrationModelBackend(), model = backend.model()
         model.draft = migrationFixtureDraft()

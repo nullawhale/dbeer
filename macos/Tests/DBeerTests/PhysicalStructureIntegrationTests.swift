@@ -213,7 +213,10 @@ struct PhysicalStructureIntegrationTests {
             let model = try f.open(table)
             #expect(!model.operationKinds.contains(structureMariaDBRangeTailOperation))
             await model.inspect()
-            try #require(model.error == nil && model.operationKinds == [structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation, structureMariaDBRangeTailSplitOperation])
+            try #require(model.error == nil && model.operationKinds == [
+                structureMariaDBRangeTailOperation, structureMariaDBRangeTailDropOperation,
+                structureMariaDBRangeTailSplitOperation, structureMariaDBFiniteRangeRemoveOperation
+            ])
             #expect(model.objects.first?.partitions.map(\.description) == ["-10", "20"])
             model.intent = .init(kind: structureMariaDBRangeTailOperation, definitions: [
                 .init(name: "p_tail", bound: .init(kind: "range", to: [.init(kind: "integer", value: "20")]))
@@ -376,6 +379,56 @@ struct PhysicalStructureIntegrationTests {
             #expect(f.rows == [["-12", "00FF"]])
             try await f.run("SELECT id,HEX(payload) FROM \(table) PARTITION (p_high) ORDER BY id")
             #expect(f.rows == [["-10", ""], ["19", nil]])
+            await model.checkStatus()
+            #expect(model.error == nil && model.report == report && !model.canApply)
+            await model.reconcile()
+            #expect(model.error == nil && model.report == report)
+            #expect(try PhysicalStructureReport.decode(report.encoded()) == report)
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedFiniteRangeRemovalKeepsRowsAndExactReceipt() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("maria_range_remove")
+            try await f.run("CREATE TABLE \(table)(id BIGINT PRIMARY KEY, payload VARBINARY(8), KEY keep_payload(payload)) ENGINE=InnoDB PARTITION BY RANGE(id) (PARTITION p_low VALUES LESS THAN(0), PARTITION p_high VALUES LESS THAN(20))")
+            try await f.run("INSERT INTO \(table) VALUES (-12,X'00FF'),(0,X''),(19,NULL)")
+            try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
+            let exact = try #require(f.rows)
+            let model = try f.open(table)
+            let operation = structureMariaDBFiniteRangeRemoveOperation
+            model.intent = PhysicalStructureModel.emptyIntent(operation, engine: .mariadb, schema: f.schema)
+            #expect(model.intent.valid && !model.canPreview && !model.operationKinds.contains(operation))
+            await model.inspect()
+            let source = try #require(model.objects.first)
+            try #require(model.error == nil && model.operationKinds.contains(operation) && model.canPreview)
+            #expect(!model.operationKinds.contains("removePartitioning"))
+            #expect(source.partitions.map(\.description) == ["0", "20"])
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reviewed finite RANGE removal"))
+            #expect(plan.matchesMariaDBFiniteRangeRemove)
+            f.decisions.approve = false
+            await model.apply()
+            #expect(model.report == nil && model.preview == plan)
+            let disclosure = try #require(f.decisions.reviews.last?.generatedPreview)
+            #expect(disclosure.contains("ALGORITHM=COPY, LOCK=EXCLUSIVE REMOVE PARTITIONING;"))
+            #expect(disclosure.contains("removes the final exclusive key cutoff"))
+            f.decisions.approve = true
+            await model.apply()
+            let report = try #require(model.report, Comment(rawValue: model.error ?? "Missing original removal receipt"))
+            try #require(report.serverEvidence && report.outcome.state == "applied" && report.outcome.reconciled)
+            let unpartitioned = try #require(report.outcome.observed?.first)
+            #expect(unpartitioned.identity != source.identity && unpartitioned.partitions.isEmpty)
+            #expect(unpartitioned.indexes == source.indexes)
+            try await f.run("SELECT id,HEX(payload) FROM \(table) ORDER BY id")
+            #expect(f.rows == exact)
+            try await f.run("INSERT INTO \(table) VALUES (20,NULL)")
             await model.checkStatus()
             #expect(model.error == nil && model.report == report && !model.canApply)
             await model.reconcile()

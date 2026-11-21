@@ -64,6 +64,7 @@ extension ApplicationWorkspace {
             }, bindingIsCurrent: current, operationsAllowed: { [weak self] in self?.canStartTableStructure(profile.id) == true },
             helperIsClosed: { guard let client = lease.client else { return false }; return await client.hasExited() },
             allowsMariaDBSupportingIndex: service.capabilities.contains(structureMariaDBSupportingIndexMigrationCapability),
+            allowsMariaDBOrdinaryMigration: service.capabilities.contains(structureMariaDBOrdinaryMigrationCapability),
             changed: { [weak self] report in self?.recordMigrationOutcome(profile.id, report: report) })
     }
     func closeMigration() async {

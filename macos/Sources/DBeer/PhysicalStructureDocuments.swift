@@ -28,7 +28,11 @@ struct PhysicalStructureIntentDocument: Codable, Equatable, Sendable {
 /// Historical plan IDs and fingerprints are evidence; importing never registers a live owner.
 extension PhysicalStructureReport {
     static let maximumBytes = 8 * 1_048_576
-    var valid: Bool { version == 1 && plan.valid && PhysicalTransportAdmission.matches(outcome, plan: plan) }
+    var valid: Bool {
+        guard version == 1, plan.valid else { return false }
+        if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation && !plan.matchesMariaDBFiniteRangeRemove { return false }
+        return PhysicalTransportAdmission.matches(outcome, plan: plan)
+    }
     func encoded() throws -> String {
         guard valid else { throw StructureDraftFileError.invalidDocument }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

@@ -3,6 +3,61 @@
   "valid": [
     {
       "type": "structure.migration.preview",
+      "requestId": "ordinary-request",
+      "sessionId": "dedicated",
+      "queryId": "query",
+      "structure": {
+        "migration": {
+          "draft": {
+            "version": 1,
+            "objects": [
+              {
+                "id": "append",
+                "target": {
+                  "schema": "fixture",
+                  "table": "existing",
+                  "create": false
+                },
+                "draft": {
+                  "columns": [
+                    {
+                      "name": "added",
+                      "type": {
+                        "kind": "bigint"
+                      },
+                      "nullable": true,
+                      "default": {
+                        "kind": "null"
+                      }
+                    }
+                  ]
+                },
+                "after": []
+              },
+              {
+                "id": "rename",
+                "target": {
+                  "schema": "fixture",
+                  "table": "prior",
+                  "create": false
+                },
+                "draft": {
+                  "columns": [],
+                  "renameTable": "renamed",
+                  "authoringVersion": 2
+                },
+                "after": [
+                  "append"
+                ]
+              }
+            ],
+            "repairs": []
+          }
+        }
+      }
+    },
+    {
+      "type": "structure.migration.preview",
       "requestId": "request",
       "sessionId": "dedicated",
       "queryId": "query",

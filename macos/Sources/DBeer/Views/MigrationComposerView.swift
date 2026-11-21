@@ -64,7 +64,8 @@ struct MigrationComposerView: View {
             repairSchema.wrappedValue = initialTarget.schema
         }
         .sheet(item: Binding(get: { model.objectEditor }, set: { if $0 == nil { model.cancelObjectEditor() } })) { editor in
-            MigrationObjectIntentView(editor: editor, usesMariaDBScope: model.usesMariaDBScope, stage: model.stageObject, cancel: model.cancelObjectEditor)
+            MigrationObjectIntentView(editor: editor, usesMariaDBScope: model.usesMariaDBScope,
+                allowsMariaDBOrdinaryMigration: model.allowsMariaDBOrdinaryMigration, stage: model.stageObject, cancel: model.cancelObjectEditor)
         }
         .confirmationDialog("Close this migration composer? Save portable intent and execution reports if they are needed after this workspace session.", isPresented: confirmClose.projectedValue) {
             Button("Close", role: .destructive, action: close)
@@ -230,10 +231,17 @@ struct MigrationComposerView: View {
 private struct MigrationObjectIntentView: View {
     @ObservedObject var editor: TableStructureEditorModel
     let usesMariaDBScope: Bool
+    let allowsMariaDBOrdinaryMigration: Bool
     let stage: () -> Void
     let cancel: () -> Void
     private var columnName = SwiftUI.State(initialValue: "")
     private var newName = SwiftUI.State(initialValue: "")
+    private var mariaDBOperation = SwiftUI.State(initialValue: MariaDBOperation.renameColumn)
+    private var mariaDBColumnType = SwiftUI.State(initialValue: "integer")
+
+    private enum MariaDBOperation: Hashable {
+        case renameColumn, appendColumn, renameTable
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -244,8 +252,7 @@ private struct MigrationObjectIntentView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let baseline = editor.baseline { DisclosureGroup("Loaded current structure") { TableStructureBaselineDetails(baseline: baseline) } }
                     if usesMariaDBScope {
-                        TextField("Existing column name", text: columnName.projectedValue).textFieldStyle(.roundedBorder)
-                        TextField("New column name", text: newName.projectedValue).textFieldStyle(.roundedBorder)
+                        mariaDBFields
                     } else {
                         TableStructureDraftFields(model: editor, allowCrossDatabase: true)
                     }
@@ -256,24 +263,72 @@ private struct MigrationObjectIntentView: View {
                 Spacer()
                 Button("Cancel", action: cancel).controlHover().keyboardShortcut(.cancelAction)
                 Button("Stage Object Intent") {
-                    if usesMariaDBScope {
-                        editor.draft = .init(columns: [], changes: [.init(name: columnName.wrappedValue, renameTo: newName.wrappedValue)], authoringVersion: 2)
-                    }
+                    if let draft = mariaDBDraft, usesMariaDBScope { editor.draft = draft }
                     stage()
-                }.controlHover().disabled(usesMariaDBScope && !canStageRename)
+                }.controlHover().disabled(usesMariaDBScope && mariaDBDraft == nil)
             }
         }.padding(20).frame(width: 850).interactiveDismissDisabled()
             .onAppear {
-                if usesMariaDBScope, let change = editor.draft.changes?.first {
-                    columnName.wrappedValue = change.name
-                    newName.wrappedValue = change.renameTo ?? ""
-                }
+                if usesMariaDBScope { restoreMariaDBFields() }
             }
     }
-    private var canStageRename: Bool {
-        StructureTarget.identifier(newName.wrappedValue) &&
-            !StructureTarget.sameIdentifier(columnName.wrappedValue, newName.wrappedValue) &&
-            editor.baseline?.columns.contains { StructureTarget.sameIdentifier(columnName.wrappedValue, $0.name) } == true
+    @ViewBuilder
+    private var mariaDBFields: some View {
+        if allowsMariaDBOrdinaryMigration {
+            Picker("Operation", selection: mariaDBOperation.projectedValue) {
+                Text("Rename Column").tag(MariaDBOperation.renameColumn)
+                Text("Append Nullable Column").tag(MariaDBOperation.appendColumn)
+                Text("Rename Table").tag(MariaDBOperation.renameTable)
+            }.controlHover()
+        }
+        switch mariaDBOperation.wrappedValue {
+        case .renameColumn:
+            TextField("Existing column name", text: columnName.projectedValue).textFieldStyle(.roundedBorder)
+            TextField("New column name", text: newName.projectedValue).textFieldStyle(.roundedBorder)
+        case .appendColumn:
+            TextField("New column name", text: newName.projectedValue).textFieldStyle(.roundedBorder)
+            Picker("Data type", selection: mariaDBColumnType.projectedValue) {
+                Text("INT").tag("integer")
+                Text("BIGINT").tag("bigint")
+            }.controlHover()
+        case .renameTable:
+            TextField("New table name", text: newName.projectedValue).textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private var mariaDBDraft: StructureDraft? {
+        let new = newName.wrappedValue
+        let draft: StructureDraft
+        switch mariaDBOperation.wrappedValue {
+        case .renameColumn:
+            let current = columnName.wrappedValue
+            guard StructureTarget.identifier(new), !StructureTarget.sameIdentifier(current, new),
+                  editor.baseline?.columns.contains(where: { StructureTarget.sameIdentifier(current, $0.name) }) == true else { return nil }
+            return .init(columns: [], changes: [.init(name: current, renameTo: new)], authoringVersion: 2)
+        case .appendColumn:
+            guard editor.baseline?.columns.contains(where: { $0.name.lowercased() == new.lowercased() }) == false else { return nil }
+            draft = .init(columns: [.init(name: new, type: .init(kind: mariaDBColumnType.wrappedValue), nullable: true, default: .init(kind: "null"))])
+        case .renameTable:
+            draft = .init(columns: [], renameTable: new, authoringVersion: 2)
+        }
+        return allowsMariaDBOrdinaryMigration && draft.mariaDBOrdinaryMigration?.admits(editor.target) == true ? draft : nil
+    }
+
+    private func restoreMariaDBFields() {
+        if allowsMariaDBOrdinaryMigration, let intent = editor.draft.mariaDBOrdinaryMigration {
+            switch intent {
+            case .append(let column):
+                mariaDBOperation.wrappedValue = .appendColumn
+                mariaDBColumnType.wrappedValue = column.type.kind
+                newName.wrappedValue = column.name
+            case .rename(let name):
+                mariaDBOperation.wrappedValue = .renameTable
+                newName.wrappedValue = name
+            }
+        } else if let change = editor.draft.changes?.first {
+            columnName.wrappedValue = change.name
+            newName.wrappedValue = change.renameTo ?? ""
+        }
     }
 }
 

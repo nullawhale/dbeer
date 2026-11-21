@@ -124,7 +124,17 @@ under an exclusive table lock (up to 100,000 rows and 32 MiB of retained values)
 before and after removing the column with `ALGORITHM=INSTANT, LOCK=NONE`.
 The Migration Composer can review
 selected same-schema foreign-key repairs around a column rename on existing
-ordinary InnoDB tables. It requires retained supporting indexes. MariaDB commits
+ordinary InnoDB tables. It requires retained supporting indexes.
+
+For independent ordinary InnoDB objects, Migration Composer can review one
+nullable INT or BIGINT append and a separately authored table rename in order.
+The append uses INSTANT with native write locking and checks retained data and
+the original dictionary identity. Rename requires no table- or column-specific
+grants on either name and verifies the same table identity and rows after
+locking the destination. A previously acknowledged append keeps its own receipt
+if a later rename cannot be performed.
+
+MariaDB commits
 each statement independently. The composer retains acknowledgements and stops
 before the next step if the new source or related metadata differs from the
 reviewed transition.

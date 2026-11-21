@@ -42,7 +42,8 @@ func TestMariaDBFiniteRangeNormalManagerLive(t *testing.T) {
 		t.Helper()
 		submit(t, manager, protocol.Command{Type: "connect", RequestID: tableedit.Token(), Connection: &settings})
 		r := receive(t, manager)
-		if r.Type != "connect.result" || !slices.Contains(r.Capabilities, protocol.StructureMariaDBFiniteRangeCreateCapability) {
+		if r.Type != "connect.result" || !slices.Contains(r.Capabilities, protocol.StructureMariaDBFiniteRangeCreateCapability) ||
+			!slices.Contains(r.Capabilities, protocol.StructureMariaDBFiniteRangeRemoveCapability) {
 			t.Fatal("missing scoped finite RANGE capability")
 		}
 		return r.SessionID
@@ -136,7 +137,8 @@ func TestMariaDBFiniteRangeNormalManagerLive(t *testing.T) {
 	if outcome.State != "applied" || outcome.ExecutionID != invocation.ExecutionID || outcome.PlanID != invocation.PlanID ||
 		!outcome.Reconciled || len(outcome.Observed) != 1 || outcome.Observed[0].Identity == source.Identity ||
 		len(outcome.Observed[0].Partitions) != 2 || outcome.Observed[0].MariaDBFiniteRangeColumn != "" {
-		t.Fatal("acknowledgement or exact lock-held result was not retained")
+		t.Fatalf("acknowledgement or exact lock-held result was not retained: state=%s steps=%+v reconciled=%t objects=%d refresh=%q",
+			outcome.State, outcome.Steps, outcome.Reconciled, len(outcome.Observed), outcome.RefreshError)
 	}
 	if r := run(owner, request); r.Type != "error" || r.Category != "policy" {
 		t.Fatal("finite RANGE confirmation was replayable")
@@ -145,6 +147,69 @@ func TestMariaDBFiniteRangeNormalManagerLive(t *testing.T) {
 		r := run(owner, physical(kind, tableedit.PhysicalRequest{}))
 		if r.Structure == nil || !reflect.DeepEqual(r.Structure.Physical.Outcome, outcome) {
 			t.Fatal("original owner lost its lock-held receipt")
+		}
+	}
+
+	remove := tableedit.PhysicalDraft{Version: 1, Target: target, Intent: tableedit.PhysicalIntent{Kind: tableedit.MariaDBFiniteRangeRemoveOperation}}
+	removePreview := physical("preview", tableedit.PhysicalRequest{Draft: &remove})
+	legacyTail := run(owner, physical("inspect", tableedit.PhysicalRequest{Target: &target, MariaDBRangeTail: &opt}))
+	if legacyTail.Structure == nil || legacyTail.Structure.Physical.Inspection == nil ||
+		!slices.Equal(legacyTail.Structure.Physical.Inspection.Operations, []string{tableedit.MariaDBRangeTailOperation}) {
+		t.Fatal("legacy RANGE inspection leaked the new removal")
+	}
+	if r := run(owner, removePreview); r.Type != "error" {
+		t.Fatal("legacy RANGE inspection granted native inverse authority")
+	}
+	allScopes.Target, allScopes.MariaDBFiniteRangeRemove = &target, &opt
+	reverse := run(owner, physical("inspect", allScopes))
+	if reverse.Structure == nil || reverse.Structure.Physical.Inspection == nil || !slices.Equal(reverse.Structure.Physical.Inspection.Operations, []string{
+		tableedit.MariaDBRangeTailOperation, tableedit.MariaDBRangeTailDropOperation, tableedit.MariaDBRangeTailSplitOperation, tableedit.MariaDBFiniteRangeRemoveOperation,
+	}) {
+		t.Fatal("combined inspection omitted native inverse or changed a tail scope")
+	}
+	partitioned := reverse.Structure.Physical.Inspection.Objects[0]
+	if partitioned.Identity != outcome.Observed[0].Identity || partitioned.Fingerprint != outcome.Observed[0].Fingerprint {
+		t.Fatal("scoped removal did not capture the partitioned dictionary lineage")
+	}
+	if r := run(other, removePreview); r.Type != "error" {
+		t.Fatal("finite RANGE removal inspection crossed native owners")
+	}
+	reviewed = run(owner, removePreview)
+	if reviewed.Structure == nil || reviewed.Structure.Physical.Plan == nil {
+		t.Fatal("scoped native removal review unavailable")
+	}
+	plan = reviewed.Structure.Physical.Plan
+	if len(plan.Objects) != 1 || plan.Objects[0].Identity != partitioned.Identity || len(plan.SQL) != 1 ||
+		plan.SQL[0] != "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE "+q+" ALGORITHM=COPY, LOCK=EXCLUSIVE REMOVE PARTITIONING;" {
+		t.Fatal("native removal review did not bind its exact inspected target and COPY")
+	}
+	invocation = tableedit.Apply{PlanID: plan.ID, Digest: plan.Digest, ExecutionID: tableedit.Token()}
+	request = physical("apply", tableedit.PhysicalRequest{Apply: &invocation})
+	if r := run(owner, request); r.Type != "error" || r.Category != "policy" {
+		t.Fatal("native removal did not require confirmation")
+	}
+	assessed = run(owner, protocol.Command{Type: "operation.assess", Operations: []protocol.OperationRequest{{Type: "structure.physical.apply", Structure: &invocation}}})
+	if assessed.Assessment == nil || assessed.Assessment.Decision != "confirm" || assessed.Assessment.Authorization == "" {
+		t.Fatal("native removal exact confirmation unavailable")
+	}
+	request.Authorization = assessed.Assessment.Authorization
+	terminal = run(owner, request)
+	if terminal.Structure == nil || terminal.Structure.Physical.Outcome == nil {
+		t.Fatal("native removal receipt unavailable")
+	}
+	outcome = terminal.Structure.Physical.Outcome
+	if outcome.State != "applied" || outcome.ExecutionID != invocation.ExecutionID || outcome.PlanID != invocation.PlanID ||
+		!outcome.Reconciled || len(outcome.Observed) != 1 || outcome.Observed[0].Identity == partitioned.Identity ||
+		len(outcome.Observed[0].Partitions) != 0 {
+		t.Fatal("native removal lost its original acknowledgement or lock-held result")
+	}
+	if r := run(owner, request); r.Type != "error" || r.Category != "policy" {
+		t.Fatal("native inverse was replayable")
+	}
+	for _, kind := range []string{"status", "reconcile"} {
+		r := run(owner, physical(kind, tableedit.PhysicalRequest{}))
+		if r.Structure == nil || !reflect.DeepEqual(r.Structure.Physical.Outcome, outcome) {
+			t.Fatal("exact native removal receipt changed after apply")
 		}
 	}
 }

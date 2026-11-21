@@ -142,6 +142,7 @@ actor BackendClient {
     private var mariaDBNumericRebuildPlans: [String: StructurePlan] = [:]
     private var mariaDBNumericRebuildExecutions: [String: MariaDBTableRebuildReceipt] = [:]
     private var migrationsSupported = false
+    private var mariaDBOrdinaryMigrationSupported = false
     private var mariaDBSupportingIndexMigrationSupported = false
     private var advancedKindsSupported = false
     private var mariaDBRangeAppendSupported = false
@@ -184,6 +185,7 @@ actor BackendClient {
     private var mariaDBStoragePlans: [String: StructurePhysicalPlan] = [:]
     private var mariaDBStorageExecutions: [String: MariaDBStorageConversionReceipt] = [:]
     private var mariaDBFiniteRangeCreateSupported = false
+    private var mariaDBFiniteRangeRemoveSupported = false
     private var mariaDBFiniteRangeLeases: [String: MariaDBFiniteRangeLease] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -398,6 +400,20 @@ actor BackendClient {
         return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
             (retainedStatus || sessionEngines[sessionId] == .mariadb)
     }
+    func supportsMariaDBFiniteRangeRemove(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBFiniteRangeRemoveSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBFiniteRangeRemoveCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
+    private func supportsMariaDBFiniteRangeScope(_ intent: StructurePhysicalIntent, session: String, retained: Bool = false) -> Bool {
+        switch intent.kind {
+        case structureMariaDBFiniteRangeCreateOperation: supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained)
+        case structureMariaDBFiniteRangeRemoveOperation: supportsMariaDBFiniteRangeRemove(sessionId: session, retainedStatus: retained)
+        default: false
+        }
+    }
     func supportsMariaDBRangeTailDrop(sessionId: String, retainedStatus: Bool = false) -> Bool {
         guard mariaDBRangeTailDropSupported else { return false }
         if retainedStatus { return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBRangeTailDropCapability) == true }
@@ -416,6 +432,11 @@ actor BackendClient {
     }
     private func supportsMigrations(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         migrationsSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains(structureMigrationsCapability) == true
+    }
+    private func supportsMariaDBOrdinaryMigration(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBOrdinaryMigrationSupported, let sessionId,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBOrdinaryMigrationCapability) == true else { return false }
+        return retainedStatus || sessionEngines[sessionId] == .mariadb
     }
     private func supportsMariaDBSupportingIndexMigration(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         guard mariaDBSupportingIndexMigrationSupported, let sessionId,
@@ -1055,6 +1076,12 @@ actor BackendClient {
                 if let session = command.sessionId, sessionEngines[session] == .mariadb,
                    command.structure?.migration?.draft?.wantsMariaDBSupportingIndex == true,
                    !supportsMariaDBSupportingIndexMigration(sessionId: session) { throw BackendRequestError.invalidCommand }
+                if let session = command.sessionId, sessionEngines[session] == .mariadb,
+                   let intent = command.structure?.migration?.draft, intent.wantsMariaDBOrdinaryMigration {
+                    guard supportsMariaDBOrdinaryMigration(sessionId: session),
+                          intent.objects.allSatisfy({ !$0.draft.hasMariaDBOrdinaryMigrationIntent ||
+                              $0.draft.mariaDBOrdinaryMigration?.admits($0.target) == true }) else { throw BackendRequestError.invalidCommand }
+                }
             }
             guard !reconstructionSupported || reconstructionOwnerIsKnown(command.sessionId) else { throw BackendRequestError.invalidCommand }
             if requiresReconstruction(command), !supportsReconstruction(command) {
@@ -1355,44 +1382,59 @@ actor BackendClient {
             return
         }
         // Match structure terminals against the original owner before a disconnect retires it.
-        let structureReceipt: StructureReceiptAdmission
         do {
-            structureReceipt = try validateStructureReply(reply, command: command, started: request.started)
+            let structureReceipt = try validateStructureReply(reply, command: command, started: request.started)
+            let terminal = try hydrate(reply, request: request)
+            try completeTerminal(terminal, request: request, structureReceipt: structureReceipt)
+        } catch let error as BackendTransportError {
+            fail(error)
         } catch {
             fail(BackendTransportError(.invalidMessage))
-            return
         }
-        completeTerminal(reply, request: request, structureReceipt: structureReceipt)
     }
 
-    // Keep the larger terminal-processing frame out of nested structure validation.
-    private func completeTerminal(_ reply: BackendMessage, request: Pending, structureReceipt: StructureReceiptAdmission) {
+    // Keep stream hydration, capability updates, and receipt storage in
+    // separate stack frames on the helper reader's cooperative worker.
+    private func completeTerminal(_ reply: BackendMessage, request: Pending, structureReceipt: StructureReceiptAdmission) throws {
+        try validateTerminalTuningAndExplain(reply, request: request)
+        try updateTerminalSession(reply, command: request.command)
+        try validateOwnedTerminalPayload(reply, request: request)
+        retainTerminalStructureReceipts(reply, command: request.command, admission: structureReceipt)
+        pending.removeValue(forKey: reply.requestId)
+        if reply.type == "error" {
+            request.continuation.resume(throwing: BackendRemoteError(reply: reply))
+        } else {
+            request.continuation.resume(returning: reply)
+        }
+    }
+
+    @inline(never)
+    private func validateTerminalTuningAndExplain(_ reply: BackendMessage, request: Pending) throws {
         let command = request.command
         if command.type.hasPrefix("tuning."), reply.type != "error" {
-            guard request.started, let session = command.sessionId, let owner = sessionTuningSupport[session] else { fail(BackendTransportError(.invalidMessage)); return }
-            do { try TuningTransportAdmission.validateReply(reply, command: command, owner: owner) }
-            catch { fail(BackendTransportError(.invalidMessage)); return }
+            guard request.started, let session = command.sessionId, let owner = sessionTuningSupport[session] else { throw BackendTransportError(.invalidMessage) }
+            try TuningTransportAdmission.validateReply(reply, command: command, owner: owner)
         }
         if command.type == "operation.assess", reply.type != "error", let operation = command.operations?.first,
            operation.tuningValidation != nil || operation.tuningSetting != nil {
             guard let assessment = reply.assessment, assessment.operations.count == 1, assessment.operations[0].explain == nil,
-                  ["confirm", "deny"].contains(assessment.decision), let session = command.sessionId else { fail(BackendTransportError(.invalidMessage)); return }
+                  ["confirm", "deny"].contains(assessment.decision), let session = command.sessionId else { throw BackendTransportError(.invalidMessage) }
             if let setting = operation.tuningSetting {
                 guard assessment.decision == "deny" || assessment.operations[0].tuningSetting?.sql == TuningTransportAdmission.settingSQL(setting.valueKiB) &&
-                    assessment.operations[0].tuningSetting?.restoreSQL == TuningTransportAdmission.settingSQL(setting.expectedValueKiB) else { fail(BackendTransportError(.invalidMessage)); return }
-            } else if assessment.operations[0].tuningSetting != nil { fail(BackendTransportError(.invalidMessage)); return }
+                    assessment.operations[0].tuningSetting?.restoreSQL == TuningTransportAdmission.settingSQL(setting.expectedValueKiB) else { throw BackendTransportError(.invalidMessage) }
+            } else if assessment.operations[0].tuningSetting != nil { throw BackendTransportError(.invalidMessage) }
             if let authorization = assessment.authorization { tuningGrants.record(authorization, session: session, operation: operation, assessedGeneration: tuningAssessmentGenerations[command.requestId]) }
         }
         // Validate against the live physical owner before a terminal frame can
         // retire its capabilities or disconnect the tab.
         // A frame cannot choose its validation policy by reporting another engine.
         if let result = reply.explain {
-            guard let session = command.sessionId, let engine = sessionEngines[session] else { fail(BackendTransportError(.invalidMessage)); return }
+            guard let session = command.sessionId, let engine = sessionEngines[session] else { throw BackendTransportError(.invalidMessage) }
             if engine == .mariadb || result.support.dml != nil || result.support.engine == .mariadb {
                 guard let owner = sessionExplainDMLSupport[session], result.support == owner,
                       ExplainDMLAdmission.validOwner(support: owner, engine: engine,
                         capabilities: sessionCapabilities[session] ?? [], helperSupports: explainDMLSupported) else {
-                    fail(BackendTransportError(.invalidMessage)); return
+                    throw BackendTransportError(.invalidMessage)
                 }
             }
         }
@@ -1413,25 +1455,25 @@ actor BackendClient {
                   ExplainDMLAdmission.accepts(outcome, request: requested, support: owner,
                     transactionStatus: reply.transactionStatus, connected: reply.connected, sqlCompleted: reply.sqlCompleted,
                     outcomeUnknown: reply.outcomeUnknown, sqlNotExecuted: reply.sqlNotExecuted),
-                  outcome.execution == "notExecuted" || request.started else { fail(BackendTransportError(.invalidMessage)); return }
+                  outcome.execution == "notExecuted" || request.started else { throw BackendTransportError(.invalidMessage) }
         }
         if command.type == "explain.run", reply.type == "explain.result" {
             guard request.started, let result = reply.explain, result.mode == command.explain?.mode else {
-                fail(BackendTransportError(.invalidMessage)); return
+                throw BackendTransportError(.invalidMessage)
             }
             if command.explain?.options != nil || result.options != nil || (result.format != nil && result.support.engine != .mariadb) || result.support.notices != nil {
                 guard let session = command.sessionId, let owner = sessionExplainOptionSupport[session], result.support == owner,
                       ExplainOptionsAdmission.validOwner(support: owner, engine: result.support.engine,
                         capabilities: sessionCapabilities[session] ?? [], helperSupports: explainOptionsSupported),
                       result.options == command.explain?.options else {
-                    fail(BackendTransportError(.invalidMessage)); return
+                    throw BackendTransportError(.invalidMessage)
                 }
             }
             if result.advancedMetrics != nil || result.nodes.contains(where: { $0.advancedMetrics != nil }) {
                 guard let session = command.sessionId, let owner = sessionExplainMetricsSupport[session], result.support == owner,
                       ExplainMetricsAdmission.validOwner(support: owner, engine: result.support.engine,
                         capabilities: sessionCapabilities[session] ?? [], helperSupports: explainMetricsSupported) else {
-                    fail(BackendTransportError(.invalidMessage)); return
+                    throw BackendTransportError(.invalidMessage)
                 }
             }
             let owner = command.sessionId.flatMap { sessionDiagnosticSupport[$0] }
@@ -1440,26 +1482,26 @@ actor BackendClient {
                       sessionCapabilities[session]?.contains("engineDiagnosticsV1") == true,
                       let owner, owner.engine == result.support.engine,
                       owner.diagnosticModel == result.engineDiagnostic?.kind,
-                      reply.transactionStatus == .unsupported else { fail(BackendTransportError(.invalidMessage)); return }
+                      reply.transactionStatus == .unsupported else { throw BackendTransportError(.invalidMessage) }
             }
         }
         if command.type == "operation.assess", let operations = command.operations, let assessment = reply.assessment {
-            guard zip(operations, assessment.operations).allSatisfy({ $0.0.tuningSetting != nil || $0.1.tuningSetting == nil }) else { fail(BackendTransportError(.invalidMessage)); return }
+            guard zip(operations, assessment.operations).allSatisfy({ $0.0.tuningSetting != nil || $0.1.tuningSetting == nil }) else { throw BackendTransportError(.invalidMessage) }
             for (operation, assessed) in zip(operations, assessment.operations) {
                 guard let requested = operation.explain, let preview = assessed.explain else { continue }
-                guard let session = command.sessionId, let engine = sessionEngines[session] else { fail(BackendTransportError(.invalidMessage)); return }
+                guard let session = command.sessionId, let engine = sessionEngines[session] else { throw BackendTransportError(.invalidMessage) }
                 if engine == .mariadb || requested.writeIntent != nil || preview.dml != nil || preview.support.dml != nil || preview.support.engine == .mariadb {
                     guard let owner = sessionExplainDMLSupport[session], preview.support == owner,
                           ExplainDMLAdmission.validOwner(support: owner, engine: engine,
                             capabilities: sessionCapabilities[session] ?? [], helperSupports: explainDMLSupported),
-                          requested.writeIntent == nil || preview.dml != nil else { fail(BackendTransportError(.invalidMessage)); return }
+                          requested.writeIntent == nil || preview.dml != nil else { throw BackendTransportError(.invalidMessage) }
                 }
                 if requested.options != nil || preview.options != nil || (preview.format != nil && preview.support.engine != .mariadb) || preview.support.notices != nil {
                     guard let session = command.sessionId, let owner = sessionExplainOptionSupport[session], preview.support == owner,
                           ExplainOptionsAdmission.validOwner(support: owner, engine: preview.support.engine,
                             capabilities: sessionCapabilities[session] ?? [], helperSupports: explainOptionsSupported),
                           preview.options == requested.options else {
-                        fail(BackendTransportError(.invalidMessage)); return
+                        throw BackendTransportError(.invalidMessage)
                     }
                 }
             }
@@ -1473,6 +1515,10 @@ actor BackendClient {
                 explainDMLGrants[authorization] = ExplainDMLGrant(session: session, request: binding, target: target)
             }
         }
+    }
+
+    @inline(never)
+    private func updateTerminalSession(_ reply: BackendMessage, command: BackendCommand) throws {
         // The original frame has already validated optional product metadata.
         // Native SwiftUI helpers remain compatible without GPUI product pairing.
         if reply.type == "hello.ack" {
@@ -1521,6 +1567,7 @@ actor BackendClient {
             mariaDBNumericReorderSupported = reply.capabilities?.contains(structureMariaDBNumericReorderCapability) == true
             mariaDBNumericRebuildSupported = reply.capabilities?.contains(structureMariaDBNumericRebuildCapability) == true
             migrationsSupported = reply.capabilities?.contains(structureMigrationsCapability) == true
+            mariaDBOrdinaryMigrationSupported = reply.capabilities?.contains(structureMariaDBOrdinaryMigrationCapability) == true
             mariaDBSupportingIndexMigrationSupported = reply.capabilities?.contains(structureMariaDBSupportingIndexMigrationCapability) == true
             physicalStructureSupported = reply.capabilities?.contains(structurePhysicalCapability) == true
             mariaDBRangeTailSupported = reply.capabilities?.contains(structureMariaDBRangeTailCapability) == true
@@ -1528,6 +1575,7 @@ actor BackendClient {
             mariaDBRangeTailSplitSupported = reply.capabilities?.contains(structureMariaDBRangeTailSplitCapability) == true
             mariaDBStorageConversionSupported = reply.capabilities?.contains(structureMariaDBStorageConversionCapability) == true
             mariaDBFiniteRangeCreateSupported = reply.capabilities?.contains(structureMariaDBFiniteRangeCreateCapability) == true
+            mariaDBFiniteRangeRemoveSupported = reply.capabilities?.contains(structureMariaDBFiniteRangeRemoveCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -1569,6 +1617,10 @@ actor BackendClient {
             if mariaDBStoredAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                 capabilities.contains(structureMariaDBStoredAppendCapability) {
                 structureCapabilities.insert(structureMariaDBStoredAppendCapability)
+            }
+            if mariaDBOrdinaryMigrationSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBOrdinaryMigrationCapability) {
+                structureCapabilities.insert(structureMariaDBOrdinaryMigrationCapability)
             }
             if mariaDBSupportingIndexMigrationSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                 capabilities.contains(structureMariaDBSupportingIndexMigrationCapability) {
@@ -1622,6 +1674,10 @@ actor BackendClient {
                capabilities.contains(structureMariaDBFiniteRangeCreateCapability) {
                 structureCapabilities.insert(structureMariaDBFiniteRangeCreateCapability)
             }
+            if mariaDBFiniteRangeRemoveSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+               capabilities.contains(structureMariaDBFiniteRangeRemoveCapability) {
+                structureCapabilities.insert(structureMariaDBFiniteRangeRemoveCapability)
+            }
             if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
             else { retainedStructureCapabilities.removeValue(forKey: session) }
             if reply.transactionStatus == .unsupported, let support = reply.explainSupport, support.engine.hasEngineDiagnostics {
@@ -1667,55 +1723,58 @@ actor BackendClient {
             sessionDiagnosticSupport.removeValue(forKey: session)
         }
         if reply.type == "hello.ack", reply.protocolVersion != BackendProtocol.version {
-            fail(BackendTransportError(.incompatibleVersion(reply.protocolVersion ?? -1)))
-            return
+            throw BackendTransportError(.incompatibleVersion(reply.protocolVersion ?? -1))
         }
+    }
+
+    @inline(never)
+    private func validateOwnedTerminalPayload(_ reply: BackendMessage, request: Pending) throws {
+        let command = request.command
         if command.type == "monitor.schema", reply.type == "monitor.schema.result", !request.started {
-            fail(BackendTransportError(.invalidMessage)); return
+            throw BackendTransportError(.invalidMessage)
         }
         if command.type == "monitor.snapshot", reply.type == "monitor.result", !request.started {
-            fail(BackendTransportError(.invalidMessage)); return
+            throw BackendTransportError(.invalidMessage)
         }
-        let terminal: BackendMessage
-        do {
-            if reply.type != "error", command.type.hasPrefix("dbtools.") {
-                guard let request = command.databaseTools, let response = reply.databaseTools,
-                      request.jobId == nil || request.jobId == response.jobId,
-                      request.planId == nil || response.planId == nil || request.planId == response.planId else {
+        if reply.type != "error", command.type.hasPrefix("dbtools.") {
+            guard let request = command.databaseTools, let response = reply.databaseTools,
+                  request.jobId == nil || request.jobId == response.jobId,
+                  request.planId == nil || response.planId == nil || request.planId == response.planId else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if reply.type != "error", command.type.hasPrefix("transfer.") {
+            guard let request = command.transfer, let response = reply.transfer,
+                  request.jobId == nil || request.jobId == response.jobId else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if let metadata = reply.catalogMetadata {
+            guard request.started, let selectors = command.catalogMetadata?.selectors else { throw BackendTransportError(.invalidMessage) }
+            if command.type != "catalog.close" {
+                guard metadata.collections.count == selectors.count,
+                      zip(metadata.collections, selectors).allSatisfy({ $0.selector.normalizedMetadataSelector == $1.normalizedMetadataSelector }) else {
                     throw BackendTransportError(.invalidMessage)
                 }
             }
-            if reply.type != "error", command.type.hasPrefix("transfer.") {
-                guard let request = command.transfer, let response = reply.transfer,
-                      request.jobId == nil || request.jobId == response.jobId else {
-                    throw BackendTransportError(.invalidMessage)
-                }
-            }
-            if let metadata = reply.catalogMetadata {
-                guard request.started, let selectors = command.catalogMetadata?.selectors else { throw BackendTransportError(.invalidMessage) }
-                if command.type != "catalog.close" {
-                    guard metadata.collections.count == selectors.count,
-                          zip(metadata.collections, selectors).allSatisfy({ $0.selector.normalizedMetadataSelector == $1.normalizedMetadataSelector }) else {
-                        throw BackendTransportError(.invalidMessage)
-                    }
-                }
-            }
-            if let imported = reply.tableImport {
-                guard command.type.hasPrefix("import."), request.started,
-                      reply.sessionId == command.sessionId, reply.queryId == command.queryId else { throw BackendTransportError(.invalidMessage) }
-                if reply.type == "import.preview.result" {
-                    guard imported.fingerprint == command.tableImport?.fingerprint,
-                          imported.rowCount == command.tableImport?.rows?.count else { throw BackendTransportError(.invalidMessage) }
-                }
-                if reply.type == "import.apply.result", imported.rowCount != command.tableImport?.rows?.count { throw BackendTransportError(.invalidMessage) }
-                if let row = imported.row, row > (command.tableImport?.rows?.count ?? 0) { throw BackendTransportError(.invalidMessage) }
-            }
-            try validateDataComparison(reply, command: command)
-            try validateSchemaComparison(reply, command: command)
-            try validateComparison(reply, command: command)
-            terminal = try hydrate(reply, request: request)
         }
-        catch { fail(BackendTransportError(.invalidMessage)); return }
+        if let imported = reply.tableImport {
+            guard command.type.hasPrefix("import."), request.started,
+                  reply.sessionId == command.sessionId, reply.queryId == command.queryId else { throw BackendTransportError(.invalidMessage) }
+            if reply.type == "import.preview.result" {
+                guard imported.fingerprint == command.tableImport?.fingerprint,
+                      imported.rowCount == command.tableImport?.rows?.count else { throw BackendTransportError(.invalidMessage) }
+            }
+            if reply.type == "import.apply.result", imported.rowCount != command.tableImport?.rows?.count { throw BackendTransportError(.invalidMessage) }
+            if let row = imported.row, row > (command.tableImport?.rows?.count ?? 0) { throw BackendTransportError(.invalidMessage) }
+        }
+        try validateDataComparison(reply, command: command)
+        try validateSchemaComparison(reply, command: command)
+        try validateComparison(reply, command: command)
+    }
+
+    @inline(never)
+    private func retainTerminalStructureReceipts(_ reply: BackendMessage, command: BackendCommand, admission structureReceipt: StructureReceiptAdmission) {
         if reply.type == "structure.preview.result", let session = command.sessionId,
            let engine = command.structure?.draft?.mariaDBCreateEngine, let plan = reply.structure?.plan {
             mariaDBExplicitCreates[session] = (plan.id, plan.target, engine)
@@ -1755,12 +1814,6 @@ actor BackendClient {
             mariaDBNumericRebuildExecutions[session] = structureReceipt.numericRebuildInvocation
         }
         retainMariaDBStorageConversion(command, reply: reply)
-        pending.removeValue(forKey: reply.requestId)
-        if terminal.type == "error" {
-            request.continuation.resume(throwing: BackendRemoteError(reply: terminal))
-        } else {
-            request.continuation.resume(returning: terminal)
-        }
     }
 
     private struct StructureReceiptAdmission {
@@ -2074,7 +2127,8 @@ actor BackendClient {
         let physicalAdmitted = supportsPhysicalStructure(sessionId: command.sessionId, retainedStatus: ["structure.physical.status", "structure.physical.close"].contains(command.type))
         let rangeTailAdmitted = command.sessionId.map { supportsMariaDBRangeTail(sessionId: $0, retainedStatus: command.type == "structure.physical.status") } == true
         guard (started || command.type == "structure.physical.status"), physicalAdmitted, reply.type == command.terminalType,
-              reply.structure?.valid(for: reply.type) == true else { throw BackendTransportError(.invalidMessage) }
+              let structure = reply.structure, structure.baseline == nil, structure.plan == nil, structure.outcome == nil,
+              structure.validation == nil, structure.migration == nil else { throw BackendTransportError(.invalidMessage) }
         if let physical = reply.structure?.physical,
            physical.inspection?.operations.contains(structureMariaDBRangeTailOperation) == true || physical.draft?.intent.kind == structureMariaDBRangeTailOperation {
             guard rangeTailAdmitted else { throw BackendTransportError(.invalidMessage) }
@@ -2091,9 +2145,9 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
-        try PhysicalTransportAdmission.validate(reply.structure?.physical, command: command)
-        try validateMariaDBStorageReply(reply.structure?.physical, command: command)
-        try validateMariaDBFiniteRangeReply(reply.structure?.physical, command: command)
+        try PhysicalTransportAdmission.validate(structure.physical, command: command)
+        try validateMariaDBStorageReply(structure.physical, command: command)
+        try validateMariaDBFiniteRangeReply(structure.physical, command: command)
     }
 
     @inline(never)
@@ -2105,9 +2159,17 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
-        if let draft = payload.draft, draft.intent.kind == structureMariaDBFiniteRangeCreateOperation {
-            guard command.type == "structure.physical.preview", supportsMariaDBFiniteRangeCreate(sessionId: session),
-                  lease?.source?.admitsMariaDBFiniteRangeDraft(draft) == true else { throw BackendRequestError.invalidCommand }
+        if payload.mariaDBFiniteRangeRemove != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBFiniteRangeRemove(sessionId: session) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+        if let draft = payload.draft, draft.intent.isMariaDBFiniteRangeCopy {
+            guard command.type == "structure.physical.preview", supportsMariaDBFiniteRangeScope(draft.intent, session: session),
+                  let source = lease?.source else { throw BackendRequestError.invalidCommand }
+            let eligible = draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation
+                ? source.admitsMariaDBFiniteRangeRemoveDraft(draft) : source.admitsMariaDBFiniteRangeDraft(draft)
+            guard eligible else { throw BackendRequestError.invalidCommand }
         }
         if let apply = payload.apply, command.type == "structure.physical.apply", let lease {
             if lease.plan != nil && lease.invocation(apply) == nil { throw BackendRequestError.invalidCommand }
@@ -2127,20 +2189,29 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
-        if let plan = reply.plan, plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation {
-            guard supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained), let source = lease?.source,
-                  plan.objects.first == source, plan.matchesMariaDBFiniteRangeCreate else { throw BackendTransportError(.invalidMessage) }
+        if reply.inspection?.operations.contains(structureMariaDBFiniteRangeRemoveOperation) == true {
+            guard supportsMariaDBFiniteRangeRemove(sessionId: session), command.structure?.physical?.mariaDBFiniteRangeRemove == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if let plan = reply.plan, plan.draft.intent.isMariaDBFiniteRangeCopy {
+            guard supportsMariaDBFiniteRangeScope(plan.draft.intent, session: session, retained: retained),
+                  let source = lease?.source, let planned = plan.objects.first else { throw BackendTransportError(.invalidMessage) }
+            // Exact SQL, effect and plan shape were verified by PhysicalTransportAdmission.
+            let sameSource = plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation
+                ? planned.matchesMariaDBFiniteRangeRemoveSource(source) : planned == source
+            guard sameSource else { throw BackendTransportError(.invalidMessage) }
             if retained && lease?.plan != plan { throw BackendTransportError(.invalidMessage) }
             return
         }
-        let scopedDraft = reply.draft?.intent.kind == structureMariaDBFiniteRangeCreateOperation
+        let scopedDraft = reply.draft?.intent.isMariaDBFiniteRangeCopy == true
         switch command.type {
         case "structure.physical.apply", "structure.physical.status", "structure.physical.reconcile":
             let binding = command.structure?.physical?.apply ??
                 pending.values.first(where: { $0.command.sessionId == session && $0.command.type == "structure.physical.apply" })?.command.structure?.physical?.apply
             let receipt = lease?.receipt ?? lease?.invocation(binding)
             if let receipt {
-                guard supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained),
+                guard supportsMariaDBFiniteRangeScope(receipt.plan.draft.intent, session: session, retained: retained),
                       receipt.accepts(reply, explicitObservation: command.type == "structure.physical.reconcile") else {
                     throw BackendTransportError(.invalidMessage)
                 }
@@ -2159,14 +2230,15 @@ actor BackendClient {
         let result = reply.structure?.physical
         switch command.type {
         case "structure.physical.inspect":
-            if let inspection = result?.inspection, inspection.operations.contains(structureMariaDBFiniteRangeCreateOperation) {
+            if let inspection = result?.inspection, inspection.operations.contains(structureMariaDBFiniteRangeCreateOperation) ||
+                inspection.operations.contains(structureMariaDBFiniteRangeRemoveOperation) {
                 lease.source = inspection.objects.first
             } else {
                 lease.source = nil
             }
         case "structure.physical.preview":
             // The complete plan was checked by validateMariaDBFiniteRangeReply.
-            if let plan = result?.plan, plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation {
+            if let plan = result?.plan, plan.draft.intent.isMariaDBFiniteRangeCopy {
                 lease.plan = plan
             } else {
                 lease.plan = nil
@@ -2222,6 +2294,11 @@ actor BackendClient {
            plan.steps.contains(where: { $0.draft.mariaDBSupportingMigrationIndex != nil }),
            !supportsMariaDBSupportingIndexMigration(sessionId: command.sessionId, retainedStatus: command.type == "structure.migration.status") {
             throw BackendTransportError(.invalidMessage)
+        }
+        if let plan = reply.structure?.migration?.plan, plan.draft.wantsMariaDBOrdinaryMigration,
+           plan.engine == "mariadb" || command.sessionId.flatMap({ sessionEngines[$0] }) == .mariadb {
+            guard plan.engine == "mariadb", supportsMariaDBOrdinaryMigration(sessionId: command.sessionId),
+                  plan.steps.contains(where: \.matchesMariaDBOrdinaryMigration) else { throw BackendTransportError(.invalidMessage) }
         }
         try MigrationTransportAdmission.validate(reply.structure?.migration, command: command)
     }
@@ -2495,6 +2572,7 @@ actor BackendClient {
         }
     }
 
+    @inline(never)
     private func hydrate(_ reply: BackendMessage, request: Pending) throws -> BackendMessage {
         guard reply.streamed == true else {
             guard request.streamSequence == 0 else { throw BackendTransportError(.invalidMessage) }

@@ -9,6 +9,8 @@ import (
 const StructureMigrationsCapability = tableedit.MigrationCapability
 const StructureMariaDBSupportingIndexMigrationCapability = "tableStructureMariaDBSupportingIndexMigrationV1"
 
+const StructureMariaDBOrdinaryMigrationCapability = "tableStructureMariaDBOrdinaryMigrationV1"
+
 func parseMigrationStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
 	var r tableedit.Request
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {

@@ -6,6 +6,7 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
     let id = UUID()
     let profile: SavedConnection
     let initialTarget: StructureTarget
+    let allowsMariaDBOrdinaryMigration: Bool
     let allowsMariaDBSupportingIndex: Bool
     @Published var draft = StructureMigrationDraft(version: 1, objects: [], repairs: []) { didSet { preview = nil } }
     @Published private(set) var preview: StructureMigrationPlan?
@@ -44,10 +45,12 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
          authorize: @escaping (StructureApply, StructureMigrationPlan, String) async throws -> String?,
          bindingIsCurrent: @escaping () -> Bool, operationsAllowed: @escaping () -> Bool = { true },
          helperIsClosed: @escaping () async -> Bool = { false }, allowsMariaDBSupportingIndex: Bool = false,
+         allowsMariaDBOrdinaryMigration: Bool = false,
          changed: @escaping (MigrationExecutionDocument) -> Void = { _ in }) {
         self.profile = profile; self.initialTarget = initialTarget; self.history = history; self.connect = connect; self.send = send; self.authorize = authorize
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.helperIsClosed = helperIsClosed; self.changed = changed
         self.allowsMariaDBSupportingIndex = allowsMariaDBSupportingIndex
+        self.allowsMariaDBOrdinaryMigration = allowsMariaDBOrdinaryMigration
     }
     var usesMariaDBScope: Bool { profile.engine == .mariadb }
     var editable: Bool { !isBusy && !closing && !invalidated && !reconciliationRequired && !retainedIntentNeedsReview && report == nil }
@@ -63,7 +66,8 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
     private var draftFitsScope: Bool {
         guard usesMariaDBScope else { return true }
         return draft.objects.allSatisfy {
-            permitsTarget($0.target) && $0.draft.isMariaDBMigrationUnit(schema: $0.target.schema, supportingIndexAllowed: allowsMariaDBSupportingIndex)
+            permitsTarget($0.target) && $0.draft.isMariaDBMigrationUnit(schema: $0.target.schema, supportingIndexAllowed: allowsMariaDBSupportingIndex,
+                ordinaryTarget: allowsMariaDBOrdinaryMigration ? $0.target : nil)
         } &&
             draft.repairs.allSatisfy { permitsTarget($0.target) && ($0.replacement?.reference.map(permitsTarget) ?? true) }
     }
@@ -229,7 +233,12 @@ final class MigrationComposerModel: ObservableObject, Identifiable {
     func stageObject() {
         guard editable, let editor = objectEditor, editor.baseline != nil,
               StructureDraftDocument(engine: profile.engine, target: editor.target, draft: editor.draft).valid else { return }
-        guard !usesMariaDBScope || editor.draft.isMariaDBMigrationUnit(schema: editor.target.schema, supportingIndexAllowed: allowsMariaDBSupportingIndex) else {
+        guard !usesMariaDBScope || editor.draft.isMariaDBMigrationUnit(schema: editor.target.schema, supportingIndexAllowed: allowsMariaDBSupportingIndex,
+            ordinaryTarget: allowsMariaDBOrdinaryMigration ? editor.target : nil) else {
+            if allowsMariaDBOrdinaryMigration {
+                error = "Stage one supported typed change per MariaDB table. Append one nullable INT or BIGINT or choose an eligible standalone table rename."
+                return
+            }
             error = allowsMariaDBSupportingIndex
                 ? "Stage one column rename, plain index addition or foreign-key edit per MariaDB table."
                 : "Stage one column rename or foreign-key edit per MariaDB table."

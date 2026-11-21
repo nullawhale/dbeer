@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compose reviewed MariaDB ordinary-table appends and table renames as separate retained migration steps.
+
 - Keep reviewed MariaDB FULLTEXT and SPATIAL definitions editable after reloading the catalog.
 
 - Add native MariaDB INSERT Estimate and reviewed Analyze with exact parameters,

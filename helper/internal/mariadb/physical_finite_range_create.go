@@ -22,11 +22,21 @@ const mariaDBFiniteRangeRowLimit = 8192
 const mariaDBFiniteRangeByteLimit = 2 << 20
 
 type mariaDBFiniteRangeEvidence struct {
-	Baseline tableedit.Baseline
-	Layout   mariaDBRangeLayout
+	Baseline           tableedit.Baseline
+	Layout             mariaDBRangeLayout
+	OriginalPartitions map[string]mariaDBPartitionIdentity `json:",omitempty"`
 }
 
 func mariaDBFiniteRangeSource(b tableedit.Baseline) (string, bool) {
+	key, valid := mariaDBFiniteRangeSourceKey(b)
+	if !valid {
+		return "", false
+	}
+	_, native := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
+	return key, native
+}
+
+func mariaDBFiniteRangeSourceKey(b tableedit.Baseline) (string, bool) {
 	if !mariaDBOnlineIndexEligible(b) || mariaDBCheckDropTable(b) != nil ||
 		!b.Facts.Table.Options.Complete || !reflect.DeepEqual(b.Facts.Table.Kind, sc.Known("table")) ||
 		slices.ContainsFunc(b.Facts.Table.Options.Items, func(o sc.Option) bool { return o.Name == "createOptions" }) ||
@@ -56,9 +66,6 @@ func mariaDBFiniteRangeSource(b tableedit.Baseline) (string, bool) {
 	if !ok || column.Nullable.Value == nil || *column.Nullable.Value ||
 		(column.Type.Value.Ref.Name != "int" && column.Type.Value.Ref.Name != "bigint") ||
 		column.Type.Value.Modifiers.Value == nil || column.Type.Value.Modifiers.Value.Unsigned {
-		return "", false
-	}
-	if _, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table); !ok {
 		return "", false
 	}
 	return key.Columns[0], true
@@ -142,7 +149,7 @@ func (s *Session) prepareMariaDBFiniteRangeCreate(ctx context.Context, d tableed
 func (s *Session) mariaDBFiniteRangeControls(ctx context.Context) bool {
 	response := s.executeWith(ctx, protocol.Command{}, func(_ *collector, _ *wire.Result) error {
 		if err := s.rangeTailControls(); err != nil {
-			return &adapter.ConnectionError{Category: "validation", Message: "Finite RANGE creation requires a standalone session with native lock and algorithm defaults."}
+			return &adapter.ConnectionError{Category: "validation", Message: "Finite RANGE COPY requires a standalone session with native lock and algorithm defaults."}
 		}
 		return nil
 	})
@@ -161,16 +168,21 @@ func mariaDBFiniteRangeDefinitionsPreserved(before, after tableedit.Baseline, la
 	if !ok || !valid || !reflect.DeepEqual(original, partitioned) {
 		return false
 	}
-	current := *after.Facts
+	current, ok := mariaDBFiniteRangePlainFacts(after)
+	return ok && reflect.DeepEqual(*before.Facts, current)
+}
+
+func mariaDBFiniteRangePlainFacts(partitioned tableedit.Baseline) (tableedit.Facts, bool) {
+	current := *partitioned.Facts
 	current.Table.Kind = sc.Known("table")
 	current.EngineContext = slices.DeleteFunc(slices.Clone(current.EngineContext), func(o sc.Option) bool { return o.Name == mariaDBRangeLayoutFact })
 	if !slices.Contains(current.Table.Options.Items, sc.Option{Name: "createOptions", Value: "partitioned"}) {
-		return false
+		return current, false
 	}
 	current.Table.Options.Items = slices.DeleteFunc(slices.Clone(current.Table.Options.Items), func(o sc.Option) bool {
 		return o.Name == "nativePartitionDefinition" || o == (sc.Option{Name: "createOptions", Value: "partitioned"})
 	})
-	return reflect.DeepEqual(*before.Facts, current)
+	return current, true
 }
 
 func mariaDBFiniteRangeExpectedRows(rows *mariaDBStructureRows, layout mariaDBRangeLayout) (map[string]*mariaDBStructureRows, error) {
@@ -231,15 +243,22 @@ func (s *Session) mariaDBFiniteRangeOriginalRetired(b tableedit.Baseline, identi
 	return result.RowNumber() == 0 && result.ColumnNumber() == 1 && result.Warnings == 0
 }
 
-func (s *Session) applyMariaDBFiniteRangeCreate(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) tableedit.Execution {
+func (s *Session) applyMariaDBFiniteRangeCopy(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) tableedit.Execution {
 	evidence, ok := p.Evidence.(mariaDBFiniteRangeEvidence)
 	invalid := tableedit.Execution{State: "notStarted", Message: "The retained finite MariaDB RANGE plan is invalid."}
 	if !ok || p.Engine != "mariadb" || len(p.SQL) != 1 || p.EvidenceDigest != tableedit.Fingerprint(evidence) {
 		return invalid
 	}
 	before := evidence.Baseline
-	sql, layout, err := mariaDBFiniteRangeStatement(before, p.Draft)
-	if err != nil || before.NativeTargetID == "" || sql != p.SQL[0] || !reflect.DeepEqual(layout, evidence.Layout) {
+	removing := p.Draft.Intent.Kind == tableedit.MariaDBFiniteRangeRemoveOperation
+	statement := mariaDBFiniteRangeStatement
+	if removing {
+		statement = mariaDBFiniteRangeRemoveStatement
+	}
+	sql, layout, err := statement(before, p.Draft)
+	if err != nil || sql != p.SQL[0] || !reflect.DeepEqual(layout, evidence.Layout) ||
+		removing && len(evidence.OriginalPartitions) != len(layout.Partitions) ||
+		!removing && (before.NativeTargetID == "" || len(evidence.OriginalPartitions) != 0) {
 		return invalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
@@ -247,7 +266,7 @@ func (s *Session) applyMariaDBFiniteRangeCreate(ctx context.Context, p tableedit
 	var dispatched, acknowledged, rejected, nativeWarnings bool
 	var refused string
 	var observation *tableedit.PhysicalObject
-	const unverified = "MariaDB acknowledged the ALTER, but the new dictionary identities, exact partition rows or release of the original lock could not be verified. Reconcile without retrying."
+	const unverified = "MariaDB acknowledged the ALTER, but the new dictionary identity, exact rows or release of the original lock could not be verified. Reconcile without retrying."
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.physical.apply"}, func(_ *collector, _ *wire.Result) error {
 		conflict := &adapter.ConnectionError{Category: "conflict", Message: "The current MariaDB lock, target or row proof differs from the reviewed prerequisites."}
 		if s.TransactionStatus() != "idle" {
@@ -276,23 +295,25 @@ func (s *Session) applyMariaDBFiniteRangeCreate(ctx context.Context, p tableedit
 		if err != nil || locked.Fingerprint != before.Fingerprint {
 			return conflict
 		}
-		identity, err := s.readMariaDBTableIdentity(before.Target)
-		if err != nil || identity != before.NativeTargetID {
+		if !s.mariaDBFiniteRangeCopySourceMatches(locked, evidence, removing) {
 			return conflict
 		}
-		if _, err := s.readRangeTailIdentity(locked, mariaDBRangeLayout{}); err != nil {
-			return err
+		var rows *mariaDBStructureRows
+		var expected map[string]*mariaDBStructureRows
+		if removing {
+			rows, err = s.captureMariaDBFiniteRangeSourceRows(locked, layout)
+		} else {
+			rows, err = s.captureMariaDBStructureRowsForPartition(locked, "", mariaDBFiniteRangeRowLimit, mariaDBFiniteRangeByteLimit)
+			if err == nil {
+				expected, err = mariaDBFiniteRangeExpectedRows(rows, layout)
+			}
 		}
-		rows, err := s.captureMariaDBStructureRowsForPartition(locked, "", mariaDBFiniteRangeRowLimit, mariaDBFiniteRangeByteLimit)
-		if err != nil {
-			return err
-		}
-		expected, err := mariaDBFiniteRangeExpectedRows(rows, layout)
 		if err != nil {
 			if errors.Is(err, errMariaDBFiniteRangeCutoff) {
 				refused = err.Error()
+				return conflict
 			}
-			return conflict
+			return err
 		}
 		run := func() error {
 			if progress != nil {
@@ -318,8 +339,8 @@ func (s *Session) applyMariaDBFiniteRangeCreate(ctx context.Context, p tableedit
 			var native *wire.MyError
 			if dispatched && !acknowledged && !s.closed.Load() && errors.As(err, &native) {
 				current, readErr := s.readLockedMariaDBStructure(ctx, before.Target)
-				currentID, idErr := s.readMariaDBTableIdentity(before.Target)
-				rejected = readErr == nil && idErr == nil && current.Fingerprint == locked.Fingerprint && currentID == identity
+				rejected = readErr == nil && current.Fingerprint == locked.Fingerprint &&
+					s.mariaDBFiniteRangeCopySourceMatches(current, evidence, removing)
 			}
 			return err
 		}
@@ -331,7 +352,15 @@ func (s *Session) applyMariaDBFiniteRangeCreate(ctx context.Context, p tableedit
 			return conflict
 		}
 		after, err := s.readLockedMariaDBStructure(ctx, before.Target)
-		if err != nil || !mariaDBFiniteRangeDefinitionsPreserved(locked, after, layout) {
+		if err != nil {
+			return conflict
+		}
+		if removing {
+			object, err := s.mariaDBFiniteRangeRemoveResult(after, evidence, rows)
+			observation = object
+			return err
+		}
+		if !mariaDBFiniteRangeDefinitionsPreserved(locked, after, layout) {
 			return conflict
 		}
 		identities, err := s.readRangeTailIdentity(after, layout)
@@ -366,6 +395,19 @@ func (s *Session) applyMariaDBFiniteRangeCreate(ctx context.Context, p tableedit
 	default:
 		return tableedit.Execution{State: "unknown", Message: "The reviewed ALTER may have been applied. Reconcile without retrying."}
 	}
+}
+
+func (s *Session) mariaDBFiniteRangeCopySourceMatches(b tableedit.Baseline, evidence mariaDBFiniteRangeEvidence, removing bool) bool {
+	if removing {
+		ids, err := s.readRangeTailIdentity(b, evidence.Layout)
+		return err == nil && reflect.DeepEqual(ids, evidence.OriginalPartitions)
+	}
+	identity, err := s.readMariaDBTableIdentity(b.Target)
+	if err != nil || identity != evidence.Baseline.NativeTargetID {
+		return false
+	}
+	_, err = s.readRangeTailIdentity(b, mariaDBRangeLayout{})
+	return err == nil
 }
 
 func (s *Session) observeMariaDBFiniteRangeCreate(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {

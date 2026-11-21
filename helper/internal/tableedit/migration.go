@@ -878,7 +878,8 @@ func migrationReadCurrent(ctx context.Context, a Adapter, current map[string]Bas
 	for _, key := range migrationKeys(current) {
 		b := current[key]
 		x, err := a.StructureLoad(ctx, b.Target)
-		if err != nil || !ValidBaseline(x) || x.Fingerprint != b.Fingerprint || x.Scope != b.Scope || x.Identity != b.Identity || x.Guard != b.Guard {
+		if err != nil || !ValidBaseline(x) || x.Fingerprint != b.Fingerprint || x.Scope != b.Scope || x.Identity != b.Identity || x.Guard != b.Guard ||
+			b.NativeTargetID != "" && x.NativeTargetID != b.NativeTargetID {
 			return nil, ErrStale
 		}
 		x.ID = b.ID
@@ -1015,6 +1016,11 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 			return stop("failed"), nil
 		}
 		unit.State = "applied"
+		var nativeSource *Baseline
+		if len(xs) == 1 && xs[0].Observation != nil && xs[0].Observation.NativeTargetID != "" {
+			nativeSource = xs[0].Observation
+		}
+		sourceKey := key
 		// Every affected object advances only from a positively checked observation.
 		next := map[string]Baseline{}
 		for _, other := range migrationKeys(current) {
@@ -1036,6 +1042,12 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 				return stop("partiallyApplied"), nil
 			}
 			observed.ID = old.ID
+			if (other == key || renamedDestination) && nativeSource != nil &&
+				(observed.Target != nativeSource.Target || observed.Fingerprint != nativeSource.Fingerprint ||
+					observed.NativeTargetID != nativeSource.NativeTargetID) {
+				unit.Message = "The acknowledged source no longer matches its owner-observed native identity and metadata. Reconcile before continuing."
+				return stop("partiallyApplied"), nil
+			}
 			if renamedDestination && observed.Engine != "sqlite" && observed.Identity != before.Identity {
 				unit.Message = "Rename destination identity did not match the reviewed source."
 				return stop("partiallyApplied"), nil
@@ -1048,13 +1060,17 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 				}
 				absent.ID = old.ID
 				next[other] = absent
-				next[migrationTarget(target)] = observed
+				sourceKey = migrationTarget(target)
+				next[sourceKey] = observed
+				if nativeSource != nil {
+					observed = absent
+				}
 			} else if _, renamed := next[other]; !renamed {
 				next[other] = observed
 			}
 			unit.Observed = append(unit.Observed, MigrationObservation{Target: observed.Target, Fingerprint: observed.Fingerprint, IdentityDigest: Fingerprint([]string{observed.Scope, observed.Identity, observed.Guard})})
 		}
-		if hasSourceVerifier && !sourceVerifier.StructureVerifyMigrationSource(before, next[key], prepared.Conditions) {
+		if hasSourceVerifier && !sourceVerifier.StructureVerifyMigrationSource(before, next[sourceKey], prepared.Conditions) {
 			unit.Message = "The acknowledged source changed before its migration checkpoint could be verified. No next unit was dispatched."
 			return stop("partiallyApplied"), nil
 		}
@@ -1088,6 +1104,11 @@ func (s *MigrationStore) Apply(ctx context.Context, a MigrationAdapter, r Apply)
 				continue
 			}
 			observed := next[other]
+			if nativeSource != nil && (current[other].Fingerprint != observed.Fingerprint ||
+				current[other].NativeTargetID != observed.NativeTargetID) {
+				unit.Message = "The acknowledged unit changed unselected captured native metadata or identity. Reconcile before continuing."
+				return stop("partiallyApplied"), nil
+			}
 			var err error
 			if hasReferenceNormalizer {
 				observed, err = referenceNormalizer.StructureNormalizeMigrationReference(current[other], observed, before, prepared.Conditions)
