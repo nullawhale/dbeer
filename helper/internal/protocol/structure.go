@@ -16,8 +16,10 @@ const StructureReconstructionCapability = tableedit.ReconstructionCapability
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
+const StructureMariaDBNumericReorderCapability = "tableStructureMariaDBNumericReorderV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 const StructureMariaDBSignednessCapability = "tableStructureMariaDBSignednessV1"
+const StructureMariaDBExplicitCreateEngineCapability = "tableStructureMariaDBExplicitCreateEngineV1"
 const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 
 func parseStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
@@ -31,7 +33,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|mariaDBCreateEngine")
 	if !ok {
 		return r, false
 	}
@@ -43,7 +45,15 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	}
 	switch command {
 	case "structure.load":
-		if _, ok := changesObject(fields["target"], "schema|table|create|reconcile", "schema", "table", "create"); !ok || len(fields) != 1 {
+		count := 1
+		if raw, present := fields["mariaDBCreateEngine"]; present {
+			var engine string
+			if json.Unmarshal(raw, &engine) != nil || !tableedit.MariaDBExplicitCreateEngine(engine) {
+				return r, false
+			}
+			count++
+		}
+		if _, ok := changesObject(fields["target"], "schema|table|create|reconcile", "schema", "table", "create"); !ok || len(fields) != count {
 			return r, false
 		}
 	case "structure.preview":
@@ -109,13 +119,19 @@ func structureAuthoredShape(fields map[string]json.RawMessage) bool {
 	return true
 }
 func structureDraftShape(raw json.RawMessage) bool {
-	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct", "columns")
+	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine", "columns")
 	if !ok {
 		return false
 	}
 	value := 0
 	if version, present := f["authoringVersion"]; present {
 		if json.Unmarshal(version, &value) != nil || value != 2 && value != 3 && value != 4 && value != 5 {
+			return false
+		}
+	}
+	if raw, present := f["mariaDBCreateEngine"]; present {
+		var engine string
+		if value != 2 || json.Unmarshal(raw, &engine) != nil || !tableedit.MariaDBExplicitCreateEngine(engine) {
 			return false
 		}
 	}

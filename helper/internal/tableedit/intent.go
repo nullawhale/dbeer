@@ -134,6 +134,9 @@ func (d Draft) Destructive() bool {
 	return false
 }
 func (d Draft) Validate() error {
+	if d.MariaDBCreateEngine != "" && !d.MariaDBExplicitCreate() {
+		return ErrInvalid
+	}
 	if d.AuthoringVersion != 0 && d.AuthoringVersion != 2 && d.AuthoringVersion != 3 && d.AuthoringVersion != 4 && d.AuthoringVersion != 5 || d.NeedsAuthoringV2() && d.AuthoringVersion < 2 || d.NeedsAuthoringV3() && d.AuthoringVersion < 3 || d.NeedsAuthoringV4() && d.AuthoringVersion < 4 {
 		return ErrInvalid
 	}

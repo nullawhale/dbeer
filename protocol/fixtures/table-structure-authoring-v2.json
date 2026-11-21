@@ -2,6 +2,30 @@
   "valid": [
     {
       "type": "structure.preview",
+      "requestId": "explicit-create",
+      "sessionId": "mariadb-owner",
+      "queryId": "explicit-preview",
+      "structure": {
+        "baselineId": "absent-table",
+        "draft": {
+          "authoringVersion": 2,
+          "mariaDBCreateEngine": "Aria",
+          "columns": [{ "name": "n", "type": { "kind": "integer" }, "nullable": true, "default": { "kind": "none" } }]
+        }
+      }
+    },
+    {
+      "type": "structure.load",
+      "requestId": "explicit-observe",
+      "sessionId": "mariadb-owner",
+      "queryId": "explicit-reconcile",
+      "structure": {
+        "mariaDBCreateEngine": "MyISAM",
+        "target": { "schema": "fixture", "table": "owned", "create": true, "reconcile": true }
+      }
+    },
+    {
+      "type": "structure.preview",
       "requestId": "request",
       "sessionId": "session",
       "queryId": "query",
@@ -178,6 +202,8 @@
     }
   ],
   "invalid": [
+    "{\"type\":\"structure.load\",\"requestId\":\"request\",\"sessionId\":\"session\",\"queryId\":\"query\",\"structure\":{\"mariaDBCreateEngine\":\"Aria\",\"target\":{\"schema\":\"fixture\",\"table\":\"owned\",\"create\":false}}}",
+    "{\"type\":\"structure.preview\",\"requestId\":\"request\",\"sessionId\":\"session\",\"queryId\":\"query\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"mariaDBCreateEngine\":\"InnoDB\",\"authoringVersion\":2,\"columns\":[{\"name\":\"n\",\"type\":{\"kind\":\"integer\"},\"nullable\":true,\"default\":{\"kind\":\"none\"}}]}}}",
     "{\"type\": \"structure.preview\", \"requestId\": \"request\", \"sessionId\": \"session\", \"queryId\": \"query\", \"structure\": {\"baselineId\": \"baseline\", \"draft\": {\"columns\": [], \"renameTable\": \"renamed\"}}}",
     "{\"type\": \"structure.preview\", \"requestId\": \"request\", \"sessionId\": \"session\", \"queryId\": \"query\", \"structure\": {\"baselineId\": \"baseline\", \"draft\": {\"columns\": [], \"changes\": [{\"name\": \"value\", \"renameTo\": \"new_value\"}]}}}",
     "{\"type\": \"structure.preview\", \"requestId\": \"request\", \"sessionId\": \"session\", \"queryId\": \"query\", \"structure\": {\"baselineId\": \"baseline\", \"draft\": {\"columns\": [{\"name\": \"mood\", \"type\": {\"kind\": \"reference\", \"reference\": {\"schema\": \"public\", \"name\": \"Mood\"}}, \"nullable\": true, \"default\": {\"kind\": \"none\"}}]}}}",

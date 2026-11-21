@@ -105,6 +105,7 @@ struct TableStructureDraftSummary: View {
     let draft: StructureDraft
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let storage = draft.mariaDBCreateEngine { Text("New table storage engine · " + storage).textSelection(.enabled) }
             if draft.dropTable { Text("Drop table and all stored data").foregroundStyle(.orange).textSelection(.enabled) }
             if draft.reconstruct == true { Text("Explicit table reconstruction").foregroundStyle(.orange).textSelection(.enabled) }
             if let order = draft.columnOrder { StructureOrderedNamesSummary(title: "Physical column order", names: order) }

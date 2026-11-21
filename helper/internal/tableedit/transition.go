@@ -7,11 +7,12 @@ import (
 )
 
 type Condition struct {
-	AdvancedDataTypes []uint32
-	AdvancedDataProof string
-	Operation         Operation
-	ColumnOrder       []string
-	Columns           []Column
+	MariaDBCreateEngine string `json:"mariaDBCreateEngine,omitempty"`
+	AdvancedDataTypes   []uint32
+	AdvancedDataProof   string
+	Operation           Operation
+	ColumnOrder         []string
+	Columns             []Column
 }
 
 func cloneFacts(f *Facts) *Facts {

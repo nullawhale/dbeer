@@ -10,9 +10,9 @@ import (
 // Versioned summary fields describe controls that the helper actually exposes.
 // Project only a response copy: the Store retains its complete native facts,
 // original fingerprint, preservation conditions and execution acknowledgement.
-func structureWireReply(retained tableedit.Reply, observeMariaDBSignedness bool) tableedit.Reply {
-	project := func(b *tableedit.Baseline) *tableedit.Baseline {
-		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() {
+func structureWireReply(retained tableedit.Reply, observedCreateEngine string, observeMariaDBSignedness bool) tableedit.Reply {
+	project := func(b *tableedit.Baseline, createEngine string) *tableedit.Baseline {
+		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) {
 			return nil
 		}
 		if b == nil || slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureDestructiveCapability) {
@@ -33,11 +33,14 @@ func structureWireReply(retained tableedit.Reply, observeMariaDBSignedness bool)
 		}
 		return &projected
 	}
-	retained.Baseline = project(retained.Baseline)
+	retained.Baseline = project(retained.Baseline, observedCreateEngine)
 	if retained.Outcome != nil {
 		outcome := *retained.Outcome
-		outcome.Observed = project(outcome.Observed)
-		if retained.Outcome.Observed != nil && outcome.Observed == nil {
+		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine)
+		if outcome.MariaDBCreateEngine != "" && (outcome.Observed == nil || !outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBCreateEngine)) {
+			outcome.Observed = nil
+		}
+		if retained.Outcome.Observed != nil && outcome.Observed == nil && outcome.RefreshError == "" {
 			outcome.RefreshError = "Advanced MariaDB observation is unavailable in this partial workflow. The retained execution acknowledgement is unchanged; reconcile explicitly."
 		}
 		retained.Outcome = &outcome

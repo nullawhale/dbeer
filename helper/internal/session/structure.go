@@ -78,10 +78,17 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 	r.TransactionStatus = physical.TransactionStatus()
 	r.Connected = r.TransactionStatus != "unknown"
 	if err == nil {
-		if result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.Advanced != nil && !result.Baseline.AdmitsMariaDBRangeAppend() {
+		storage := c.Structure.MariaDBCreateEngine
+		if storage != "" && (result.Baseline == nil || result.Baseline.Engine != "mariadb" ||
+			!result.Baseline.Target.Create && !result.Baseline.ObservedExplicitMariaDBCreate(storage)) {
+			owner.structure.Close()
+			return reject("unsupported", "The existing table does not match the selected MariaDB storage kind.")
+		}
+		if result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.Advanced != nil && !result.Baseline.AdmitsMariaDBRangeAppend() &&
+			!result.Baseline.ObservedExplicitMariaDBCreate(storage) {
 			return reject("unsupported", "This MariaDB storage, partition or history table requires a separately reviewed native SQL workflow; advanced structure authoring is deferred.")
 		}
-		wireReply := structureWireReply(result, c.Structure.ObserveMariaDBSignedness)
+		wireReply := structureWireReply(result, storage, c.Structure.ObserveMariaDBSignedness)
 		r.Structure = &wireReply
 	}
 	encoded, encodeErr := json.Marshal(r)

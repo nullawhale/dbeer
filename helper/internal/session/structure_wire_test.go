@@ -17,11 +17,11 @@ func TestStructureWireSummaryRetainsPrivateFactsWithoutUnadvertisedV4Fields(t *t
 	if e != nil {
 		t.Fatal(e)
 	}
-	projected := structureWireReply(original, false)
+	projected := structureWireReply(original, "", false)
 	if projected.Baseline == &baseline || projected.Outcome == original.Outcome || projected.Outcome.Observed == &baseline {
 		t.Fatal("response projection reused mutable Store wrappers")
 	}
-	opted := structureWireReply(original, true)
+	opted := structureWireReply(original, "", true)
 	for _, b := range []*tableedit.Baseline{opted.Baseline, opted.Outcome.Observed} {
 		if b.Columns[0].Unsigned == nil || *b.Columns[0].Unsigned || b.Columns[1].Unsigned != nil || b.Columns[1].Charset != nil || b.Columns[1].Collation != nil {
 			t.Fatal("scope marker must expose only eligible signedness facts")
@@ -45,11 +45,11 @@ func TestStructureWireSummaryRetainsPrivateFactsWithoutUnadvertisedV4Fields(t *t
 		t.Fatal("known native acknowledgement was replaced")
 	}
 	baseline.Engine = "mysql"
-	if structureWireReply(original, false).Baseline != &baseline {
+	if structureWireReply(original, "", false).Baseline != &baseline {
 		t.Fatal("completed old-engine rich wire contract changed")
 	}
 	empty := tableedit.Reply{Baseline: &tableedit.Baseline{Engine: "mariadb", Columns: []tableedit.ObservedColumn{}}}
-	if structureWireReply(empty, false).Baseline.Columns == nil {
+	if structureWireReply(empty, "", false).Baseline.Columns == nil {
 		t.Fatal("complete empty columns became JSON null")
 	}
 }
@@ -57,11 +57,34 @@ func TestStructureWireSummaryRetainsPrivateFactsWithoutUnadvertisedV4Fields(t *t
 func TestStructureWirePartialAdvancedObservationRetainsAcknowledgement(t *testing.T) {
 	b := tableedit.Baseline{Engine: "mariadb", Fingerprint: strings.Repeat("a", 64), Advanced: &tableedit.AdvancedKindSupport{Kinds: []string{"mariaDBPartitions"}}, Facts: &tableedit.Facts{Proof: true}}
 	retained := tableedit.Reply{Baseline: &b, Outcome: &tableedit.Outcome{State: "applied", Observed: &b, Steps: []tableedit.StepOutcome{{State: "applied"}}}}
-	projected := structureWireReply(retained, true)
+	projected := structureWireReply(retained, "", true)
 	if projected.Baseline != nil || projected.Outcome == nil || projected.Outcome.Observed != nil || projected.Outcome.State != "applied" || projected.Outcome.Steps[0].State != "applied" || projected.Outcome.RefreshError == "" {
 		t.Fatal("deferred advanced observation crossed the wire or erased known acknowledgement")
 	}
 	if retained.Baseline != &b || retained.Outcome.Observed != &b || retained.Outcome.RefreshError != "" || b.Advanced == nil || b.Facts == nil {
 		t.Fatal("partial observation fence changed retained native evidence")
+	}
+}
+
+func TestExplicitMariaDBCreateProjectionRequiresTheRetainedEngineAndScope(t *testing.T) {
+	target := tableedit.Target{Schema: "fixture", Table: "new_table"}
+	advanced := tableedit.NewAdvancedSupport([]string{"mariaDBAria"}, "operation", 1, true, map[string]string{})
+	for i := range advanced.Operations {
+		advanced.Operations[i].Available = false
+	}
+	advanced.Relations = []tableedit.AdvancedRelationFact{{Target: target, Kind: "table", Persistence: "permanent", StorageEngine: "Aria"}}
+	b := tableedit.Baseline{Engine: "mariadb", Target: target, Advanced: advanced}
+	for _, engine := range []string{"", "Aria", "MyISAM"} {
+		in := tableedit.Reply{Baseline: &b, Outcome: &tableedit.Outcome{MariaDBCreateEngine: engine,
+			State: "applied", Steps: []tableedit.StepOutcome{{State: "applied"}}, Observed: &b}}
+		out := structureWireReply(in, engine, false)
+		if (out.Baseline != nil) != (engine == "Aria") || (out.Outcome.Observed != nil) != (engine == "Aria") ||
+			out.Outcome.State != "applied" || out.Outcome.Steps[0].State != "applied" {
+			t.Fatal("an unreviewed engine crossed the wire or an acknowledgement was lost")
+		}
+	}
+	advanced.Operations[0].Available = true
+	if err := advanced.Valid("mariadb"); !err || structureWireReply(tableedit.Reply{Baseline: &b}, "Aria", false).Baseline != nil {
+		t.Fatal("an editable advanced baseline crossed the explicit Create reconciliation boundary")
 	}
 }

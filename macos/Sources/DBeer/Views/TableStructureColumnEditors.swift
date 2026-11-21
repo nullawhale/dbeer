@@ -8,9 +8,10 @@ struct TableStructureNewColumnEditor: View {
     var authoringAvailable = false
     var mariaDBGeneratedColumnsAvailable = false
     var mariaDBAutoIncrementCreateAvailable = false
+    var plainIntegerCreate = false
     let canRemove: Bool
     let remove: () -> Void
-    private var types: [String] { engine == .sqlite ? ["integer", "real", "text", "blob", "sqliteNumeric", "any"] : engine == .postgresql ? ["integer", "bigint", "boolean", "numeric", "varchar", "text"] : ["integer", "bigint", "numeric", "varchar", "text"] }
+    private var types: [String] { plainIntegerCreate ? ["integer", "bigint"] : engine == .sqlite ? ["integer", "real", "text", "blob", "sqliteNumeric", "any"] : engine == .postgresql ? ["integer", "bigint", "boolean", "numeric", "varchar", "text"] : ["integer", "bigint", "numeric", "varchar", "text"] }
     private var mariaDBFixedNullability: Bool {
         engine == .mariadb && (column.generated.map { $0.storage != "none" } == true || column.identity?.kind == "autoIncrement")
     }
@@ -26,6 +27,7 @@ struct TableStructureNewColumnEditor: View {
                             reference: kind == "reference" ? .init(schema: "", name: "") : nil)
                     })) {
                         ForEach(types + (authoringAvailable && engine == .postgresql ? ["reference"] : []), id: \.self) { Text($0).tag($0) }
+                        if plainIntegerCreate && !types.contains(column.type.kind) { Text(column.type.kind).tag(column.type.kind) }
                     }.controlHover().frame(width: 165)
                     Toggle("Allow NULL", isOn: $column.nullable).controlHover().disabled(!create || mariaDBFixedNullability)
                     if canRemove {
@@ -49,6 +51,7 @@ struct TableStructureNewColumnEditor: View {
                         TextField("Exact type name", text: Binding(get: { column.type.reference?.name ?? "" }, set: { column.type.reference?.name = $0 }))
                     }.textFieldStyle(.roundedBorder)
                 }
+                if !plainIntegerCreate {
                 TableStructureDefaultEditor(selection: Binding(get: { column.default }, set: { column.default = $0 ?? .init(kind: "none") }),
                     engine: engine, allowsKeep: false, authoringAvailable: authoringAvailable)
                     .disabled(column.generated?.storage != nil && column.generated?.storage != "none" || column.identity?.kind != nil && column.identity?.kind != "none")
@@ -68,6 +71,7 @@ struct TableStructureNewColumnEditor: View {
                         column.identity = $0
                         if $0?.kind != nil && $0?.kind != "none" { column.default = .init(kind: "none"); column.generated = nil; column.nullable = false }
                     }), engine: engine, allowsKeep: false)
+                }
                 }
                 if !create { Text("Appended columns are nullable. Required-column backfills and existing-table identity additions need a separately reviewed operation.").font(.caption).appSecondaryText() }
             }

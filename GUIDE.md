@@ -129,10 +129,24 @@ before reporting the outcome. Both actions require `LOCK TABLES` permission,
 strict mode, and stable catalog visibility, and Apply limits the retained-row
 comparison to 100,000 rows and 32 MiB.
 
+For a new MariaDB table, the storage picker also supports explicit MyISAM
+or Aria creation with plain signed `INT` or `BIGINT` columns. Preview requires
+`NO_ENGINE_SUBSTITUTION` and reviews one exact statement. MyISAM uses fixed row
+format. Aria uses checksummed PAGE format with statement crash protection.
+Writes on both engines survive SQL rollback. The dedicated review can reconcile
+the created table without enabling editing of its advanced storage kind.
+
+The structure editor can move one visible non-primary numeric column within
+an eligible ordinary InnoDB table containing numeric columns. The plan uses
+the column's captured definition and an explicit `FORCE, ALGORITHM=INPLACE`
+rebuild. Apply holds an exclusive table lock and checks the original native
+table identity, exact retained values, and final column order and properties.
+The table needs complete dependency visibility and a single-column primary key.
+
 Stored generation on existing tables, changes to existing generated or
-AUTO_INCREMENT columns, physical reordering or
-reconstruction, table removal, other type or encoding conversions, advanced
-MyISAM/Aria/history authoring, and other partition and physical operations remain
+AUTO_INCREMENT columns, other physical reordering or reconstruction,
+table removal, other type or encoding conversions, advanced
+existing MyISAM/Aria table authoring, history authoring, and other partition and physical operations remain
 outside the native review workflow.
 
 Schema comparison, guarded synchronization drafts, selected metadata observation,

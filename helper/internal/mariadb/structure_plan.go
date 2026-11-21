@@ -56,7 +56,14 @@ func (s *Session) StructureRender(b tableedit.Baseline, d tableedit.Draft) ([]st
 		parts = append(parts, "PRIMARY KEY ("+mariaDBQuotedColumns(identityKey.Columns)+")")
 	}
 	q := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
-	sql := "CREATE TABLE " + q + " (" + strings.Join(parts, ", ") + ") ENGINE=InnoDB;"
+	storage := "ENGINE=InnoDB"
+	if d.MariaDBCreateEngine != "" {
+		if !b.Target.Create || !d.MariaDBExplicitCreate() || !mariaDBStructureModeHas(b, "NO_ENGINE_SUBSTITUTION") {
+			return nil, nil, tableedit.ErrUnsupported
+		}
+		storage = mariaDBExplicitCreateSuffix(d.MariaDBCreateEngine)
+	}
+	sql := "CREATE TABLE " + q + " (" + strings.Join(parts, ", ") + ") " + storage + ";"
 	if !b.Target.Create {
 		if len(parts) != 1 || !d.Columns[0].Nullable {
 			return nil, nil, tableedit.ErrInvalid
@@ -97,7 +104,16 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		out.Risks = append(out.Risks, "Apply acquires a bounded table write lock and verifies the retained native definition and every row. ALGORITHM=COPY with LOCK=EXCLUSIVE rebuilds the table and can block concurrent reads and writes until verification finishes.")
 		return out, nil
 	}
+	if d.MariaDBCreateEngine != "" {
+		if migration {
+			return out, tableedit.ErrUnsupported
+		}
+		return s.prepareMariaDBExplicitCreate(ctx, b, d)
+	}
 	if d.NeedsAuthoringV5() {
+		if len(d.ColumnOrder) != 0 && !migration {
+			return s.prepareMariaDBNumericReorder(ctx, b, d)
+		}
 		return s.prepareMariaDBRequiredBackfill(ctx, b, d)
 	}
 	identityKey, err := mariaDBCreateIdentityKey(b.Target.Create, d)
@@ -383,6 +399,7 @@ func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Bas
 func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, backfill *mariaDBBackfillProof, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
 	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
 	defer cancel()
+	reorder := len(conditions) == 1 && conditions[0].Operation.Kind == "reorder"
 	var drop *tableedit.ColumnChange
 	if len(conditions) == 1 && conditions[0].Operation.Kind == "dropColumn" {
 		drop = conditions[0].Operation.Change
@@ -390,11 +407,18 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			return tableedit.Execution{State: "notStarted", Message: "The retained MariaDB column removal is invalid."}
 		}
 	}
-	dispatched, applied := false, false
+	dispatched, applied, changedAfterReorderError := false, false, false
 	proofMessage := ""
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.apply"}, func(_ *collector, _ *wire.Result) error {
 		if len(sql) != 1 || !strings.HasPrefix(sql[0], mariaDBDDLPrefix) {
 			return &adapter.ConnectionError{Category: "validation", Message: "The retained native DDL unit is invalid."}
+		}
+		if reorder {
+			condition := conditions[0]
+			expected, err := mariaDBNumericReorderSQL(b, condition.ColumnOrder)
+			if err != nil || sql[0] != expected || !tableedit.IsDigest(condition.AdvancedDataProof) || len(refs) != 0 || !mariaDBReorderDirectGrants(b) {
+				return &adapter.ConnectionError{Category: "validation", Message: "The retained native reorder proof is invalid."}
+			}
 		}
 		var rangeCheck *string
 		if len(conditions) == 1 && conditions[0].Operation.Change != nil && conditions[0].Operation.Change.Unsigned != nil {
@@ -411,6 +435,11 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			}
 			if fresh.Fingerprint != ref.Fingerprint {
 				return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
+			}
+		}
+		if len(conditions) == 1 && conditions[0].MariaDBCreateEngine != "" {
+			if err := s.readMariaDBExplicitCreateEngine(conditions[0].MariaDBCreateEngine); err != nil {
+				return err
 			}
 		}
 		var retained *mariaDBStructureRows
@@ -452,7 +481,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		if generation && conditions[0].Operation.Change.Generated != nil && conditions[0].Operation.Change.Generated.Storage != "none" {
 			excluded = append(excluded, conditions[0].Operation.Change.Name)
 		}
-		if backfill == nil && (generation || len(conditions) == 1 && conditions[0].Operation.Kind == "reorder") {
+		if backfill == nil && generation {
 			var e error
 			retained, e = s.captureMariaDBStructureRows(b, excluded...)
 			if e != nil {
@@ -478,7 +507,12 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return err
 				}
 			}
-			if backfill != nil || rangeCheck != nil {
+			if reorder {
+				if err := s.mariaDBReorderControls(); err != nil {
+					return err
+				}
+			}
+			if backfill != nil || rangeCheck != nil || reorder {
 				if err := s.acquireMariaDBStructureLock(b, false); err != nil {
 					return err
 				}
@@ -521,6 +555,17 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before the locked signedness conversion was sent."}
 				}
 			}
+			if reorder {
+				fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
+				identity, idError := s.mariaDBReorderIdentity(b)
+				if err != nil || idError != nil || fresh.Fingerprint != b.Fingerprint || identity != conditions[0].AdvancedDataProof {
+					return &adapter.ConnectionError{Category: "conflict", Message: "The reviewed MariaDB table identity or definition changed."}
+				}
+				retained, err = s.captureMariaDBStructureRows(fresh)
+				if err != nil {
+					return err
+				}
+			}
 			if progress != nil {
 				progress("running")
 			}
@@ -544,6 +589,12 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			err = execute()
 		}
 		if err != nil {
+			var rejection *wire.MyError
+			if reorder && dispatched && errors.As(err, &rejection) && !s.closed.Load() {
+				fresh, loadError := s.readLockedMariaDBStructure(ctx, b.Target)
+				identity, identityError := s.mariaDBReorderIdentity(b)
+				changedAfterReorderError = loadError != nil || identityError != nil || fresh.Fingerprint != b.Fingerprint || identity != conditions[0].AdvancedDataProof
+			}
 			return err
 		}
 		applied = true
@@ -571,6 +622,16 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			if err != nil || !mariaDBTypedStructurePreserved(b, fresh, conditions[0]) || !mariaDBNativeStructurePreserved(b, fresh, conditions[0]) {
 				proofMessage = "MariaDB acknowledged conversion, but its complete native definition could not be verified under the write lock. Reconcile before further work."
 				return err
+			}
+		}
+		if reorder {
+			condition := conditions[0]
+			fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
+			identity, identityError := s.mariaDBReorderIdentity(b)
+			if err != nil || identityError != nil || identity == condition.AdvancedDataProof ||
+				!tableedit.VerifyColumnOrder(b, fresh, condition.ColumnOrder, false) || !mariaDBNativeStructurePreserved(b, fresh, condition) {
+				proofMessage = "MariaDB acknowledged the ALTER, but the exact rebuilt table identity or preserved native schema could not be verified. Reconcile before further work."
+				return nil
 			}
 		}
 		if retainedPartitions != nil {
@@ -613,7 +674,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		}
 		return tableedit.Execution{State: "notStarted", Message: "No native DDL was sent (" + response.Category + "). Reconcile and prepare a new preview."}
 	}
-	if response.OutcomeUnknown || !response.Connected {
+	if changedAfterReorderError || response.OutcomeUnknown || !response.Connected {
 		return tableedit.Execution{State: "unknown", Message: "Native DDL acknowledgement was lost; the change may have been applied. Reconcile without retrying."}
 	}
 	return tableedit.Execution{State: "failed", Message: "MariaDB rejected this DDL unit (SQLSTATE " + response.SQLState + "). Earlier acknowledged units are not rolled back; no retry was attempted."}
@@ -630,6 +691,10 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 	refs := append([]tableedit.Baseline(nil), p.References...)
 	out := []tableedit.Execution{}
 	var backfill *mariaDBBackfillProof
+	reorder := len(p.Conditions) == 1 && p.Conditions[0].Operation.Kind == "reorder"
+	if reorder != (p.Reconstruction != nil && p.Reconstruction.Method == mariaDBNumericReorderMethod) {
+		return []tableedit.Execution{{State: "notStarted", Message: "The retained native reorder plan is invalid."}}
+	}
 	if p.Reconstruction != nil && p.Reconstruction.Method == "mariadb-native-backfill" {
 		if len(p.Conditions) != 3 || p.Conditions[1].Operation.Kind != "backfill" || p.Conditions[1].Operation.Name == nil {
 			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB backfill conditions are invalid."}}

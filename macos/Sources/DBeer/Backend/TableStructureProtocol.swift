@@ -4,6 +4,7 @@ let structureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGenerated
 let structureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 let structureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
 let structureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
+let structureMariaDBExplicitCreateEngineCapability = "tableStructureMariaDBExplicitCreateEngineV1"
 let structureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
 
 // Exact typed table edits and immutable helper plan identities.
@@ -120,12 +121,13 @@ struct StructureDraft: Codable, Equatable, Sendable {
     var backfills: [StructureBackfill]? = nil
     var columnOrder: [String]? = nil
     var reconstruct: Bool? = nil
+    var mariaDBCreateEngine: String? = nil
 }
 extension StructureDraft {
-    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct }
+    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([StructureColumn].self, forKey: .columns)
         if c.contains(.changes), try c.decodeNil(forKey: .changes) { throw BackendTransportError(.invalidMessage) }
@@ -149,6 +151,11 @@ extension StructureDraft {
         backfills = try c.decodeIfPresent([StructureBackfill].self, forKey: .backfills)
         columnOrder = try c.decodeIfPresent([String].self, forKey: .columnOrder)
         reconstruct = try c.decodeIfPresent(Bool.self, forKey: .reconstruct)
+        if c.contains(.mariaDBCreateEngine) {
+            let engine = try c.decode(String.self, forKey: .mariaDBCreateEngine)
+            guard authoringVersion == 2, ["MyISAM", "Aria"].contains(engine) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBCreateEngine = engine
+        }
         if authoringVersion != 4 && authoringVersion != 5 {
             guard !c.contains(.dropTable) else { throw BackendTransportError(.invalidMessage) }
             if c.contains(.changes) {
@@ -296,12 +303,13 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var migration: StructureMigrationRequest? = nil
     var physical: StructurePhysicalRequest? = nil
     var observeMariaDBSignedness: Bool? = nil
+    var mariaDBCreateEngine: String? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, mariaDBCreateEngine }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "mariaDBCreateEngine"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -321,6 +329,7 @@ extension StructureRequest {
             guard try c.decode(Bool.self, forKey: .observeMariaDBSignedness) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBSignedness = true
         }
+        if c.contains(.mariaDBCreateEngine) { mariaDBCreateEngine = try c.decode(String.self, forKey: .mariaDBCreateEngine) }
     }
 }
 
@@ -619,7 +628,8 @@ extension StructureDraft {
               renameTable.map(StructureTarget.identifier) ?? true,
               Set((columns.map(\.name) + changes.map(\.name)).map { Data($0.utf8) }).count == columns.count + changes.count,
               Set(indexes.map { Data($0.name.utf8) }).count == indexes.count, Set(keys.map { Data($0.name.utf8) }).count == keys.count,
-              !destructive || allowDestructive == true else { return false }
+              !destructive || allowDestructive == true,
+              mariaDBCreateEngine == nil || hasMariaDBExplicitCreateShape else { return false }
         return columns.allSatisfy(\.valid) && changes.allSatisfy(\.valid) && indexes.allSatisfy(\.valid) && keys.allSatisfy(\.valid)
     }
 }
@@ -632,6 +642,9 @@ extension StructureRequest {
     }
     func valid(for type: String) -> Bool {
         if let observeMariaDBSignedness, !observeMariaDBSignedness || !Self.permitsMariaDBSignednessObservation(for: type) { return false }
+        if let engine = mariaDBCreateEngine {
+            guard type == "structure.load", target?.create == true, target?.reconcile == true, ["MyISAM", "Aria"].contains(engine) else { return false }
+        }
         if type.hasPrefix("structure.physical.") { return target == nil && baselineId == nil && draft == nil && apply == nil && validation == nil && migration == nil && physical?.valid(for: type) == true }; guard physical == nil else { return false }
         if type.hasPrefix("structure.migration.") {
             return target == nil && baselineId == nil && draft == nil && apply == nil && validation == nil && migration?.valid(for: type) == true
@@ -795,7 +808,7 @@ extension StructureDraft {
     var minimumAuthoringVersion: Int? { hasReconstructionIntent ? 5 : hasDestructiveIntent ? 4 : requiresIndexAuthoring ? 3 : requiresAuthoringV2 ? 2 : nil }
     var requiresIndexAuthoring: Bool { (indexes ?? []).contains { $0.definition != nil } }
     var requiresAuthoringV2: Bool {
-        !(backfills ?? []).isEmpty || renameTable != nil || columns.contains { $0.type.reference != nil || $0.generated != nil || $0.identity != nil || $0.default.kind == "expression" } ||
+        mariaDBCreateEngine != nil || !(backfills ?? []).isEmpty || renameTable != nil || columns.contains { $0.type.reference != nil || $0.generated != nil || $0.identity != nil || $0.default.kind == "expression" } ||
         (changes ?? []).contains { $0.renameTo != nil || $0.generated != nil || $0.identity != nil || $0.type?.reference != nil || $0.default?.kind == "expression" }
     }
 }
@@ -930,6 +943,7 @@ extension StructureDraft {
         try c.encodeIfPresent(backfills, forKey: .backfills)
         try c.encodeIfPresent(columnOrder, forKey: .columnOrder)
         try c.encodeIfPresent(reconstruct, forKey: .reconstruct)
+        try c.encodeIfPresent(mariaDBCreateEngine, forKey: .mariaDBCreateEngine)
     }
 }
 
@@ -1187,11 +1201,46 @@ extension StructurePlan {
     }
 }
 
+extension StructureDraft {
+    var hasMariaDBExplicitCreateShape: Bool {
+        ["MyISAM", "Aria"].contains(mariaDBCreateEngine ?? "") && authoringVersion == 2 &&
+            !dropTable && renameTable == nil && !requiresReconstructionAuthoring && !columns.isEmpty &&
+            (changes ?? []).isEmpty && (keys ?? []).isEmpty && (indexes ?? []).isEmpty && columns.allSatisfy {
+                ["integer", "bigint"].contains($0.type.kind) && $0.default.kind == "none" && $0.generated == nil && $0.identity == nil
+            }
+    }
+}
+
+extension StructureBaseline {
+    func observesMariaDBExplicitCreate(engine storage: String, target created: StructureTarget) -> Bool {
+        guard engine == "mariadb", !target.create, !created.create, target == created, let advanced,
+              advanced.scope == "operation", advanced.nontransactional, advanced.familyCount == 1,
+              advanced.kinds == ["mariaDB" + storage], let relations = advanced.relations, relations.count == 1,
+              let relation = relations.first, relation.target == target, relation.kind == "table",
+              relation.storageEngine == storage else { return false }
+        return advanced.operations.allSatisfy { !$0.available }
+    }
+}
+
+extension StructurePlan {
+    func matchesMariaDBExplicitCreate(_ draft: StructureDraft, target reviewed: StructureTarget) -> Bool {
+        guard draft.valid(for: .mariadb), let storage = draft.mariaDBCreateEngine,
+              target == reviewed, target.create, !droppedTarget, resultTarget == nil, destructive == true,
+              sql.count == 1, validationChecks.isEmpty, consequences.count == 1,
+              consequences[0].kind == "storageEngine", consequences[0].object == storage else { return false }
+        let quote = { (identifier: String) in "`" + identifier.replacingOccurrences(of: "`", with: "``", options: .literal) + "`" }
+        let definitions = draft.columns.map { quote($0.name) + ($0.type.kind == "integer" ? " INT" : " BIGINT") + ($0.nullable ? "" : " NOT NULL") }
+        let suffix = storage == "MyISAM" ? "ENGINE=MyISAM ROW_FORMAT=FIXED" : "ENGINE=Aria PAGE_CHECKSUM=1 ROW_FORMAT=PAGE TRANSACTIONAL=1"
+        let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nCREATE TABLE \(quote(target.schema)).\(quote(target.table)) (\(definitions.joined(separator: ", "))) \(suffix);"
+        return sql[0].utf8.elementsEqual(expected.utf8)
+    }
+}
+
 // Generic intent syntax admits MariaDB's native precision; the owning engine
 // retains its narrower bound before a typed preview can be requested.
 extension StructureDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && numericScalePermitted(for: engine)
+        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil || engine == .mariadb)
     }
     func numericScalePermitted(for engine: DatabaseEngine?) -> Bool {
         let maximum = engine == .mariadb ? 38 : 30

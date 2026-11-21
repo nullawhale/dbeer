@@ -3,6 +3,8 @@ import Foundation
 @MainActor
 private final class TableStructureSessionLease {
     var client: BackendClient?
+    var mariaDBExplicitCreateSupported = false
+    var supportsMariaDBNumericReorder = false
 }
 
 extension ApplicationWorkspace {
@@ -59,7 +61,15 @@ extension ApplicationWorkspace {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed or the helper does not support structure editing.")
                 }
+                let supportsExplicitCreate = await client.supportsMariaDBExplicitCreate(sessionId: session)
+                let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
+                guard current() else {
+                    _ = try? await client.request(.disconnect(sessionId: session))
+                    throw ExecutionPolicyError(message: "The connection changed.")
+                }
+                lease.mariaDBExplicitCreateSupported = supportsExplicitCreate
                 lease.client = client
+                lease.supportsMariaDBNumericReorder = supportsReorder
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -81,6 +91,10 @@ extension ApplicationWorkspace {
                 service?.capabilities.contains(structureMariaDBSignednessCapability) == true
             }, mariaDBRequiredBackfillSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBRequiredBackfillCapability) == true
+            }, mariaDBExplicitCreateSupported: { [weak service] in
+                lease.mariaDBExplicitCreateSupported && service?.capabilities.contains(structureMariaDBExplicitCreateEngineCapability) == true
+            }, mariaDBNumericReorderSupported: { [weak service] in
+                lease.supportsMariaDBNumericReorder && service?.capabilities.contains(structureMariaDBNumericReorderCapability) == true
             }, confirmPlan: { [weak self] plan, _ in
                 guard let self, current() else { return false }
                 let consequences = plan.consequences.map { $0.object + ": " + $0.message }

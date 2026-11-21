@@ -69,6 +69,9 @@ func (t DataType) ValidForEngine(engine string) bool {
 	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
+	if d.MariaDBCreateEngine != "" && engine != "mariadb" {
+		return ErrUnsupported
+	}
 	if err := d.Validate(); err != nil {
 		return err
 	}
@@ -117,17 +120,18 @@ func (c Column) Valid() bool {
 }
 
 type Draft struct {
-	Backfills        []Backfill     `json:"backfills,omitempty"`
-	ColumnOrder      []string       `json:"columnOrder,omitempty"`
-	Reconstruct      bool           `json:"reconstruct,omitempty"`
-	DropTable        bool           `json:"dropTable,omitempty"`
-	AuthoringVersion int            `json:"authoringVersion,omitempty"`
-	RenameTable      *string        `json:"renameTable,omitempty"`
-	Columns          []Column       `json:"columns"`
-	Changes          []ColumnChange `json:"changes,omitempty"`
-	Indexes          []IndexEdit    `json:"indexes,omitempty"`
-	Keys             []KeyEdit      `json:"keys,omitempty"`
-	AllowDestructive bool           `json:"allowDestructive,omitempty"`
+	MariaDBCreateEngine string         `json:"mariaDBCreateEngine,omitempty"`
+	Backfills           []Backfill     `json:"backfills,omitempty"`
+	ColumnOrder         []string       `json:"columnOrder,omitempty"`
+	Reconstruct         bool           `json:"reconstruct,omitempty"`
+	DropTable           bool           `json:"dropTable,omitempty"`
+	AuthoringVersion    int            `json:"authoringVersion,omitempty"`
+	RenameTable         *string        `json:"renameTable,omitempty"`
+	Columns             []Column       `json:"columns"`
+	Changes             []ColumnChange `json:"changes,omitempty"`
+	Indexes             []IndexEdit    `json:"indexes,omitempty"`
+	Keys                []KeyEdit      `json:"keys,omitempty"`
+	AllowDestructive    bool           `json:"allowDestructive,omitempty"`
 }
 
 func (d Draft) Valid() bool { return d.Validate() == nil }
@@ -164,25 +168,26 @@ type Baseline struct {
 	Limitations      []string                  `json:"limitations"`
 }
 type Plan struct {
-	AdvancedProof    *AdvancedEvidence `json:"-"`
-	Reconstruction   *Reconstruction   `json:"-"`
-	DroppedTarget    bool              `json:"droppedTarget,omitempty"`
-	Consequences     []Consequence     `json:"consequences,omitempty"`
-	ValidationChecks []ValidationCheck `json:"validationChecks,omitempty"`
-	IndexGuards      []IndexGuard      `json:"-"`
-	ResultTarget     *Target           `json:"resultTarget,omitempty"`
-	Types            []TypeGuard       `json:"-"`
-	RenamedColumns   map[string]string `json:"-"`
-	Conditions       []Condition       `json:"-"`
-	References       []Baseline        `json:"-"`
-	Destructive      bool              `json:"destructive"`
-	ID               string            `json:"id"`
-	BaselineID       string            `json:"baselineId"`
-	Digest           string            `json:"digest"`
-	Target           Target            `json:"target"`
-	SQL              []string          `json:"sql"`
-	Risks            []string          `json:"risks"`
-	Created          time.Time         `json:"-"`
+	MariaDBCreateEngine string            `json:"-"`
+	AdvancedProof       *AdvancedEvidence `json:"-"`
+	Reconstruction      *Reconstruction   `json:"-"`
+	DroppedTarget       bool              `json:"droppedTarget,omitempty"`
+	Consequences        []Consequence     `json:"consequences,omitempty"`
+	ValidationChecks    []ValidationCheck `json:"validationChecks,omitempty"`
+	IndexGuards         []IndexGuard      `json:"-"`
+	ResultTarget        *Target           `json:"resultTarget,omitempty"`
+	Types               []TypeGuard       `json:"-"`
+	RenamedColumns      map[string]string `json:"-"`
+	Conditions          []Condition       `json:"-"`
+	References          []Baseline        `json:"-"`
+	Destructive         bool              `json:"destructive"`
+	ID                  string            `json:"id"`
+	BaselineID          string            `json:"baselineId"`
+	Digest              string            `json:"digest"`
+	Target              Target            `json:"target"`
+	SQL                 []string          `json:"sql"`
+	Risks               []string          `json:"risks"`
+	Created             time.Time         `json:"-"`
 }
 type Apply struct {
 	PlanID      string `json:"planId"`
@@ -214,6 +219,7 @@ func IsDigest(s string) bool {
 
 type Request struct {
 	ObserveMariaDBSignedness bool              `json:"observeMariaDBSignedness,omitempty"`
+	MariaDBCreateEngine      string            `json:"mariaDBCreateEngine,omitempty"`
 	Physical                 *PhysicalRequest  `json:"physical,omitempty"`
 	Migration                *MigrationRequest `json:"migration,omitempty"`
 	Validation               *Apply            `json:"validation,omitempty"`
@@ -225,6 +231,9 @@ type Request struct {
 
 func (r Request) Valid(command string) bool {
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {
+		return false
+	}
+	if r.MariaDBCreateEngine != "" && (command != "structure.load" || r.Target == nil || !r.Target.Create || !r.Target.Reconcile || !MariaDBExplicitCreateEngine(r.MariaDBCreateEngine)) {
 		return false
 	}
 	if strings.HasPrefix(command, "structure.physical.") {
@@ -263,13 +272,14 @@ type StepOutcome struct {
 	Message string `json:"message,omitempty"`
 }
 type Outcome struct {
-	DroppedTarget bool          `json:"droppedTarget,omitempty"`
-	ExecutionID   string        `json:"executionId"`
-	PlanID        string        `json:"planId"`
-	State         string        `json:"state"`
-	Steps         []StepOutcome `json:"steps"`
-	Observed      *Baseline     `json:"observed,omitempty"`
-	RefreshError  string        `json:"refreshError,omitempty"`
+	MariaDBCreateEngine string        `json:"-"`
+	DroppedTarget       bool          `json:"droppedTarget,omitempty"`
+	ExecutionID         string        `json:"executionId"`
+	PlanID              string        `json:"planId"`
+	State               string        `json:"state"`
+	Steps               []StepOutcome `json:"steps"`
+	Observed            *Baseline     `json:"observed,omitempty"`
+	RefreshError        string        `json:"refreshError,omitempty"`
 }
 type Reply struct {
 	Physical   *PhysicalReply     `json:"physical,omitempty"`
@@ -402,7 +412,7 @@ func (s *Store) PreviewContext(ctx context.Context, a Adapter, id string, d Draf
 	if !validReview(consequences, validationChecks) || droppedTarget != d.DropTable {
 		return Reply{}, ErrInvalid
 	}
-	p := &Plan{AdvancedProof: advancedProof, Reconstruction: reconstruction, DroppedTarget: droppedTarget, Consequences: consequences, ValidationChecks: validationChecks, ID: Token(), BaselineID: id, Target: s.baseline.Target, SQL: sql, Risks: risks, References: references, Destructive: d.Destructive() || d.RequiresEffectConfirmation(), ResultTarget: resultTarget, Types: types, IndexGuards: indexGuards, Conditions: conditions, Created: time.Now()}
+	p := &Plan{MariaDBCreateEngine: d.MariaDBCreateEngine, AdvancedProof: advancedProof, Reconstruction: reconstruction, DroppedTarget: droppedTarget, Consequences: consequences, ValidationChecks: validationChecks, ID: Token(), BaselineID: id, Target: s.baseline.Target, SQL: sql, Risks: risks, References: references, Destructive: d.Destructive() || d.RequiresEffectConfirmation(), ResultTarget: resultTarget, Types: types, IndexGuards: indexGuards, Conditions: conditions, Created: time.Now()}
 	identities := []string{}
 	for _, b := range references {
 		identities = append(identities, b.Fingerprint)
@@ -429,7 +439,7 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 		return Reply{}, e
 	}
 	b := *s.baseline
-	s.outcome = &Outcome{ExecutionID: r.ExecutionID, PlanID: p.ID, State: "applying", Steps: make([]StepOutcome, len(p.SQL))}
+	s.outcome = &Outcome{MariaDBCreateEngine: p.MariaDBCreateEngine, ExecutionID: r.ExecutionID, PlanID: p.ID, State: "applying", Steps: make([]StepOutcome, len(p.SQL))}
 	for i := range s.outcome.Steps {
 		s.outcome.Steps[i].State = "notStarted"
 	}

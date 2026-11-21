@@ -7,6 +7,21 @@ struct TableStructureDraftFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let support = model.baseline?.advanced { TableStructureAdvancedKindDetails(support: support) }
+            if model.mariaDBExplicitCreateAvailable {
+                Picker("Storage engine", selection: Binding(get: { model.draft.mariaDBCreateEngine ?? "InnoDB" }, set: {
+                    model.draft.mariaDBCreateEngine = $0 == "InnoDB" ? nil : $0
+                })) {
+                    ForEach(["InnoDB", "MyISAM", "Aria"], id: \.self) { Text($0).tag($0) }
+                }.controlHover()
+            }
+            if model.draft.mariaDBCreateEngine != nil {
+                Text("Use signed INT or BIGINT columns without explicit defaults, generated values, identity, keys or indexes.")
+                    .font(.caption).appSecondaryText()
+                if !model.draft.hasMariaDBExplicitCreateShape {
+                    Text("Select InnoDB to revise unsupported draft fields before choosing MyISAM or Aria.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
             if model.mariaDBRangeAppendAvailable { mariaDBRangeAppendFields } else { ordinaryFields }
         }.disabled(!canEdit)
     }
@@ -51,7 +66,8 @@ struct TableStructureDraftFields: View {
             ForEach(model.draft.columns.indices, id: \.self) { i in
                 TableStructureNewColumnEditor(column: columnBinding(i), number: i + 1, engine: model.profile.engine,
                     create: model.create, authoringAvailable: model.authoringAvailable, mariaDBGeneratedColumnsAvailable: model.mariaDBGeneratedColumnsAvailable,
-                    mariaDBAutoIncrementCreateAvailable: model.mariaDBAutoIncrementCreateAvailable, canRemove: !model.create || model.draft.columns.count > 1) {
+                    mariaDBAutoIncrementCreateAvailable: model.mariaDBAutoIncrementCreateAvailable,
+                    plainIntegerCreate: model.draft.mariaDBCreateEngine != nil, canRemove: !model.create || model.draft.columns.count > 1) {
                     guard canEdit, model.draft.columns.indices.contains(i) else { return }
                     let removed = model.draft.columns.remove(at: i)
                     let fills = (model.draft.backfills ?? []).filter { !StructureTarget.sameIdentifier($0.column, removed.name) }
@@ -70,7 +86,7 @@ struct TableStructureDraftFields: View {
                     model.draft.columns.append(TableStructureEditorModel.emptyColumn)
                 }.controlHover().disabled(!canEdit || model.draft.columns.count >= 128)
             }
-            TableStructureIntentEditors(model: model, allowCrossDatabase: allowCrossDatabase)
+            if model.draft.mariaDBCreateEngine == nil { TableStructureIntentEditors(model: model, allowCrossDatabase: allowCrossDatabase) }
             if !model.create && model.permitsAdvanced("reconstruction") { TableStructureReconstructionEditor(model: model) }
             }.disabled(model.draft.dropTable)
             if model.draft.dropTable {

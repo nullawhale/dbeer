@@ -161,6 +161,9 @@ func mariaDBExpectedForeignNamesOperations(before, after, source tableedit.Basel
 }
 func mariaDBTypedStructurePreserved(before, after tableedit.Baseline, c tableedit.Condition) bool {
 	if c.Operation.Kind == "create" {
+		if c.MariaDBCreateEngine != "" && !mariaDBExplicitCreatePreserved(before, after, c) {
+			return false
+		}
 		if key := c.Operation.Key; key != nil {
 			if after.Advanced != nil || after.Facts == nil || after.Facts.Table.Storage.Value == nil || *after.Facts.Table.Storage.Value != "InnoDB" || len(after.Keys) != 1 || len(after.Indexes) != 1 {
 				return false

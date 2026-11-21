@@ -30,6 +30,10 @@ import Testing
         try await exercise(basicStructureWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperExplicitMariaDBCreateRetainsOnlyTheReviewedKind() async throws {
+        try await exercise(explicitCreateWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperRequiredBackfillRetainsScopeAndStatus() async throws {
         try await exercise(backfillWorkflow: true)
     }
@@ -49,8 +53,12 @@ import Testing
     func normalHelperSignednessValidatesRangeAndRetainsReceipt() async throws {
         try await exercise(signednessWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperNumericReorderRetainsExactRowsAndOrder() async throws {
+        try await exercise(reorderWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -127,9 +135,15 @@ import Testing
             } else if basicStructureWorkflow {
                 try await basicStructure(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_basic", setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if explicitCreateWorkflow {
+                try await explicitCreate(workspace, target: sql, profile: profile, schema: settings.database,
+                    stem: table, setAcceptance: { accept = $0 })
             } else if backfillWorkflow {
                 try await backfill(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_fill", setAcceptance: { accept = $0 }, confirmations: { confirmations })
+            } else if reorderWorkflow {
+                try await reorderNumeric(workspace, target: sql, profile: profile, schema: settings.database, table: table + "_reorder",
+                    setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if migrationWorkflow {
                 try await repairForeignKey(workspace, target: sql, observer: other, profile: profile, schema: settings.database, table: table,
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
@@ -402,6 +416,52 @@ import Testing
         await workspace.run(target, sql: "ROLLBACK")
     }
 
+    private func reorderNumeric(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
+                                setAcceptance: (Bool) -> Void, confirmations: () -> [OperationConfirmation]) async throws {
+        do {
+            await workspace.run(target, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, a BIGINT UNSIGNED NOT NULL DEFAULT 18446744073709551615, b INT DEFAULT NULL COMMENT 'retained comment', c DECIMAL(40,12), secret SMALLINT DEFAULT -7 INVISIBLE, KEY retained (b,a)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC")
+            try #require(target.runtime?.queryFailure == nil && target.localError == nil)
+            await workspace.run(target, sql: "INSERT INTO \(table)(id,a,b,c,secret) VALUES (1,18446744073709551615,NULL,12345678901234567890.123456789012,-7),(2,9007199254740993,-8,NULL,NULL)")
+            try #require(target.runtime?.queryFailure == nil)
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table"), create: false)
+            let model = try #require(workspace.structureEditor)
+            try #require(model.mariaDBNumericReorderAvailable && !model.reconstructionAvailable)
+            let original = ["id", "a", "b", "c", "secret"]
+            let reordered = ["id", "b", "a", "c", "secret"]
+            model.draft = .init(columns: [], allowDestructive: true, columnOrder: original)
+            #expect(!model.canPreview)
+            model.moveReconstructionColumn(at: 2, by: -1)
+            model.draft.allowDestructive = true
+            try #require(model.canPreview && model.draft.columnOrder == reordered)
+            let reviewCount = confirmations().count
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reorder plan"))
+            #expect(plan.sql.count == 1 && plan.sql[0].hasSuffix("MODIFY COLUMN `b` int(11) DEFAULT NULL COMMENT 'retained comment' AFTER `id`, FORCE, ALGORITHM=INPLACE, LOCK=NONE;"))
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.preview == plan && model.outcome == nil && confirmations().count == reviewCount + 1)
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcome)
+            try #require(outcome.state == "applied" && outcome.steps.allSatisfy { $0.state == "applied" && $0.message?.isEmpty != false })
+            #expect(outcome.observed?.columns.map(\.name) == reordered)
+            await model.checkExecutionStatus()
+            #expect(model.outcome?.executionId == outcome.executionId && model.preview == nil)
+            await workspace.run(target, sql: "SELECT id,a,b,c,secret FROM \(table) ORDER BY id")
+            #expect(target.runtime?.result?.rows == [["1", "18446744073709551615", nil, "12345678901234567890.123456789012", "-7"], ["2", "9007199254740993", "-8", nil, nil]])
+            await workspace.run(target, sql: "SELECT * FROM \(table) ORDER BY id")
+            #expect(target.runtime?.result?.columns?.map(\.name) == ["id", "b", "a", "c"])
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE \(table)")
+            try #require(target.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
+    }
+
     private func backfill(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
                           setAcceptance: (Bool) -> Void, confirmations: () -> [OperationConfirmation]) async throws {
         do {
@@ -442,6 +502,56 @@ import Testing
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
             throw error
+        }
+    }
+
+    private func explicitCreate(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, stem: String,
+                                setAcceptance: (Bool) -> Void) async throws {
+        for storage in ["MyISAM", "Aria"] {
+            let table = stem + "_" + storage.lowercased()
+            do {
+                await workspace.openTableStructure(CatalogNode(profileID: profile, name: schema, kind: .schema, schema: schema), create: true)
+                let model = try #require(workspace.structureEditor)
+                model.table = table
+                await model.load()
+                try #require(model.error == nil && model.mariaDBExplicitCreateAvailable && !model.destructiveAvailable)
+                model.draft = .init(columns: [
+                    .init(name: "z", type: .init(kind: "integer"), nullable: false, default: .init(kind: "none")),
+                    .init(name: "a", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"))
+                ], mariaDBCreateEngine: storage)
+                await model.preparePreview()
+                let plan = try #require(model.preview)
+                #expect(plan.sql.count == 1 && plan.sql[0].contains("ENGINE=" + storage))
+                setAcceptance(false)
+                await model.apply()
+                #expect(model.preview == plan && model.outcome == nil)
+                await workspace.run(target, sql: "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(table)'")
+                #expect(target.runtime?.result?.rows == [["0"]])
+                setAcceptance(true)
+                await model.apply()
+                let outcome = try #require(model.outcome)
+                try #require(outcome.state == "applied" && outcome.steps.allSatisfy { $0.message?.isEmpty != false })
+                #expect(outcome.observed?.advanced?.nontransactional == true && outcome.observed?.columns.map(\.name) == ["z", "a"])
+                await model.checkExecutionStatus()
+                #expect(model.outcome?.executionId == outcome.executionId)
+                await model.load()
+                try #require(model.error == nil && model.baseline?.advanced?.nontransactional == true && !model.create)
+                #expect(model.baseline?.advanced?.operations.allSatisfy { !$0.available } == true && !model.canPreview)
+                await workspace.run(target, sql: "START TRANSACTION")
+                await workspace.run(target, sql: "INSERT INTO \(table)(z) VALUES(17)")
+                try #require(target.runtime?.queryFailure == nil)
+                await workspace.run(target, sql: "ROLLBACK")
+                await workspace.run(target, sql: "SELECT z,a FROM \(table)")
+                #expect(target.runtime?.result?.rows == [["17", nil]])
+                await workspace.closeTableStructure()
+                await workspace.run(target, sql: "DROP TABLE \(table)")
+                try #require(target.runtime?.queryFailure == nil)
+            } catch {
+                setAcceptance(true)
+                await workspace.closeTableStructure()
+                await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+                throw error
+            }
         }
     }
 

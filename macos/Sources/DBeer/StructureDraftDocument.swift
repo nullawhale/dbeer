@@ -19,13 +19,14 @@ enum StructureDraftFileError: LocalizedError {
 struct StructureDraftDocument: Codable, Equatable, Sendable {
     static let maximumBytes = 1_048_576
     static let currentFormatVersion = 5
+    static let mariaDBExplicitCreateFormatVersion = 6
     let formatVersion: Int
     let engine: DatabaseEngine
     let target: StructureTarget
     let draft: StructureDraft
 
     init(engine: DatabaseEngine, target: StructureTarget, draft: StructureDraft) {
-        formatVersion = Self.currentFormatVersion
+        formatVersion = draft.mariaDBCreateEngine == nil ? Self.currentFormatVersion : Self.mariaDBExplicitCreateFormatVersion
         self.engine = engine
         self.target = .init(schema: target.schema, table: target.table, create: target.create)
         var retained = draft
@@ -46,12 +47,15 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         }
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let version = try values.decode(Int.self, forKey: .formatVersion)
-        guard [1, 2, 3, 4, Self.currentFormatVersion].contains(version) else {
+        guard [1, 2, 3, 4, Self.currentFormatVersion, Self.mariaDBExplicitCreateFormatVersion].contains(version) else {
             throw StructureDraftFileError.invalidDocument
         }
         let target = try values.decode(StructureTarget.self, forKey: .target)
         guard target.reconcile == nil else { throw StructureDraftFileError.invalidDocument }
         let draft = try values.decode(StructureDraft.self, forKey: .draft)
+        guard (version == Self.mariaDBExplicitCreateFormatVersion) == (draft.mariaDBCreateEngine != nil) else {
+            throw StructureDraftFileError.invalidDocument
+        }
         if version < 5 {
             let intent = try values.nestedContainer(keyedBy: DraftFileCodingKey.self, forKey: .draft)
             guard !intent.allKeys.contains(where: { ["backfills", "columnOrder", "reconstruct"].contains($0.stringValue) }),
@@ -90,6 +94,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
               (draft.backfills?.count ?? 0) <= 128, (draft.columnOrder?.count ?? 0) <= 128,
               (draft.backfills ?? []).allSatisfy({ Self.name($0.column) && Self.text($0.expression, maximum: 4096) }),
               (draft.columnOrder ?? []).allSatisfy(Self.name) else { return false }
+        guard draft.mariaDBCreateEngine == nil || (engine == .mariadb && target.create && draft.hasMariaDBExplicitCreateShape) else { return false }
         // Incomplete editor fields remain saveable, while imported collections and text stay bounded.
         return draft.columns.allSatisfy { column in
             Self.name(column.name) && Self.type(column.type) && Self.defaultValue(column.default) && Self.generation(column.generated) && Self.identity(column.identity)

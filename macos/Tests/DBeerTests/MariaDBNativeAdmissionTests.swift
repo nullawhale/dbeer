@@ -27,20 +27,22 @@ struct MariaDBNativeAdmissionTests {
               sslMode: "disable", engine: engine, sqlite: engine == .sqlite ? .init(path: "/synthetic/unused.sqlite") : nil)
     }
     private func client(baselineScale: Int = 30, mariaDBGeneratedColumns: Bool = false, mariaDBAutoIncrementCreate: Bool = false,
-                        mariaDBDropColumn: Bool = false, rangeSupport: (helper: Bool, owner: Bool, broad: Bool)? = nil) -> BackendClient {
+                        mariaDBDropColumn: Bool = false, rangeSupport: (helper: Bool, owner: Bool, broad: Bool)? = nil,
+                        explicitCreate: (hello: Bool, owner: Bool)? = nil) -> BackendClient {
         BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json,sys
         cap='tableStructurePhysicalV1';owners={};serial=0;scale=int(sys.argv[1])
         virtual=sys.argv[2]=='1';virtual_cap='tableStructureMariaDBGeneratedColumnsV1'
         identity=sys.argv[3]=='1';identity_cap='tableStructureMariaDBAutoIncrementCreateV1'
         drop=sys.argv[4]=='1';drop_cap='tableStructureMariaDBDropColumnV1'
-        send_range,range_helper,range_owner,broader=[v=='1' for v in sys.argv[5:]]
+        send_range,range_helper,range_owner,broader,create_hello,create_owner=[v=='1' for v in sys.argv[5:]]
+        create_cap='tableStructureMariaDBExplicitCreateEngineV1'
         range_cap='tableStructureMariaDBRangeAppendV1'
         operations=['renameTable','renameColumn','addColumn','dropColumn','default','nullable','type','index','key','foreignKey','generation','reconstruction','hierarchy']
         def send(v): print(json.dumps(v),flush=True)
         for line in sys.stdin:
             c=json.loads(line);typ=c['type'];base=dict(requestId=c['requestId'])
-            if typ=='hello':send(dict(base,type='hello.ack',protocolVersion=6,capabilities=[cap]+([range_cap] if range_helper else [])));continue
+            if typ=='hello':send(dict(base,type='hello.ack',protocolVersion=6,capabilities=[cap]+([range_cap] if range_helper else [])+([create_cap] if create_hello else [])));continue
             if typ=='shutdown':send(dict(base,type='shutdown.ack'));break
             if typ=='connect':
                 serial+=1;session='owner-'+str(serial);engine=c['connection']['engine'];owners[session]=engine
@@ -49,6 +51,7 @@ struct MariaDBNativeAdmissionTests {
                 if identity and engine=='mariadb' and serial==1:caps.append(identity_cap)
                 if drop and engine=='mariadb' and serial==1:caps.append(drop_cap)
                 if range_owner and engine=='mariadb' and serial==1:caps.append(range_cap)
+                if create_owner and engine=='mariadb' and serial==1:caps.append(create_cap)
                 send(dict(base,type='connect.result',sessionId=session,engine=engine,transactionStatus='idle',connected=True,capabilities=caps));continue
             base['sessionId']=c['sessionId']
             if typ=='disconnect':send(dict(base,type='disconnect.ack'));continue
@@ -58,7 +61,7 @@ struct MariaDBNativeAdmissionTests {
                 send(dict(base,type=typ+'.result',connected=False,structure=dict(physical={})));continue
             if typ=='structure.load':
                 column=dict(name='amount',nativeType='numeric(65,'+str(scale)+')',nullable=True,editableType=dict(kind='numeric',precision=65,scale=scale))
-                baseline=dict(id='baseline',target=c['structure']['target'],engine=owners[c['sessionId']],fingerprint='a'*64,columns=[column],limitations=[])
+                baseline=dict(id='baseline',target=c['structure']['target'],engine=owners[c['sessionId']],fingerprint='a'*64,columns=[] if c['structure']['target']['create'] else [column],limitations=[])
                 if send_range:
                     baseline['dependencyProof']=True
                     baseline['advanced']=dict(kinds=['mariaDBPartitions'],scope='operation',familyCount=1,nontransactional=False,
@@ -68,7 +71,7 @@ struct MariaDBNativeAdmissionTests {
                 send(dict(base,type=typ+'.result',connected=True,transactionStatus='idle',structure=dict(baseline=baseline)));continue
             send(dict(base,type='error',category='syntheticPreviewReached',message='Typed preview reached private peer',connected=True,outcomeUnknown=False,sqlNotExecuted=True))
         """, String(baselineScale), mariaDBGeneratedColumns ? "1" : "0", mariaDBAutoIncrementCreate ? "1" : "0", mariaDBDropColumn ? "1" : "0"] +
-            [rangeSupport != nil, rangeSupport?.helper == true, rangeSupport?.owner == true, rangeSupport?.broad == true].map { $0 ? "1" : "0" })
+            [rangeSupport != nil, rangeSupport?.helper == true, rangeSupport?.owner == true, rangeSupport?.broad == true, explicitCreate?.hello == true, explicitCreate?.owner == true].map { $0 ? "1" : "0" })
     }
     private func expectPreview(_ client: BackendClient, _ command: BackendCommand, admitted: Bool) async throws {
         if admitted {
@@ -105,6 +108,50 @@ struct MariaDBNativeAdmissionTests {
             }
             _ = await client.shutdown()
         } catch { _ = await client.shutdown(); throw error }
+    }
+
+    @Test(arguments: [(true, true), (false, true), (true, false)])
+    func explicitMariaDBCreateRequiresBothCapabilitiesAndAbsentTarget(flags: (Bool, Bool)) async throws {
+        let client = client(explicitCreate: flags)
+        do {
+            try await client.start()
+            let session = try #require(await client.request(.connect(settings(.mariadb))).sessionId)
+            let draft = StructureDraft(columns: [.init(name: "n", type: .init(kind: "integer"), nullable: true, default: .init(kind: "none"))],
+                authoringVersion: 2, mariaDBCreateEngine: "Aria")
+            func load(_ target: StructureTarget) async throws {
+                _ = try await client.request(.init(type: "structure.load", requestId: UUID().uuidString, sessionId: session,
+                    queryId: UUID().uuidString, structure: .init(target: target)))
+            }
+            try await load(target)
+            try await expectPreview(client, preview(session: session, draft: draft), admitted: false)
+            try await load(.init(schema: target.schema, table: target.table, create: true))
+            try await expectPreview(client, preview(session: session, draft: draft), admitted: flags.0 && flags.1)
+            var unsafe = draft
+            unsafe.columns[0].default = .init(kind: "numeric", value: "1")
+            try await expectPreview(client, preview(session: session, draft: unsafe), admitted: false)
+            #expect(await client.shutdown().acknowledged)
+        } catch { _ = await client.shutdown(); throw error }
+    }
+
+    @Test func explicitMariaDBCreatePortableIntentAndExactPlan() throws {
+        let created = StructureTarget(schema: "fixture", table: "quoted`table", create: true)
+        let draft = StructureDraft(columns: [
+            .init(name: "z", type: .init(kind: "integer"), nullable: false, default: .init(kind: "none")),
+            .init(name: "a`b", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none"))
+        ], authoringVersion: 2, mariaDBCreateEngine: "MyISAM")
+        let document = StructureDraftDocument(engine: .mariadb, target: created, draft: draft)
+        let text = try StructureDraftStore.text(document)
+        #expect(try JSONDecoder().decode(StructureDraftDocument.self, from: Data(text.utf8)) == document)
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(StructureDraftDocument.self, from: Data(text.replacingOccurrences(of: "\"formatVersion\" : 6", with: "\"formatVersion\" : 5").utf8))
+        }
+        let plan = StructurePlan(id: "plan", baselineId: "baseline", digest: String(repeating: "a", count: 64), target: created,
+            sql: ["SET STATEMENT lock_wait_timeout=5 FOR\nCREATE TABLE `fixture`.`quoted``table` (`z` INT NOT NULL, `a``b` BIGINT) ENGINE=MyISAM ROW_FORMAT=FIXED;"],
+            risks: [], destructive: true, consequences: [.init(kind: "storageEngine", object: "MyISAM", message: "Reviewed storage kind.")])
+        #expect(plan.matchesMariaDBExplicitCreate(draft, target: created))
+        var substituted = plan
+        substituted.sql[0] = plan.sql[0].replacingOccurrences(of: "ENGINE=MyISAM", with: "ENGINE=InnoDB")
+        #expect(!substituted.matchesMariaDBExplicitCreate(draft, target: created))
     }
 
     @Test(arguments: [DatabaseEngine.postgresql, .mysql, .mariadb, .sqlite])
