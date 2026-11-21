@@ -84,6 +84,8 @@ private struct WorkspaceCommands: Commands {
             commandItem(.closeTab)
             commandItem(.reopenClosedTab)
             commandItem(.openSQL)
+            Button("Preview Parquet…") { workspace.showDuckDBParquetPreview() }
+                .disabled(!workspace.canManageWorkspace || workspace.duckDBParquetPreview != nil)
             commandItem(.attachSQLFolder)
             commandItem(.checkSQLFiles)
         }

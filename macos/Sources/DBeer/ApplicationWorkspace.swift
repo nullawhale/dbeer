@@ -511,6 +511,7 @@ final class ApplicationWorkspace: ObservableObject {
     @Published var dataTransfer: DataTransferModel?
     @Published var databaseTools: DatabaseToolsModel?
     @Published var duckDBBackup: DuckDBBackupModel?
+    @Published var duckDBParquetPreview: DuckDBParquetPreviewModel?
     private var sessionMonitorWindow: SessionMonitorWindowController?
     private var sessionMonitorProfileObservation: AnyCancellable?
     private var sessionMonitorPresentation = SessionMonitorPresentationIntent()
@@ -1107,6 +1108,23 @@ final class ApplicationWorkspace: ObservableObject {
 
     func dismissDuckDBBackup() {
         if duckDBBackup?.working == false { duckDBBackup = nil }
+    }
+
+    func showDuckDBParquetPreview() {
+        guard canManageWorkspace, duckDBParquetPreview == nil,
+              let parquet = UTType(filenameExtension: "parquet") else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [parquet]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Preview"
+        guard panel.runModal() == .OK, let file = panel.url,
+              canManageWorkspace, duckDBParquetPreview == nil else { return }
+        guard let lease = DuckDBAgentFileLease.open(at: file.path) else {
+            reportError("Choose a regular Parquet file on a local filesystem.")
+            return
+        }
+        duckDBParquetPreview = DuckDBParquetPreviewModel(file: file, lease: lease)
     }
 
     func showDatabaseTools(_ profile: SavedConnection, restore: Bool = false) {
@@ -4582,6 +4600,8 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     private func finishShutdown() async {
+        await duckDBParquetPreview?.stop()
+        duckDBParquetPreview = nil
         await planArtifacts.waitForPendingWork()
         await savedEvidence.waitForPendingWork()
         cancelQueryParameterPrompt()

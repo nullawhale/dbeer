@@ -126,6 +126,9 @@ struct ApplicationWorkspaceView: View {
         .sheet(item: Binding(get: { workspace.duckDBBackup }, set: { if $0 == nil { workspace.dismissDuckDBBackup() } })) { model in
             DuckDBBackupView(model: model, close: { workspace.dismissDuckDBBackup() }).applicationTheme(appearance: appearance)
         }
+        .sheet(item: $workspace.duckDBParquetPreview) { model in
+            DuckDBParquetPreviewView(model: model) { workspace.duckDBParquetPreview = nil }.applicationTheme(appearance: appearance)
+        }
         .sheet(item: Binding(get: { workspace.databaseTools }, set: { if $0 == nil { workspace.dismissDatabaseTools() } })) { model in
             DatabaseToolsView(model: model, close: { workspace.dismissDatabaseTools() }).applicationTheme(appearance: appearance)
         }

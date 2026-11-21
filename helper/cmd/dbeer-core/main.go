@@ -253,7 +253,7 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 						protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability, protocol.DuckDBCreateCapability,
 						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBLogicalBackupCapability,
 						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability,
-						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability)
+						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBParquetPreviewCapability)
 				}
 				if duckdb.ExplainAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability)
@@ -638,6 +638,15 @@ func runWithManagers(input io.Reader, output io.Writer, opener adapter.OpenFunc,
 // transport, sessions or the language server. Mixed/unknown metadata options
 // refuse here and can never fall through into an ordinary helper process.
 func runCommand(args []string, input io.Reader, output io.Writer, rawIdentity, version, build string) error {
+	if hasParquetWorkerMode(args) {
+		if len(args) != 1 || args[0] != parquetWorkerFlag {
+			return errors.New("Use --duckdb-parquet-preview-worker without additional arguments.")
+		}
+		if _, err := productidentity.OptionalCompiled(rawIdentity, version, build); err != nil {
+			return productidentity.ErrInvalid
+		}
+		return runParquetWorkerCLI(input, output)
+	}
 	if handled, err := sshtunnel.RunUtility(args); handled {
 		return err
 	}
@@ -671,10 +680,16 @@ func runCommand(args []string, input io.Reader, output io.Writer, rawIdentity, v
 }
 
 func main() {
-	if handled, err := dbtools.RunUtility(os.Args[1:]); handled {
+	args := os.Args[1:]
+	if hasParquetWorkerMode(args) {
+		if len(args) == 1 && args[0] == parquetWorkerFlag {
+			watchdog := time.AfterFunc(parquetWorkerTimeout+parquetWorkerHardGrace, func() { os.Exit(124) })
+			defer watchdog.Stop()
+		}
+	} else if handled, err := dbtools.RunUtility(args); handled {
 		os.Exit(dbtools.UtilityExitCode(err))
 	}
-	if err := runCommand(os.Args[1:], os.Stdin, os.Stdout, productBuildIdentity, productVersion, productBuildNumber); err != nil {
+	if err := runCommand(args, os.Stdin, os.Stdout, productBuildIdentity, productVersion, productBuildNumber); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

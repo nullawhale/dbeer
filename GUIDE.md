@@ -63,6 +63,11 @@ The result grid still shows its bounded preview. DBeer publishes the file
 after the query and export finish successfully. If the destination is occupied
 or changes before publication, choose a different path and run again.
 
+Use **File › Preview Parquet** to inspect one selected regular local Parquet
+file. The isolated preview accepts up to 16 MiB and displays up to 100 rows
+with typed values. The helper reads a verified private copy and leaves the
+original file intact. Use **Stop** to cancel the preview.
+
 To edit eligible DuckDB rows, enable **Allow Reviewed Changes** on the local
 profile. Disconnect other profiles and tabs on that file if changing its access
 mode. The grid can update the nullable value in a table with exactly two BIGINT

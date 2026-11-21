@@ -13,6 +13,10 @@ func Available() bool { return false }
 
 func ExplainAvailable() bool { return false }
 
+func PreviewParquet(context.Context, protocol.DuckDBParquetPreviewRequest, string) (protocol.DuckDBParquetPreviewResult, error) {
+	return protocol.DuckDBParquetPreviewResult{}, &adapter.ConnectionError{Category: "capability", Message: "DuckDB Parquet preview is unavailable in this helper build."}
+}
+
 func Create(context.Context, string) error {
 	return &adapter.ConnectionError{Category: "capability", Message: "DuckDB is unavailable in this helper build."}
 }

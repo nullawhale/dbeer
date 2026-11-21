@@ -29,6 +29,8 @@
   explicit partial reports for definitions that cannot be normalized.
 - Insert, update, and delete rows in one reviewed DuckDB transaction on
   eligible two-column BIGINT tables.
+- Preview up to 100 rows of a selected local Parquet file in an isolated
+  helper with exact typed result values.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

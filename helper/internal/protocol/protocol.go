@@ -935,6 +935,7 @@ func (result ResultSet) MarshalJSON() ([]byte, error) {
 }
 
 type Response struct {
+	DuckDBParquetPreview     *DuckDBParquetPreviewResult
 	TuningSettingObservation *TuningSettingObservation
 	TuningInspection         *TuningInspection
 	TuningValidation         *TuningValidation
@@ -1152,6 +1153,12 @@ func (response Response) MarshalJSON() ([]byte, error) {
 			return nil, errors.New("invalid DuckDB file backup response")
 		}
 		fields["connected"], fields["transactionStatus"] = true, "idle"
+	case DuckDBParquetPreviewTerminal:
+		if response.DuckDBParquetPreview == nil || response.SessionID != "" || response.QueryID != "" ||
+			response.Connected || response.TransactionStatus != "" || response.OutcomeUnknown {
+			return nil, errors.New("Invalid DuckDB Parquet preview terminal.")
+		}
+		return response.DuckDBParquetPreview.marshalWorkerResponse(response.RequestID)
 	case "query.progress":
 		fields["resultIndex"], fields["rowCount"], fields["sequence"] = response.ResultIndex, response.RowCount, response.Sequence
 	case "query.chunk":
