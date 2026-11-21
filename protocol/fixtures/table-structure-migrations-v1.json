@@ -122,6 +122,93 @@
       "structure": {
         "migration": {}
       }
+    },
+    {
+      "type": "structure.migration.preview",
+      "requestId": "request",
+      "sessionId": "dedicated",
+      "queryId": "query",
+      "structure": {
+        "migration": {
+          "draft": {
+            "version": 1,
+            "objects": [
+              {
+                "id": "parent",
+                "target": {
+                  "schema": "fixture",
+                  "table": "parent",
+                  "create": false
+                },
+                "draft": {
+                  "columns": [],
+                  "changes": [
+                    {
+                      "name": "id",
+                      "renameTo": "new_id"
+                    }
+                  ],
+                  "authoringVersion": 2
+                },
+                "after": []
+              },
+              {
+                "id": "support",
+                "target": {
+                  "schema": "fixture",
+                  "table": "child",
+                  "create": false
+                },
+                "draft": {
+                  "columns": [],
+                  "indexes": [
+                    {
+                      "action": "add",
+                      "name": "reviewed_support",
+                      "columns": [
+                        "next_parent_id"
+                      ]
+                    }
+                  ]
+                },
+                "after": [
+                  "parent"
+                ]
+              }
+            ],
+            "repairs": [
+              {
+                "id": "selected",
+                "target": {
+                  "schema": "fixture",
+                  "table": "child",
+                  "create": false
+                },
+                "key": "child_parent_fk",
+                "action": "replace",
+                "replacement": {
+                  "action": "add",
+                  "kind": "foreign",
+                  "name": "child_parent_fk",
+                  "columns": [
+                    "next_parent_id"
+                  ],
+                  "reference": {
+                    "schema": "fixture",
+                    "table": "parent",
+                    "create": false
+                  },
+                  "referenceColumns": [
+                    "new_id"
+                  ],
+                  "onUpdate": "NO ACTION",
+                  "onDelete": "RESTRICT"
+                }
+              }
+            ]
+          }
+        }
+      }
     }
   ],
   "invalid": [

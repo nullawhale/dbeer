@@ -135,6 +135,15 @@ func TestMariaDBTuningNativeManagerOptimizerReviewAndScope(t *testing.T) {
 	if inspection.TuningInspection == nil || inspection.TuningInspection.MariaDBOptimizer == nil {
 		t.Fatalf("native ordinary tuning metadata/switch unavailable: %s", inspection.Category)
 	}
+	advice := inspection.TuningInspection.Indexes
+	if len(advice) != 1 || advice[0].Edit.Name != "dbeer_calls_idx" || advice[0].Edit.Definition == nil ||
+		advice[0].Edit.Definition.Method != "btree" || len(advice[0].Edit.Definition.Terms) != 1 ||
+		advice[0].Edit.Definition.Terms[0].Column == nil || *advice[0].Edit.Definition.Terms[0].Column != "calls" ||
+		!slices.ContainsFunc(plan.Explain.Nodes, func(n protocol.ExplainNode) bool {
+			return n.ID == advice[0].NodeID && n.Operation == "Table access ALL on "+target.Table
+		}) {
+		t.Fatal("native advice did not match the captured full scan and exact predicate column")
+	}
 	observed := inspection.TuningInspection.MariaDBOptimizer
 	if !observed.Valid() || before[0][0] == nil || observed.NativeSwitch != *before[0][0] {
 		t.Fatal("optimizer inspection did not bind exact current native string")

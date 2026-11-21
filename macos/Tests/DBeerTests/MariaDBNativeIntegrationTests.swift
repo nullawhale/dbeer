@@ -49,9 +49,9 @@ import Testing
     func normalHelperRequiredBackfillRetainsScopeAndStatus() async throws {
         try await exercise(backfillWorkflow: true)
     }
-    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
-    func normalHelperMigrationRepairsOnlySelectedForeignKey() async throws {
-        try await exercise(migrationWorkflow: true)
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"), arguments: [false, true])
+    func normalHelperMigrationRepairsOnlySelectedForeignKey(withSupportingIndex: Bool) async throws {
+        try await exercise(migrationWorkflow: true, migrationSupportingIndex: withSupportingIndex)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperRangePartitionAppendKeepsIndexesAndRows() async throws {
@@ -98,7 +98,7 @@ import Testing
         try await exercise(collationWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -203,7 +203,7 @@ import Testing
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
             } else if migrationWorkflow {
                 try await repairForeignKey(workspace, target: sql, observer: other, profile: profile, schema: settings.database, table: table,
-                    setAcceptance: { accept = $0 }, confirmations: { confirmations })
+                    setAcceptance: { accept = $0 }, confirmations: { confirmations }, withSupportingIndex: migrationSupportingIndex)
             } else if rangeAppendWorkflow {
                 try await appendRangeColumn(workspace, target: sql, profile: profile, schema: settings.database, table: table + "_range",
                     setAcceptance: { accept = $0 })
@@ -296,15 +296,15 @@ import Testing
 
     private func repairForeignKey(_ workspace: ApplicationWorkspace, target: SQLDocument, observer: SQLDocument,
                                   profile: UUID, schema: String, table: String, setAcceptance: (Bool) -> Void,
-                                  confirmations: () -> [OperationConfirmation]) async throws {
+                                  confirmations: () -> [OperationConfirmation], withSupportingIndex: Bool) async throws {
         let child = table + "_child"
         let keyName = table + "_fk"
         let parentTarget = StructureTarget(schema: schema, table: table, create: false)
         let childTarget = StructureTarget(schema: schema, table: child, create: false)
-        await workspace.run(observer, sql: "CREATE TABLE \(child)(id INT PRIMARY KEY,parent_id BIGINT,KEY keep_support(parent_id),CONSTRAINT \(keyName) FOREIGN KEY(parent_id) REFERENCES \(table)(id)) ENGINE=InnoDB")
+        await workspace.run(observer, sql: "CREATE TABLE \(child)(id INT PRIMARY KEY,parent_id BIGINT,next_parent_id BIGINT,KEY keep_support(parent_id),CONSTRAINT \(keyName) FOREIGN KEY(parent_id) REFERENCES \(table)(id)) ENGINE=InnoDB")
         do {
             try #require(observer.runtime?.queryFailure == nil)
-            await workspace.run(observer, sql: "INSERT INTO \(child) VALUES(2,1),(3,NULL)")
+            await workspace.run(observer, sql: "INSERT INTO \(child) VALUES(2,1,1),(3,NULL,NULL)")
             try #require(observer.runtime?.queryFailure == nil)
             let node = CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, object: table, objectKind: "table")
             try #require(workspace.canComposeMigration(node))
@@ -323,9 +323,25 @@ import Testing
             model.selectRepair(key: key)
             try #require(model.draft.repairs.count == 1)
             model.draft.repairs[0].replacement?.referenceColumns = ["renamed_id"]
+            if withSupportingIndex {
+                try #require(model.allowsMariaDBSupportingIndex)
+                model.draft.repairs[0].replacement?.columns = ["next_parent_id"]
+                await model.preparePreview()
+                #expect(model.preview == nil && model.error?.contains("supporting index") == true)
+                let parentID = try #require(model.draft.objects.first?.id)
+                await model.editObject(nil, target: childTarget)
+                let childEditor = try #require(model.objectEditor)
+                childEditor.draft = .init(columns: [], indexes: [.init(action: "add", name: "new_support", columns: ["next_parent_id"])])
+                model.stageObject()
+                let indexID = try #require(model.draft.objects.last?.id)
+                model.setPrerequisite(objectID: indexID, prerequisiteID: parentID, selected: true)
+                try #require(model.canPreview)
+            }
             await model.preparePreview()
             let plan = try #require(model.preview)
-            #expect(plan.engine == "mariadb" && plan.steps.map(\.phase) == ["repairDrop", "object", "repairAdd"])
+            let phases = withSupportingIndex ? ["repairDrop", "object", "object", "repairAdd"] : ["repairDrop", "object", "repairAdd"]
+            #expect(plan.engine == "mariadb" && plan.steps.map(\.phase) == phases)
+            #expect(plan.steps.contains(where: \.matchesMariaDBSupportingMigrationIndex) == withSupportingIndex)
             let confirmationCount = confirmations().count
             setAcceptance(false)
             await model.apply()
@@ -337,7 +353,7 @@ import Testing
             await model.apply()
             let report = try #require(model.report)
             try #require(report.outcome.state == "applied")
-            #expect(report.outcome.steps.map(\.state) == ["applied", "applied", "applied"])
+            #expect(report.outcome.steps.map(\.state) == Array(repeating: "applied", count: phases.count))
             let reopened = try MigrationExecutionDocument.decode(report.encoded())
             #expect(reopened == report)
             await model.apply()
@@ -345,7 +361,13 @@ import Testing
             await workspace.run(target, sql: "SELECT HEX(b) FROM \(table) WHERE renamed_id=1")
             #expect(target.runtime?.result?.rows == [["00FF"]])
             await workspace.run(observer, sql: "SELECT COLUMN_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(child)' AND CONSTRAINT_NAME='\(keyName)'")
-            #expect(observer.runtime?.result?.rows == [["parent_id", "renamed_id"]])
+            #expect(observer.runtime?.result?.rows == [[withSupportingIndex ? "next_parent_id" : "parent_id", "renamed_id"]])
+            if withSupportingIndex {
+                await workspace.run(observer, sql: "SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='\(child)' AND INDEX_NAME='new_support'")
+                #expect(observer.runtime?.result?.rows == [["next_parent_id"]])
+                await model.checkStatus()
+                #expect(model.report?.outcome.executionId == report.outcome.executionId)
+            }
             await workspace.closeMigration()
             await workspace.run(observer, sql: "DROP TABLE \(child)")
             try #require(observer.runtime?.queryFailure == nil)

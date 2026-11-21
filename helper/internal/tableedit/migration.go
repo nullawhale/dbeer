@@ -361,6 +361,14 @@ func migrationProject(b Baseline, d Draft) (Baseline, error) {
 		k := Key{Kind: e.Kind, Name: e.Name, Columns: e.Columns, Reference: e.Reference, ReferenceColumns: e.ReferenceColumns, OnUpdate: e.OnUpdate, OnDelete: e.OnDelete, Supported: true}
 		b.Keys = append(b.Keys, k)
 	}
+	if b.Engine == "mariadb" && len(d.Indexes) == 1 {
+		index := d.Indexes[0]
+		if index.Action == "add" && !index.Unique && index.Definition == nil && len(index.Columns) == 1 {
+			// This projection permits planning a later explicit repair only.
+			// Apply replaces it with the acknowledged native index observation.
+			b.Indexes = append(b.Indexes, Index{Name: index.Name, Columns: slices.Clone(index.Columns), Supported: true})
+		}
+	}
 	cols := []sc.Column{}
 	for _, c := range b.Facts.Table.Columns.Items {
 		drop := false

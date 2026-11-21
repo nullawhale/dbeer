@@ -142,6 +142,7 @@ actor BackendClient {
     private var mariaDBNumericRebuildPlans: [String: StructurePlan] = [:]
     private var mariaDBNumericRebuildExecutions: [String: MariaDBTableRebuildReceipt] = [:]
     private var migrationsSupported = false
+    private var mariaDBSupportingIndexMigrationSupported = false
     private var advancedKindsSupported = false
     private var mariaDBRangeAppendSupported = false
     private var mariaDBSignednessSupported = false
@@ -414,6 +415,11 @@ actor BackendClient {
     }
     private func supportsMigrations(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         migrationsSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains(structureMigrationsCapability) == true
+    }
+    private func supportsMariaDBSupportingIndexMigration(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBSupportingIndexMigrationSupported, let sessionId,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBSupportingIndexMigrationCapability) == true else { return false }
+        return retainedStatus || sessionEngines[sessionId] == .mariadb
     }
     private func supportsIndexAuthoring(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         indexAuthoringSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains("tableStructureIndexAuthoringV1") == true
@@ -1040,6 +1046,9 @@ actor BackendClient {
             }
             if command.type.hasPrefix("structure.migration.") {
                 guard supportsMigrations(sessionId: command.sessionId, retainedStatus: ["structure.migration.status", "structure.migration.close"].contains(command.type)) else { throw BackendRequestError.invalidCommand }
+                if let session = command.sessionId, sessionEngines[session] == .mariadb,
+                   command.structure?.migration?.draft?.wantsMariaDBSupportingIndex == true,
+                   !supportsMariaDBSupportingIndexMigration(sessionId: session) { throw BackendRequestError.invalidCommand }
             }
             guard !reconstructionSupported || reconstructionOwnerIsKnown(command.sessionId) else { throw BackendRequestError.invalidCommand }
             if requiresReconstruction(command), !supportsReconstruction(command) {
@@ -1502,6 +1511,7 @@ actor BackendClient {
             mariaDBNumericReorderSupported = reply.capabilities?.contains(structureMariaDBNumericReorderCapability) == true
             mariaDBNumericRebuildSupported = reply.capabilities?.contains(structureMariaDBNumericRebuildCapability) == true
             migrationsSupported = reply.capabilities?.contains(structureMigrationsCapability) == true
+            mariaDBSupportingIndexMigrationSupported = reply.capabilities?.contains(structureMariaDBSupportingIndexMigrationCapability) == true
             physicalStructureSupported = reply.capabilities?.contains(structurePhysicalCapability) == true
             mariaDBRangeTailSupported = reply.capabilities?.contains(structureMariaDBRangeTailCapability) == true
             mariaDBRangeTailDropSupported = reply.capabilities?.contains(structureMariaDBRangeTailDropCapability) == true
@@ -1546,6 +1556,10 @@ actor BackendClient {
             } else { sessionExplainOptionSupport.removeValue(forKey: session) }
             let capabilities = Set(reply.capabilities ?? [])
             var structureCapabilities = capabilities.intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
+            if mariaDBSupportingIndexMigrationSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBSupportingIndexMigrationCapability) {
+                structureCapabilities.insert(structureMariaDBSupportingIndexMigrationCapability)
+            }
             if reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" && capabilities.contains(structurePhysicalCapability) {
                 mariaDBPhysicalOwners.insert(session)
                 if mariaDBStorageConversionSupported && capabilities.contains(structureMariaDBStorageConversionCapability) {
@@ -2131,9 +2145,18 @@ actor BackendClient {
         let result = reply.structure?.physical
         switch command.type {
         case "structure.physical.inspect":
-            lease.source = result?.inspection?.objects.first.flatMap { $0.admitsMariaDBFiniteRangeSource ? $0 : nil }
+            if let inspection = result?.inspection, inspection.operations.contains(structureMariaDBFiniteRangeCreateOperation) {
+                lease.source = inspection.objects.first
+            } else {
+                lease.source = nil
+            }
         case "structure.physical.preview":
-            lease.plan = result?.plan.flatMap { $0.matchesMariaDBFiniteRangeCreate ? $0 : nil }
+            // The complete plan was checked by validateMariaDBFiniteRangeReply.
+            if let plan = result?.plan, plan.draft.intent.kind == structureMariaDBFiniteRangeCreateOperation {
+                lease.plan = plan
+            } else {
+                lease.plan = nil
+            }
             if result?.plan != nil { lease.receipt = nil }
         case "structure.physical.apply":
             let binding = command.structure?.physical?.apply
@@ -2170,6 +2193,11 @@ actor BackendClient {
               reply.structure?.valid(for: reply.type) == true, reply.type == command.terminalType else { throw BackendTransportError(.invalidMessage) }
         if let migration = reply.structure?.migration,
            ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBAutoIncrementEnableEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil || $0.hasMariaDBIntegerNarrowingEvidence || $0.hasMariaDBCharsetEvidence || $0.mariaDBTimestampHistory != nil }) {
+            throw BackendTransportError(.invalidMessage)
+        }
+        if let plan = reply.structure?.migration?.plan, plan.engine == "mariadb",
+           plan.steps.contains(where: { $0.draft.mariaDBSupportingMigrationIndex != nil }),
+           !supportsMariaDBSupportingIndexMigration(sessionId: command.sessionId, retainedStatus: command.type == "structure.migration.status") {
             throw BackendTransportError(.invalidMessage)
         }
         try MigrationTransportAdmission.validate(reply.structure?.migration, command: command)

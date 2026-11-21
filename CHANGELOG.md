@@ -10,6 +10,8 @@
   repair around a column rename in MariaDB. Retain acknowledgements and stop
   before subsequent statements when observed metadata differs from the plan.
   Recheck column dependencies and retained values under an exclusive table lock.
+- Stage a reviewed MariaDB supporting BTREE index as its own migration step
+  before restoring a selected foreign key.
 - Append a nullable integer column to eligible MariaDB RANGE-partitioned InnoDB
   tables with `ALGORITHM=INSTANT, LOCK=NONE` and retained per-partition row checks.
 - Review converting eligible ordinary MariaDB InnoDB tables to finite RANGE

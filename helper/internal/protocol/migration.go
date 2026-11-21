@@ -7,6 +7,7 @@ import (
 )
 
 const StructureMigrationsCapability = tableedit.MigrationCapability
+const StructureMariaDBSupportingIndexMigrationCapability = "tableStructureMariaDBSupportingIndexMigrationV1"
 
 func parseMigrationStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
 	var r tableedit.Request

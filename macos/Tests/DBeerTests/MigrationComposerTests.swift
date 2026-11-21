@@ -95,6 +95,22 @@ private final class MigrationModelBackend {
 /// views, windows, application activation, default decisions or database access.
 @MainActor
 struct MigrationComposerTests {
+    @Test func mariaDBSupportingIndexRequiresExplicitScopeAndExactNativeSQL() throws {
+        var draft = migrationFixtureDraft()
+        draft.objects.removeLast()
+        let index = StructureDraft(columns: [], indexes: [.init(action: "add", name: "reviewed", columns: ["parent_id"])])
+        draft.objects[0].draft = index
+        #expect(!index.isMariaDBMigrationUnit(schema: "public"))
+        #expect(index.isMariaDBMigrationUnit(schema: "public", supportingIndexAllowed: true))
+        var plan = migrationFixturePlan(draft)
+        plan.engine = "mariadb"
+        plan.baselines[0].engine = "mariadb"
+        plan.steps[0].sql = ["SET STATEMENT lock_wait_timeout=5 FOR\nCREATE INDEX `reviewed` USING BTREE ON `public`.`first` (`parent_id`);"]
+        #expect(plan.valid)
+        plan.steps[0].sql[0] = plan.steps[0].sql[0].replacingOccurrences(of: "`parent_id`", with: "`unselected`")
+        #expect(!plan.valid)
+    }
+
     @Test func exactReviewAndPartialEvidenceRequireExplicitReconcileAndRetainedIntentReview() async throws {
         let backend = MigrationModelBackend(), model = backend.model()
         model.draft = migrationFixtureDraft()

@@ -25,7 +25,9 @@ struct MigrationComposerView: View {
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
             Text(model.usesMariaDBScope
-                ? "Select a column rename and each affected foreign-key repair. MariaDB requires existing ordinary InnoDB tables in this database and a supporting index before restoring a key."
+                ? (model.allowsMariaDBSupportingIndex
+                    ? "Select a column rename, each affected foreign-key repair, and any new supporting index to build before the key is restored. Use existing ordinary InnoDB tables in this database."
+                    : "Select a column rename and each affected foreign-key repair. MariaDB requires existing ordinary InnoDB tables in this database and a supporting index before restoring a key.")
                 : "Select each table intent and each external foreign-key repair independently. All targets use this profile and server. Preview reads metadata; Apply executes only the exact reviewed plan.")
                 .font(.caption).appSecondaryText()
             files

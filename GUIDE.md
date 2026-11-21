@@ -114,6 +114,11 @@ each statement independently. The composer retains acknowledgements and stops
 before the next step if the new source or related metadata differs from the
 reviewed transition.
 
+When an explicitly selected replacement foreign key needs a new supporting
+index, stage one plain non-unique single-column BTREE addition as its own
+table step. The composer verifies that the index exists with the reviewed
+definition before restoring the foreign key.
+
 The structure editor can review removal of one ordinary InnoDB table with
 complete dependency visibility. Its schema and table names use basic Latin
 letters, digits or underscores for exact InnoDB dictionary lookup. Apply

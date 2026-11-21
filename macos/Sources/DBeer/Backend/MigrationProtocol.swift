@@ -149,7 +149,16 @@ struct StructureMigrationPlan: Codable, Equatable, Sendable {
 }
 
 extension StructureDraft {
-    func isMariaDBMigrationUnit(schema: String) -> Bool {
+    var mariaDBSupportingMigrationIndex: StructureIndexEdit? {
+        guard columns.isEmpty, (changes ?? []).isEmpty, (keys ?? []).isEmpty, renameTable == nil,
+              !requiresDestructiveAuthoring, !requiresReconstructionAuthoring, indexes?.count == 1,
+              let index = indexes?.first, index.action == "add", index.unique != true, index.definition == nil,
+              index.columns?.count == 1 else { return nil }
+        return index
+    }
+
+    func isMariaDBMigrationUnit(schema: String, supportingIndexAllowed: Bool = false) -> Bool {
+        if supportingIndexAllowed && mariaDBSupportingMigrationIndex != nil { return true }
         guard columns.isEmpty, (indexes ?? []).isEmpty, renameTable == nil, !requiresDestructiveAuthoring,
               !requiresReconstructionAuthoring, (changes?.count ?? 0) + (keys?.count ?? 0) == 1 else { return false }
         if let change = changes?.first {
@@ -158,6 +167,12 @@ extension StructureDraft {
         guard let key = keys?.first, key.kind == "foreign" else { return false }
         return key.action == "drop" || (key.action == "add" && key.reference.map { StructureTarget.sameIdentifier(schema, $0.schema) } == true)
     }
+}
+
+let structureMariaDBSupportingIndexMigrationCapability = "tableStructureMariaDBSupportingIndexMigrationV1"
+
+extension StructureMigrationDraft {
+    var wantsMariaDBSupportingIndex: Bool { objects.contains { $0.draft.mariaDBSupportingMigrationIndex != nil } }
 }
 
 extension StructureMigrationPlan {
@@ -308,6 +323,14 @@ extension StructureMigrationStep {
     var valid: Bool {
         migrationID(id) && migrationID(objectId) && ["repairDrop", "object", "repairAdd"].contains(phase) && target.valid && target.reconcile == nil && draft.valid && !sql.isEmpty && sql.count <= 64 && sql.allSatisfy { migrationText($0, limit: 1_048_576) } && sql.reduce(0, { $0 + $1.utf8.count }) <= 1_048_576 && StructureBaseline.digest(digest) && !before.isEmpty && before.count <= 32 && before.allSatisfy(\.valid) && after.count == before.count && after.allSatisfy(\.valid) && risks.count <= 64 && risks.allSatisfy { migrationText($0) } && (consequences?.count ?? 0) <= 512 && (consequences?.allSatisfy(\.valid) ?? true)
     }
+
+    var matchesMariaDBSupportingMigrationIndex: Bool {
+        guard let index = draft.mariaDBSupportingMigrationIndex, let column = index.columns?.first,
+              phase == "object", sql.count == 1 else { return false }
+        let qualified = quoteMariaDBStructureIdentifier(target.schema) + "." + quoteMariaDBStructureIdentifier(target.table)
+        let expected = "SET STATEMENT lock_wait_timeout=5 FOR\nCREATE INDEX \(quoteMariaDBStructureIdentifier(index.name)) USING BTREE ON \(qualified) (\(quoteMariaDBStructureIdentifier(column)));"
+        return sql[0].utf8.elementsEqual(expected.utf8)
+    }
 }
 extension StructureMigrationPlan {
     var valid: Bool {
@@ -315,7 +338,8 @@ extension StructureMigrationPlan {
         guard (StructureTarget.intentBytes(self)?.count ?? Int.max) <= 6 * 1_048_576 else { return false }
         if engine == "mariadb" {
             guard steps.allSatisfy({ !$0.target.create && !$0.atomic && $0.sql.count == 1 &&
-                $0.draft.isMariaDBMigrationUnit(schema: $0.target.schema) }) else { return false }
+                $0.draft.isMariaDBMigrationUnit(schema: $0.target.schema, supportingIndexAllowed: true) &&
+                ($0.draft.mariaDBSupportingMigrationIndex == nil || $0.matchesMariaDBSupportingMigrationIndex) }) else { return false }
         }
         let ids = Set(draft.objects.map(\.id) + draft.repairs.map(\.id))
         let targets = baselines.map { migrationTargetKey($0.target) }

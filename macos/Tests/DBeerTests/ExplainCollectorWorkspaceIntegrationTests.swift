@@ -90,8 +90,8 @@ private final class CollectorWorkspaceFixture {
     }
 }
 
-/// This tests model/runtime/helper wiring, not UI. It uses only the disposable
-/// PostgreSQL endpoint and one immediate estimated capture (no interval sleep).
+/// This tests model/runtime/helper wiring with disposable PostgreSQL and MariaDB
+/// endpoints and one immediate estimated capture per test.
 @Suite(.serialized)
 @MainActor
 struct ExplainCollectorWorkspaceIntegrationTests {
@@ -187,6 +187,95 @@ struct ExplainCollectorWorkspaceIntegrationTests {
         if let restored { await restored.finish() }
         await fixture.finish()
     }
+
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func mariaDBTuneAdviceUsesFreshIndexPreviewAndCollectsComparableBaseline() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let schema = env["DBEER_TEST_MARIADB_DATABASE"] ?? "dbeer"
+        try #require(schema.range(of: #"^[a-z_][a-z0-9_]*$"#, options: .regularExpression) != nil)
+        let table = "f7_maria_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let qualified = schema + "." + table
+        let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
+        let user = try #require(env["DBEER_TEST_MARIADB_ADMIN_USER"])
+        let password = try #require(env["DBEER_TEST_MARIADB_ADMIN_PASSWORD"])
+        let requireTLS = env["DBEER_REQUIRE_MARIADB_TLS"] == "1"
+        if requireTLS { try #require(env["DBEER_TEST_MARIADB_CA_FILE"]?.isEmpty == false) }
+        let settings = ConnectionSettings(host: env["DBEER_TEST_MARIADB_HOST"] ?? "localhost", port: port, database: schema,
+            user: user, password: password, sslMode: requireTLS ? "verify-full" : (env["DBEER_TEST_MARIADB_SSLMODE"] ?? "disable"),
+            sslRootCert: env["DBEER_TEST_MARIADB_CA_FILE"], engine: .mariadb, policy: .init(environment: .production))
+        let profile = SavedConnection(name: "Isolated MariaDB tuning", settings: settings)
+        let fixture = try await CollectorWorkspaceFixture.make(settings: settings, profile: profile)
+        let workspace = fixture.workspace
+        await workspace.start()
+        await workspace.connectProfile(profile.id)
+        let peer = workspace.newDocument(profileID: profile.id)
+        do {
+            try await run(workspace, peer, sql: "CREATE TABLE \(qualified) (id BIGINT, lookup_value INT) ENGINE=InnoDB")
+            try await run(workspace, peer, sql: "INSERT INTO \(qualified) VALUES (1,7),(2,7),(3,9)")
+            let sql = "SELECT id, lookup_value FROM \(qualified) WHERE lookup_value = 7"
+            let source = workspace.newDocument(profileID: profile.id, text: sql)
+            try await run(workspace, source, sql: sql)
+            let runtime = try #require(source.runtime), owner = try #require(runtime.sessionId)
+            let peerOwner = try #require(peer.runtime?.sessionId)
+            #expect(owner != peerOwner && owner != workspace.services[profile.id]?.sessionId)
+            workspace.beginExplainSelection(source, mode: .plan, selections: [NSRange(location: 0, length: sql.utf16.count)])
+            let selection = try #require(workspace.explainSelection)
+            workspace.explainSelection = nil
+            await workspace.runExplainSelection(selection, selected: Set(selection.statements.filter(\.selectedByDefault).map(\.id)),
+                targetID: source.id.uuidString, planKind: nil)
+            let plan = try #require(source.explainPlan), capture = try #require(plan.result)
+            #expect(capture.support.engine == .mariadb && capture.complete && plan.request.context?.sessionId == owner)
+            let panel = try #require(workspace.makeTuningPanel(source, plan: plan))
+            let saved = try #require(await workspace.planArtifacts.save(plan, title: "Initial MariaDB plan", baselineName: "Before advice"))
+            let baseline = try await workspace.planArtifacts.store.load(saved.id)
+            #expect(baseline.baselineName == "Before advice" && baseline.request.context == nil)
+            let reviewsBeforeCollection = fixture.decisions.reviews
+            let priorRows = runtime.result
+            panel.configuration.maximumCaptures = 1
+            panel.startCollection()
+            try await waitUntil { !panel.collector.running }
+            let captures = try await panel.collector.store.list()
+            try #require(captures.count == 1)
+            let collected = try await panel.collector.store.load(captures[0].id)
+            let comparison = PlanComparison(before: baseline, after: collected)
+            #expect(comparison.metricsComparable && comparison.shapeAvailable && !comparison.shapeChanged)
+            #expect(collected.request == plan.request.portable && collected.source?.transactionStatus == "idle")
+            #expect(runtime.result == priorRows && runtime.sessionId == owner && fixture.decisions.reviews == reviewsBeforeCollection)
+
+            await panel.inspect(schema: schema, table: table)
+            let inspection = try #require(panel.inspection)
+            let advice = try #require(inspection.indexes.first)
+            #expect(inspection.indexes.count == 1 && advice.edit.definition?.terms.first?.column == "lookup_value")
+            #expect(capture.nodes.contains { $0.id == advice.nodeId && $0.operation == "Table access ALL on " + table })
+            var otherAdvice = advice
+            otherAdvice.edit.name = "unobserved_index"
+            await panel.openIndex(otherAdvice)
+            #expect(workspace.structureEditor == nil)
+            try await run(workspace, peer, sql: "ALTER TABLE \(qualified) ADD COLUMN fresh_observation INT NULL")
+            let reviewsBeforePreview = fixture.decisions.reviews
+            await panel.openIndex(advice)
+            let editor = try #require(workspace.structureEditor)
+            let fresh = try #require(editor.baseline)
+            #expect(fresh.columns.contains { $0.name == "fresh_observation" } && fresh.fingerprint != inspection.metadataFingerprint)
+            #expect(editor.preview == nil && editor.draft.authoringVersion == 3 && editor.draft.indexes == [advice.edit])
+            await editor.preparePreview()
+            let preview = try #require(editor.preview)
+            #expect(preview.baselineId == fresh.id && preview.target == inspection.target)
+            #expect(preview.sql == ["SET STATEMENT lock_wait_timeout=5 FOR\nCREATE INDEX `dbeer_lookup_value_idx` ON `\(schema)`.`\(table)` (`lookup_value`) USING BTREE;"])
+            #expect(editor.outcome == nil && fixture.decisions.reviews == reviewsBeforePreview)
+            await workspace.closeTableStructure()
+            try await run(workspace, peer, sql: "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='\(schema)' AND TABLE_NAME='\(table)'")
+            #expect(peer.runtime?.result?.rows == [["0"]] && peer.runtime?.sessionId == peerOwner && runtime.sessionId == owner)
+            try await run(workspace, peer, sql: "DROP TABLE \(qualified)")
+        } catch {
+            await workspace.closeTableStructure()
+            await workspace.run(peer, sql: "DROP TABLE IF EXISTS \(qualified)")
+            await fixture.finish()
+            throw error
+        }
+        await fixture.finish()
+    }
+
     private func run(_ workspace: ApplicationWorkspace, _ document: SQLDocument, sql: String) async throws {
         document.text = sql
         await workspace.run(document, sql: sql)

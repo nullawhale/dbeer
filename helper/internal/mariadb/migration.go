@@ -7,11 +7,11 @@ import (
 	"dbeer/helper/internal/tableedit"
 )
 
-var errMariaDBMigrationScope = errors.New("Native MariaDB migrations currently support one reviewed column rename or foreign-key repair per unit on existing ordinary InnoDB tables in the same database.")
+var errMariaDBMigrationScope = errors.New("Native MariaDB migrations support one reviewed column rename, plain supporting-index addition or foreign-key repair per unit on existing ordinary InnoDB tables in the same database.")
 
 func (s *Session) StructurePrepareMigration(ctx context.Context, b tableedit.Baseline, d tableedit.Draft, load func(tableedit.Target) (tableedit.Baseline, error)) (tableedit.Prepared, error) {
 	if b.Target.Create || b.Advanced != nil || d.RenameTable != nil || d.NeedsAuthoringV4() || d.NeedsAuthoringV5() ||
-		len(d.Columns)+len(d.Indexes) != 0 || len(d.Changes)+len(d.Keys) != 1 {
+		len(d.Columns) != 0 || len(d.Changes)+len(d.Keys)+len(d.Indexes) != 1 {
 		return tableedit.Prepared{}, errMariaDBMigrationScope
 	}
 	if len(d.Changes) == 1 {
@@ -22,6 +22,15 @@ func (s *Session) StructurePrepareMigration(ctx context.Context, b tableedit.Bas
 	}
 	if len(d.Keys) == 1 && (d.Keys[0].Kind != "foreign" || d.Keys[0].Action != "add" && d.Keys[0].Action != "drop") {
 		return tableedit.Prepared{}, errMariaDBMigrationScope
+	}
+	if len(d.Indexes) == 1 {
+		index := d.Indexes[0]
+		if index.Action != "add" || index.Unique || index.Definition != nil || len(index.Columns) != 1 || !mariaDBOnlineIndexEligible(b) {
+			return tableedit.Prepared{}, errMariaDBMigrationScope
+		}
+		if err := mariaDBCheckOnlineIndex(b, index); err != nil {
+			return tableedit.Prepared{}, err
+		}
 	}
 	prepareReference := func(target tableedit.Target) (tableedit.Baseline, error) {
 		if target.Schema != b.Target.Schema || target.Create {
@@ -35,7 +44,7 @@ func (s *Session) StructurePrepareMigration(ctx context.Context, b tableedit.Bas
 	}
 	prepared, err := s.prepareMariaDBStructure(ctx, b, d, prepareReference, true)
 	if err == nil && len(prepared.SQL) != 1 {
-		return tableedit.Prepared{}, errors.New("Add a supporting index in a separate reviewed structure operation before preparing this foreign-key repair.")
+		return tableedit.Prepared{}, errors.New("Select an explicit supporting index before the foreign-key repair. The migration does not create a supporting index automatically.")
 	}
 	return prepared, err
 }
