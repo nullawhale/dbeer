@@ -11,6 +11,8 @@ private final class DestructiveStructureBackend {
     var authorizeValidation = true
     var loseApply = false
     var missingDropAcknowledgement = false
+    var scopedMariaDBDrop = false
+    var reconcileReplacement = false
     var validationState = "completed"
     var returnedCheckID: String?
     var commands: [BackendCommand] = []
@@ -35,7 +37,12 @@ private final class DestructiveStructureBackend {
     }
     var conversion: StructureDraft { .init(columns: [], changes: [.init(name: "amount", type: .init(kind: "integer"))], allowDestructive: true, authoringVersion: 4) }
     var plan: StructurePlan {
-        .init(id: "plan-\(generation)", baselineId: "baseline", digest: digest, target: target,
+        if scopedMariaDBDrop && lastDraft.dropTable {
+            return .init(id: "plan-\(generation)", baselineId: "baseline", digest: digest, target: target,
+                sql: ["SET STATEMENT lock_wait_timeout=5 FOR\nDROP TABLE `public`.`synthetic`;"], risks: [], destructive: true,
+                droppedTarget: true, consequences: [.init(kind: "dataLoss", object: "synthetic", message: "The reviewed table is removed.")])
+        }
+        return .init(id: "plan-\(generation)", baselineId: "baseline", digest: digest, target: target,
             sql: ["synthetic reviewed DDL"], risks: ["Values may be lost."], destructive: true,
             droppedTarget: lastDraft.dropTable,
             consequences: [.init(kind: "dependency", object: "synthetic.amount", message: "Affected column and stored values.")],
@@ -52,7 +59,7 @@ private final class DestructiveStructureBackend {
             schema: target.schema, table: target.table, create: false,
             connect: { self.connections += 1; return "session-\(self.connections)" }, send: { try await self.request($0, engine: engine) },
             authorize: { _, _, _ in self.appliedAuthorizations += 1; self.beforeApplyAuthorization?(); return "apply-grant" },
-            bindingIsCurrent: { self.current }, destructiveSupported: { self.available },
+            bindingIsCurrent: { self.current }, destructiveSupported: { self.available }, mariaDBDropTableSupported: { self.scopedMariaDBDrop },
             confirmPlan: { plan, _ in self.confirmed.append(plan); self.beforeConfirmation?(); return self.approve },
             authorizeValidation: { _, _, _ in self.validationAuthorizations += 1; self.beforeValidationAuthorization?(); return self.authorizeValidation ? "validation-grant" : nil },
             changed: { self.published.append($0) })
@@ -63,7 +70,14 @@ private final class DestructiveStructureBackend {
         if command.type == "cancel" { return .init(type: "cancel.ack", requestId: command.requestId, sessionId: command.sessionId, queryId: command.queryId) }
         var result = BackendMessage(type: command.type + ".result", requestId: command.requestId, sessionId: command.sessionId, queryId: command.queryId, transactionStatus: .idle, connected: true)
         switch command.type {
-        case "structure.load": result.structure = .init(baseline: baseline(command.structure?.target ?? target, engine: engine))
+        case "structure.load":
+            let requested = command.structure?.target ?? target
+            var observed = baseline(requested, engine: engine)
+            if requested.reconcile == true && reconcileReplacement {
+                observed = baseline(target, engine: engine)
+                observed.id = "replacement"
+            }
+            result.structure = .init(baseline: observed)
         case "structure.preview":
             lastDraft = try #require(command.structure?.draft); generation += 1
             result.structure = .init(plan: plan)
@@ -76,7 +90,11 @@ private final class DestructiveStructureBackend {
         case "structure.apply":
             let apply = try #require(command.structure?.apply)
             let observed = lastDraft.dropTable ? StructureTarget(schema: target.schema, table: target.table, create: true) : target
-            retained = .init(executionId: apply.executionId, planId: apply.planId, state: "applied", steps: [.init(state: "applied")], observed: baseline(observed, engine: engine), droppedTarget: lastDraft.dropTable && !missingDropAcknowledgement)
+            let scoped = scopedMariaDBDrop && lastDraft.dropTable
+            retained = .init(executionId: apply.executionId, planId: apply.planId, state: "applied", steps: [.init(state: "applied")],
+                observed: scoped ? nil : baseline(observed, engine: engine),
+                refreshError: scoped ? "The reviewed removal was acknowledged. The current name could not be verified." : nil,
+                droppedTarget: lastDraft.dropTable && !missingDropAcknowledgement)
             if loseApply { throw BackendTransportError(.unexpectedEOF, outcomeUnknown: true) }
             result.structure = .init(outcome: retained)
         case "structure.status": result.structure = .init(outcome: retained)
@@ -88,6 +106,47 @@ private final class DestructiveStructureBackend {
 
 @MainActor
 struct TableStructureDestructiveModelTests {
+    @Test(arguments: [false, true])
+    func mariaDBDropTableRespectsScopedConfirmationAndReplacement(unknown: Bool) async throws {
+        let backend = DestructiveStructureBackend()
+        backend.available = false
+        backend.reconcileReplacement = true
+        backend.loseApply = unknown
+        let model = backend.model(engine: .mariadb)
+        await model.load()
+        model.draft = .init(columns: [], allowDestructive: true, dropTable: true)
+        #expect(!model.tableDropAvailable && !model.canPreview)
+        backend.scopedMariaDBDrop = true
+        #expect(model.tableDropAvailable && model.canPreview && !model.destructiveAvailable && !model.conversionAvailable)
+        model.draft = .init(columns: [], dropTable: true)
+        #expect(!model.canPreview)
+        model.draft.allowDestructive = true
+        await model.preparePreview()
+        let plan = try #require(model.preview)
+        backend.approve = false
+        await model.apply()
+        #expect(backend.confirmed == [plan] && backend.appliedAuthorizations == 0 && model.preview == plan)
+        backend.approve = true
+        await model.apply()
+        let receipt = try #require(model.outcomeReview)
+        #expect(receipt.outcome.observed == nil)
+        if unknown {
+            #expect(receipt.outcome.state == "outcomeUnknown")
+            await model.load()
+            #expect(model.historyReviews.last?.id == receipt.id)
+            #expect(model.historyReviews.last?.outcome.state == "outcomeUnknown")
+            #expect(model.baseline?.id == "replacement" && model.baseline?.target.create == false && !model.draft.dropTable && model.preview == nil && model.outcome == nil)
+        } else {
+            #expect(model.targetWasDropped && receipt.outcome.refreshError != nil)
+            let loadCount = backend.commands.count { $0.type == "structure.load" }
+            await model.load()
+            #expect(backend.commands.count { $0.type == "structure.load" } == loadCount)
+            await model.checkExecutionStatus()
+            #expect(model.outcomeReview?.outcome == receipt.outcome)
+        }
+        #expect(backend.commands.count { $0.type == "structure.apply" } == 1)
+    }
+
     @Test(arguments: [DatabaseEngine.postgresql, .mysql, .sqlite])
     func capabilityGatesDropWithoutLosingPortableIntent(engine: DatabaseEngine) async {
         let backend = DestructiveStructureBackend(); backend.available = false

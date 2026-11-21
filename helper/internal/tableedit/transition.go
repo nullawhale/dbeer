@@ -10,6 +10,7 @@ type Condition struct {
 	MariaDBCreateEngine string `json:"mariaDBCreateEngine,omitempty"`
 	AdvancedDataTypes   []uint32
 	AdvancedDataProof   string
+	NativeTargetID      string `json:",omitempty"`
 	Operation           Operation
 	ColumnOrder         []string
 	Columns             []Column

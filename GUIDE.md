@@ -91,6 +91,14 @@ each statement independently. The composer retains acknowledgements and stops
 before the next step if the new source or related metadata differs from the
 reviewed transition.
 
+The structure editor can review removal of one ordinary InnoDB table with
+complete dependency visibility. Its schema and table names use basic Latin
+letters, digits or underscores for exact InnoDB dictionary lookup. Apply
+requires `PROCESS`, `LOCK TABLES` and permission to drop the table. The
+original owner takes an exclusive lock and checks the saved native table ID
+and dependencies. Acknowledgement confirms removal of the reviewed table
+and its rows. If the name is recreated, open the replacement as a new target.
+
 For an InnoDB table with up to 16 RANGE partitions on one signed integer
 column, Structure Preview can append a plain nullable `INT` column. Apply
 requires `ALGORITHM=INSTANT, LOCK=NONE` and checks the retained values in each
@@ -145,7 +153,7 @@ The table needs complete dependency visibility and a single-column primary key.
 
 Stored generation on existing tables, changes to existing generated or
 AUTO_INCREMENT columns, other physical reordering or reconstruction,
-table removal, other type or encoding conversions, advanced
+other type or encoding conversions, advanced
 existing MyISAM/Aria table authoring, history authoring, and other partition and physical operations remain
 outside the native review workflow.
 

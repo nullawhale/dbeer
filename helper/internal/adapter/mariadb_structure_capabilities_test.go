@@ -8,7 +8,7 @@ import (
 
 func TestMariaDBStructureCapabilitiesRetainUnfinishedWorkflowGates(t *testing.T) {
 	caps := Capabilities("mariadb")
-	for _, cap := range []string{"resultSourceV1", "tableStructureEditorV1", protocol.StructureAuthoringCapability, protocol.StructureIndexAuthoringCapability, protocol.StructureMariaDBGeneratedColumnsCapability, protocol.StructureMariaDBAutoIncrementCreateCapability, protocol.StructureMariaDBDropColumnCapability, protocol.StructureMariaDBSignednessCapability, protocol.StructureMariaDBExplicitCreateEngineCapability, protocol.StructureMariaDBNumericReorderCapability, protocol.StructureMariaDBRequiredBackfillCapability, protocol.StructureMariaDBRangeAppendCapability, protocol.StructureMariaDBRangeTailCapability, protocol.StructureMigrationsCapability, protocol.StructurePhysicalCapability} {
+	for _, cap := range []string{"resultSourceV1", "tableStructureEditorV1", protocol.StructureAuthoringCapability, protocol.StructureIndexAuthoringCapability, protocol.StructureMariaDBGeneratedColumnsCapability, protocol.StructureMariaDBAutoIncrementCreateCapability, protocol.StructureMariaDBDropColumnCapability, protocol.StructureMariaDBDropTableCapability, protocol.StructureMariaDBSignednessCapability, protocol.StructureMariaDBExplicitCreateEngineCapability, protocol.StructureMariaDBNumericReorderCapability, protocol.StructureMariaDBRequiredBackfillCapability, protocol.StructureMariaDBRangeAppendCapability, protocol.StructureMariaDBRangeTailCapability, protocol.StructureMigrationsCapability, protocol.StructurePhysicalCapability} {
 		if !slices.Contains(caps, cap) {
 			t.Fatalf("MariaDB lacks %s", cap)
 		}

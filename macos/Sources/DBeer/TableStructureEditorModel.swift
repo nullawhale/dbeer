@@ -72,6 +72,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private let mariaDBGeneratedColumnsSupported: () -> Bool
     private let mariaDBAutoIncrementCreateSupported: () -> Bool
     private let mariaDBDropColumnSupported: () -> Bool
+    private let mariaDBDropTableSupported: () -> Bool
     private let mariaDBSignednessSupported: () -> Bool
     private let mariaDBRequiredBackfillSupported: () -> Bool
     private let mariaDBExplicitCreateSupported: () -> Bool
@@ -89,13 +90,14 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
          connect: @escaping () async throws -> String,
          send: @escaping (BackendCommand) async throws -> BackendMessage,
          authorize: @escaping (StructureApply, StructurePlan, String) async throws -> String?,
-         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
+         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
         self.profile = profile; self.schema = schema; self.table = table; self.create = create; self.originalCreate = create; self.history = history + historyReviews.map(\.outcome); self.historyReviews = historyReviews
         self.connect = connect; self.send = send; self.authorize = authorize; self.authoringSupported = authoringSupported; self.indexAuthoringSupported = indexAuthoringSupported
         self.reconstructionSupported = reconstructionSupported; self.destructiveSupported = destructiveSupported; self.confirmPlan = confirmPlan; self.authorizeValidation = authorizeValidation
         self.mariaDBGeneratedColumnsSupported = mariaDBGeneratedColumnsSupported
         self.mariaDBAutoIncrementCreateSupported = mariaDBAutoIncrementCreateSupported
         self.mariaDBDropColumnSupported = mariaDBDropColumnSupported
+        self.mariaDBDropTableSupported = mariaDBDropTableSupported
         self.mariaDBSignednessSupported = mariaDBSignednessSupported
         self.mariaDBRequiredBackfillSupported = mariaDBRequiredBackfillSupported
         self.mariaDBExplicitCreateSupported = mariaDBExplicitCreateSupported
@@ -116,6 +118,10 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         profile.engine == .mariadb && !create && baseline?.advanced == nil && baseline?.dependencyProof == true && mariaDBDropColumnSupported()
     }
     var columnDropAvailable: Bool { destructiveAvailable || mariaDBDropColumnAvailable }
+    var tableDropAvailable: Bool {
+        if profile.engine == .mariadb { return !create && baseline?.admitsMariaDBDropTable == true && mariaDBDropTableSupported() }
+        return destructiveAvailable
+    }
     var mariaDBSignednessAvailable: Bool {
         profile.engine == .mariadb && !create && baseline?.admitsMariaDBSignedness == true && mariaDBSignednessSupported()
     }
@@ -124,7 +130,8 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         return draft.mariaDBSignednessColumn(in: baseline) != nil
     }
     var destructiveDraftPermitted: Bool {
-        !draft.requiresDestructiveAuthoring || destructiveAvailable || mariaDBDropColumnAvailable && draft.isMariaDBSingleColumnDrop || mariaDBSignednessDraftPermitted
+        if draft.dropTable && profile.engine == .mariadb { return tableDropAvailable && draft.isMariaDBDropTable }
+        return !draft.requiresDestructiveAuthoring || destructiveAvailable || mariaDBDropColumnAvailable && draft.isMariaDBSingleColumnDrop || mariaDBSignednessDraftPermitted
     }
     func permitsAdvanced(_ kind: String) -> Bool { baseline?.advanced?.permits(kind) ?? true }
     var mariaDBRangeAppendAvailable: Bool { profile.engine == .mariadb && !create && baseline?.admitsMariaDBRangeAppend == true }
@@ -305,6 +312,9 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             try requireBinding()
             let expectedResult = frozen.renameTable.map { StructureTarget(schema: schema, table: $0, create: false) }
             guard draft == frozen, reply.plan?.valid == true, reply.plan?.baselineId.utf8.elementsEqual(baseline.id.utf8) == true, reply.plan?.target == target, reply.plan?.resultTarget == expectedResult, reply.plan?.droppedTarget == frozen.dropTable else { throw BackendTransportError(.invalidMessage) }
+            if profile.engine == .mariadb, frozen.dropTable {
+                guard tableDropAvailable, reply.plan?.matchesMariaDBDropTable(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
+            }
             preview = reply.plan
         } catch { self.error = error.localizedDescription }
     }
@@ -453,6 +463,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         guard value.valid, value.executionId.utf8.elementsEqual(executionID.utf8),
               value.planId.utf8.elementsEqual(plan.id.utf8), value.steps.count == plan.sql.count,
               value.droppedTarget == (plan.droppedTarget && value.state == "applied") else { return false }
+        if plan.droppedTarget && profile.engine == .mariadb { return value.observed == nil }
         guard let observed = value.observed else { return true }
         if let storage = outcomeReview?.draft.mariaDBCreateEngine ?? draft.mariaDBCreateEngine {
             return observed.observesMariaDBExplicitCreate(engine: storage, target: .init(schema: plan.target.schema, table: plan.target.table, create: false))

@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 private final class TableStructureSessionLease {
     var client: BackendClient?
+    var supportsMariaDBDropTable = false
     var mariaDBExplicitCreateSupported = false
     var supportsMariaDBNumericReorder = false
 }
@@ -63,6 +64,7 @@ extension ApplicationWorkspace {
                 }
                 let supportsExplicitCreate = await client.supportsMariaDBExplicitCreate(sessionId: session)
                 let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
+                let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
                 guard current() else {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed.")
@@ -70,6 +72,7 @@ extension ApplicationWorkspace {
                 lease.mariaDBExplicitCreateSupported = supportsExplicitCreate
                 lease.client = client
                 lease.supportsMariaDBNumericReorder = supportsReorder
+                lease.supportsMariaDBDropTable = supportsDropTable
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -87,6 +90,8 @@ extension ApplicationWorkspace {
                 service?.capabilities.contains(structureMariaDBAutoIncrementCreateCapability) == true
             }, mariaDBDropColumnSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBDropColumnCapability) == true
+            }, mariaDBDropTableSupported: { [weak service] in
+                lease.supportsMariaDBDropTable && service?.capabilities.contains(structureMariaDBDropTableCapability) == true
             }, mariaDBSignednessSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBSignednessCapability) == true
             }, mariaDBRequiredBackfillSupported: { [weak service] in

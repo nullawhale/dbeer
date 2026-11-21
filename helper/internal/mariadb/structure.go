@@ -12,9 +12,19 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	var baseline tableedit.Baseline
 	var loadErr error
 	response := s.executeWith(ctx, protocol.Command{}, func(_ *collector, _ *wire.Result) error {
+		identityBefore := ""
+		if !target.Create && !target.Reconcile {
+			identityBefore, _ = s.readMariaDBTableIdentity(target)
+		}
 		baseline, loadErr = s.readMariaDBStructure(target, s.readStructureFacts)
 		if loadErr != nil {
 			return &adapter.ConnectionError{Category: "validation", Message: loadErr.Error()}
+		}
+		if identityBefore != "" && mariaDBCheckDropTable(baseline) == nil {
+			identityAfter, identityErr := s.readMariaDBTableIdentity(target)
+			if identityErr == nil && identityBefore == identityAfter {
+				baseline.NativeTargetID = identityBefore
+			}
 		}
 		return nil
 	})

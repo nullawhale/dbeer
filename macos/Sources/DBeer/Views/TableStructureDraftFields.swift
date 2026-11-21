@@ -47,10 +47,10 @@ struct TableStructureDraftFields: View {
     }
     private var ordinaryFields: some View {
         Group {
-            if !model.create && (model.destructiveAvailable || model.draft.dropTable) {
+            if !model.create && (model.tableDropAvailable || model.draft.dropTable) {
                 Toggle("Drop table and all its stored data", isOn: Binding(get: { model.draft.dropTable }, set: {
                     model.draft.dropTable = $0; model.draft.allowDestructive = nil
-                })).controlHover().disabled(!model.destructiveAvailable || model.baseline?.advanced != nil)
+                })).controlHover().disabled(!model.tableDropAvailable || model.baseline?.advanced != nil)
                 if model.draft.dropTable {
                     Text("Table deletion must be the only operation in this draft. Other authored edits are retained; remove them or turn off Drop table before Preview. Dependencies and data-loss consequences are reviewed before Apply.").font(.caption).foregroundStyle(.orange)
                 }

@@ -81,16 +81,19 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		return out, tableedit.ErrInvalid
 	}
 	if d.NeedsAuthoringV4() {
-		if migration || !d.AllowDestructive || d.AuthoringVersion != 4 || d.DropTable || d.RenameTable != nil ||
-			d.Reconstruct || len(d.Columns)+len(d.Keys)+len(d.Indexes)+len(d.Backfills)+len(d.ColumnOrder) != 0 || len(d.Changes) != 1 ||
-			!d.Changes[0].Drop && !mariaDBSignednessChange(d.Changes[0]) {
-			return out, errors.New("MariaDB can review one independent column removal or INT/BIGINT signedness change at a time. Table removal, other type or encoding conversion, and mixed destructive drafts are deferred.")
+		if migration || !d.AllowDestructive || d.AuthoringVersion != 4 || d.RenameTable != nil ||
+			d.Reconstruct || len(d.Columns)+len(d.Keys)+len(d.Indexes)+len(d.Backfills)+len(d.ColumnOrder) != 0 ||
+			!d.DropTable && (len(d.Changes) != 1 || !d.Changes[0].Drop && !mariaDBSignednessChange(d.Changes[0])) {
+			return out, errors.New("MariaDB can review removal of one independent column or table, or one INT/BIGINT signedness change. Other type or encoding conversion and mixed destructive drafts are deferred.")
 		}
 	}
 	for _, mode := range strings.Split(mariaDBStructureMode(b), ",") {
 		if mode == "EMPTY_STRING_IS_NULL" || mode == "ORACLE" {
 			return out, errors.New("This dedicated structure workflow cannot preserve its literal and parameter contract in EMPTY_STRING_IS_NULL or ORACLE mode. Use an explicitly reviewed compatible native SQL context; no mode is changed implicitly.")
 		}
+	}
+	if d.DropTable {
+		return s.prepareMariaDBDropTable(ctx, b, out)
 	}
 	if d.NeedsAuthoringV4() && mariaDBSignednessChange(d.Changes[0]) {
 		sql, check, err := mariaDBSignednessReview(b, d.Changes[0])
@@ -249,9 +252,6 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 			sql = strings.TrimPrefix(mariaDBDropColumnSQL(b, op.Change.Name), mariaDBDDLPrefix)
 			out.Risks = append(out.Risks, "Apply takes a bounded exclusive table lock, rechecks native dependencies and compares retained values (up to 100,000 rows and 32 MiB). The lock requires a compatible standalone InnoDB server and LOCK TABLES privilege. ALGORITHM=INSTANT prohibits a rebuild and has no fallback. Old bytes can remain in the tablespace.")
 			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "dataLoss", Object: b.Target.Table + "." + op.Change.Name, Message: "The selected column and its existing values become unavailable to SQL after native acknowledgement."})
-		case "dropTable":
-			sql = "DROP TABLE " + q + ";"
-			out.Consequences = append(out.Consequences, tableedit.Consequence{Kind: "dataLoss", Object: b.Target.Table, Message: "The complete target table and its rows are permanently removed after native acknowledgement."})
 		case "renameColumn":
 			sql = "ALTER TABLE " + q + " RENAME COLUMN " + QuoteIdentifier(op.Change.Name) + " TO " + QuoteIdentifier(*op.Change.RenameTo) + ";"
 		case "renameTable":
@@ -397,6 +397,9 @@ func (s *Session) applyMariaDBStructureStep(ctx context.Context, b tableedit.Bas
 	return s.applyMariaDBStructureUnit(ctx, b, sql, refs, nil, nil, conditions...)
 }
 func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Baseline, sql []string, refs []tableedit.Baseline, backfill *mariaDBBackfillProof, progress func(string), conditions ...tableedit.Condition) tableedit.Execution {
+	if len(conditions) == 1 && conditions[0].Operation.Kind == "dropTable" {
+		return s.applyMariaDBDropTable(ctx, b, sql, conditions[0].NativeTargetID, progress)
+	}
 	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
 	defer cancel()
 	reorder := len(conditions) == 1 && conditions[0].Operation.Kind == "reorder"
@@ -493,7 +496,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		}
 		execute := func() error {
 			if drop != nil {
-				if err := s.acquireMariaDBDropColumnLock(b); err != nil {
+				if err := s.acquireMariaDBStandaloneWriteLock(b); err != nil {
 					return err
 				}
 				locked = true
@@ -720,12 +723,6 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 			break // The isolated conversion verified its metadata under its write lock.
 		}
 		if condition.Operation.Kind == "dropTable" {
-			target := current.Target
-			target.Create = true
-			fresh, e := s.StructureLoad(ctx, target)
-			if e != nil || !fresh.Target.Create {
-				out[i].Message = "DROP TABLE was acknowledged but absence could not be verified."
-			}
 			break
 		}
 		fresh, e := s.StructureLoad(ctx, tableedit.StepTarget(current.Target, condition))

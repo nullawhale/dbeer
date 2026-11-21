@@ -15,7 +15,7 @@ func mariaDBDropColumnSQL(b tableedit.Baseline, name string) string {
 	return mariaDBDDLPrefix + "ALTER TABLE " + target + " DROP COLUMN " + QuoteIdentifier(name) + ", ALGORITHM=INSTANT, LOCK=NONE;"
 }
 
-func (s *Session) acquireMariaDBDropColumnLock(b tableedit.Baseline) error {
+func (s *Session) acquireMariaDBStandaloneWriteLock(b tableedit.Baseline) error {
 	controls, err := s.work.client.Execute("SELECT @@SESSION.innodb_table_locks,@@GLOBAL.wsrep_provider")
 	if err != nil {
 		return err
@@ -27,7 +27,7 @@ func (s *Session) acquireMariaDBDropColumnLock(b tableedit.Baseline) error {
 	locking, lockErr := controls.GetString(0, 0)
 	provider, providerErr := controls.GetString(0, 1)
 	if lockErr != nil || providerErr != nil || locking != "1" || provider != "none" {
-		return &adapter.ConnectionError{Category: "validation", Message: "Column removal requires active InnoDB table locking on standalone MariaDB."}
+		return &adapter.ConnectionError{Category: "validation", Message: "Removal requires active InnoDB table locking on standalone MariaDB."}
 	}
 	target := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
 	result, err := s.work.client.Execute("LOCK TABLES " + target + " WRITE WAIT 5")

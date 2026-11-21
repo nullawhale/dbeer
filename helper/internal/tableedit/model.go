@@ -149,6 +149,7 @@ type ObservedColumn struct {
 	DefaultExpression   *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
+	NativeTargetID   string                    `json:"-"`
 	Advanced         *AdvancedKindSupport      `json:"advanced,omitempty"`
 	AdvancedEvidence *AdvancedEvidence         `json:"-"`
 	NativeDefinition string                    `json:"-"`
@@ -490,6 +491,13 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	s.baseline = nil
 	if p.DroppedTarget && s.outcome.State == "applied" {
 		s.outcome.DroppedTarget = true
+		if len(p.Conditions) == 1 && p.Conditions[0].NativeTargetID != "" && s.outcome.Steps[0].Message != "" {
+			s.outcome.RefreshError = "MariaDB acknowledged the removal of the reviewed table. Reconcile the current name separately."
+		}
+		return Reply{Outcome: s.outcome}, nil
+	}
+	if p.DroppedTarget && len(p.Conditions) == 1 && p.Conditions[0].NativeTargetID != "" {
+		s.outcome.RefreshError = "Reload the table explicitly to reconcile the current name with the reviewed MariaDB table."
 		return Reply{Outcome: s.outcome}, nil
 	}
 	observe := b.Target

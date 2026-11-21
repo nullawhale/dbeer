@@ -18,6 +18,7 @@ const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAuto
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 const StructureMariaDBNumericReorderCapability = "tableStructureMariaDBNumericReorderV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
+const StructureMariaDBDropTableCapability = "tableStructureMariaDBDropTableV1"
 const StructureMariaDBSignednessCapability = "tableStructureMariaDBSignednessV1"
 const StructureMariaDBExplicitCreateEngineCapability = "tableStructureMariaDBExplicitCreateEngineV1"
 const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"

@@ -57,8 +57,12 @@ import Testing
     func normalHelperNumericReorderRetainsExactRowsAndOrder() async throws {
         try await exercise(reorderWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperReviewedTableRemovalRetainsOnlyTheOriginalReceipt() async throws {
+        try await exercise(dropTableWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -153,6 +157,9 @@ import Testing
             } else if dropColumnWorkflow {
                 try await dropIndependentColumn(workspace, sql: sql, profile: profile, schema: settings.database, table: table,
                     retainedRows: originalRows, setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if dropTableWorkflow {
+                try await dropIndependentTable(workspace, target: sql, profile: profile, schema: settings.database,
+                    table: table + "_drop", setAcceptance: { accept = $0 })
             } else if signednessWorkflow {
                 try await convertSignedness(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_signedness",
                     setAcceptance: { accept = $0 })
@@ -298,8 +305,8 @@ import Testing
         await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
         let model = try #require(workspace.structureEditor)
         try #require(model.columnDropAvailable && !model.destructiveAvailable && !model.conversionAvailable)
-        model.draft = .init(columns: [], allowDestructive: true, dropTable: true)
-        #expect(!model.canPreview)
+        model.draft = .init(columns: [], dropTable: true)
+        #expect(model.tableDropAvailable && !model.canPreview)
         model.draft = .init(columns: [], changes: [.init(name: "calls", type: .init(kind: "text"))], allowDestructive: true, authoringVersion: 4)
         #expect(!model.canPreview)
         model.draft = .init(columns: [], changes: [.init(name: "calls", drop: true)])
@@ -325,6 +332,51 @@ import Testing
         await workspace.closeTableStructure()
         await workspace.run(sql, sql: "SELECT id,payload,n,HEX(b),j FROM \(table) ORDER BY id")
         #expect(sql.runtime?.result?.rows == retainedRows)
+    }
+
+    private func dropIndependentTable(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
+                                      setAcceptance: (Bool) -> Void) async throws {
+        let create = "CREATE TABLE `\(table)` (id INT PRIMARY KEY, exact BIGINT) ENGINE=InnoDB"
+        await workspace.run(target, sql: create)
+        try #require(target.runtime?.queryFailure == nil)
+        do {
+            await workspace.run(target, sql: "INSERT INTO `\(table)` VALUES (1,9223372036854775807)")
+            try #require(target.runtime?.queryFailure == nil)
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+            let model = try #require(workspace.structureEditor)
+            #expect(model.tableDropAvailable && !model.destructiveAvailable)
+            model.draft = .init(columns: [], allowDestructive: true, dropTable: true)
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.sql == ["SET STATEMENT lock_wait_timeout=5 FOR\nDROP TABLE `\(schema)`.`\(table)`;"])
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.outcome == nil && model.preview?.id == plan.id)
+            setAcceptance(true)
+            await model.apply()
+            let applied = try #require(model.outcome)
+            try #require(applied.state == "applied" && applied.droppedTarget && applied.observed == nil)
+            #expect(model.targetWasDropped && !model.canApply)
+            await workspace.run(target, sql: create)
+            try #require(target.runtime?.queryFailure == nil)
+            await workspace.run(target, sql: "INSERT INTO `\(table)` VALUES (5,-9223372036854775808)")
+            try #require(target.runtime?.queryFailure == nil)
+            await model.checkExecutionStatus()
+            #expect(model.outcome == applied)
+            await model.load()
+            #expect(model.outcome == applied && model.targetWasDropped)
+            await workspace.run(target, sql: "SELECT id,exact FROM `\(table)`")
+            #expect(target.runtime?.result?.rows == [["5", "-9223372036854775808"]])
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE `\(table)`")
+            try #require(target.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE IF EXISTS `\(table)`")
+            throw error
+        }
     }
 
     private func convertSignedness(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
