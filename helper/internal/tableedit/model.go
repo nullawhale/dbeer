@@ -137,18 +137,20 @@ type Draft struct {
 func (d Draft) Valid() bool { return d.Validate() == nil }
 
 type ObservedColumn struct {
-	CandidateMariaDBVirtualExpression *string        `json:"-"`
-	MariaDBVirtualExpression          *string        `json:"mariaDBVirtualExpression,omitempty"`
-	CanChangeSignedness               bool           `json:"-"`
-	Unsigned                          *bool          `json:"unsigned,omitempty"`
-	Charset                           *string        `json:"charset,omitempty"`
-	Collation                         *TypeReference `json:"collation,omitempty"`
-	EditableType                      *DataType      `json:"editableType,omitempty"`
-	CanModify                         bool           `json:"canModify"`
-	Name                              string         `json:"name"`
-	NativeType                        string         `json:"nativeType"`
-	Nullable                          bool           `json:"nullable"`
-	DefaultExpression                 *string        `json:"defaultExpression,omitempty"`
+	AutoIncrementRemovalCandidate         string         `json:"-"`
+	MariaDBAutoIncrementRemovalDefinition string         `json:"mariaDBAutoIncrementRemovalDefinition,omitempty"`
+	CandidateMariaDBVirtualExpression     *string        `json:"-"`
+	MariaDBVirtualExpression              *string        `json:"mariaDBVirtualExpression,omitempty"`
+	CanChangeSignedness                   bool           `json:"-"`
+	Unsigned                              *bool          `json:"unsigned,omitempty"`
+	Charset                               *string        `json:"charset,omitempty"`
+	Collation                             *TypeReference `json:"collation,omitempty"`
+	EditableType                          *DataType      `json:"editableType,omitempty"`
+	CanModify                             bool           `json:"canModify"`
+	Name                                  string         `json:"name"`
+	NativeType                            string         `json:"nativeType"`
+	Nullable                              bool           `json:"nullable"`
+	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
 	NativeTargetID   string                    `json:"-"`
@@ -221,20 +223,21 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
-	ObserveMariaDBVirtualExpression bool              `json:"observeMariaDBVirtualExpression,omitempty"`
-	ObserveMariaDBSignedness        bool              `json:"observeMariaDBSignedness,omitempty"`
-	MariaDBCreateEngine             string            `json:"mariaDBCreateEngine,omitempty"`
-	Physical                        *PhysicalRequest  `json:"physical,omitempty"`
-	Migration                       *MigrationRequest `json:"migration,omitempty"`
-	Validation                      *Apply            `json:"validation,omitempty"`
-	Target                          *Target           `json:"target,omitempty"`
-	BaselineID                      string            `json:"baselineId,omitempty"`
-	Draft                           *Draft            `json:"draft,omitempty"`
-	Apply                           *Apply            `json:"apply,omitempty"`
+	ObserveMariaDBAutoIncrementRemoval bool              `json:"observeMariaDBAutoIncrementRemoval,omitempty"`
+	ObserveMariaDBVirtualExpression    bool              `json:"observeMariaDBVirtualExpression,omitempty"`
+	ObserveMariaDBSignedness           bool              `json:"observeMariaDBSignedness,omitempty"`
+	MariaDBCreateEngine                string            `json:"mariaDBCreateEngine,omitempty"`
+	Physical                           *PhysicalRequest  `json:"physical,omitempty"`
+	Migration                          *MigrationRequest `json:"migration,omitempty"`
+	Validation                         *Apply            `json:"validation,omitempty"`
+	Target                             *Target           `json:"target,omitempty"`
+	BaselineID                         string            `json:"baselineId,omitempty"`
+	Draft                              *Draft            `json:"draft,omitempty"`
+	Apply                              *Apply            `json:"apply,omitempty"`
 }
 
 func (r Request) Valid(command string) bool {
-	if r.ObserveMariaDBVirtualExpression && (command != "structure.load" || r.Target == nil || r.Target.Create) {
+	if (r.ObserveMariaDBVirtualExpression || r.ObserveMariaDBAutoIncrementRemoval) && (command != "structure.load" || r.Target == nil || r.Target.Create) {
 		return false
 	}
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {

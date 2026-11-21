@@ -10,8 +10,8 @@ import (
 // Versioned summary fields describe controls that the helper actually exposes.
 // Project only a response copy: the Store retains its complete native facts,
 // original fingerprint, preservation conditions and execution acknowledgement.
-func structureWireReply(retained tableedit.Reply, observedCreateEngine string, observeMariaDBSignedness, observeMariaDBVirtualExpression bool) tableedit.Reply {
-	project := func(b *tableedit.Baseline, createEngine string, includeVirtualExpression bool) *tableedit.Baseline {
+func structureWireReply(retained tableedit.Reply, observedCreateEngine string, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval bool) tableedit.Reply {
+	project := func(b *tableedit.Baseline, createEngine string, includeVirtualExpression, removalOptIn bool) *tableedit.Baseline {
 		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) {
 			return nil
 		}
@@ -25,7 +25,14 @@ func structureWireReply(retained tableedit.Reply, observedCreateEngine string, o
 		}
 		signedness := observeMariaDBSignedness && b.Engine == "mariadb" && slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBSignednessCapability)
 		virtualExpression := includeVirtualExpression && b.Engine == "mariadb" && slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBVirtualExpressionCapability)
+		autoIncrementRemoval := removalOptIn && b.Engine == "mariadb" && !b.Target.Create &&
+			slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBAutoIncrementRemovalCapability)
 		for i := range projected.Columns {
+			if autoIncrementRemoval {
+				projected.Columns[i].MariaDBAutoIncrementRemovalDefinition = projected.Columns[i].AutoIncrementRemovalCandidate
+			} else {
+				projected.Columns[i].MariaDBAutoIncrementRemovalDefinition = ""
+			}
 			if virtualExpression {
 				projected.Columns[i].MariaDBVirtualExpression = projected.Columns[i].CandidateMariaDBVirtualExpression
 			} else {
@@ -39,10 +46,10 @@ func structureWireReply(retained tableedit.Reply, observedCreateEngine string, o
 		}
 		return &projected
 	}
-	retained.Baseline = project(retained.Baseline, observedCreateEngine, observeMariaDBVirtualExpression)
+	retained.Baseline = project(retained.Baseline, observedCreateEngine, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval)
 	if retained.Outcome != nil {
 		outcome := *retained.Outcome
-		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false)
+		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false, false)
 		if outcome.MariaDBCreateEngine != "" && (outcome.Observed == nil || !outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBCreateEngine)) {
 			outcome.Observed = nil
 		}

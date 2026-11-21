@@ -162,7 +162,13 @@ rebuild. Apply holds an exclusive table lock and checks the original native
 table identity, exact retained values, and final column order and properties.
 The table needs complete dependency visibility and a single-column primary key.
 
-Stored generation on existing tables, changes to existing generated or
+Remove AUTO_INCREMENT reviews one existing signed `INT` or `BIGINT` primary
+key on an eligible ordinary InnoDB table. Apply requires a dedicated write
+lock and complete InnoDB dictionary visibility. It uses `ALGORITHM=INSTANT,
+LOCK=NONE` and verifies the original table identity, retained values and
+`LAST_INSERT_ID()` on the owner. Future inserts must supply the key value.
+
+Stored generation on existing tables, other changes to existing generated or
 AUTO_INCREMENT columns, other physical reordering or reconstruction,
 other type or encoding conversions, advanced
 existing MyISAM/Aria table authoring, history authoring, and other partition and physical operations remain

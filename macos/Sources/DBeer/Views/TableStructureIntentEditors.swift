@@ -27,6 +27,12 @@ struct TableStructureIntentEditors: View {
                             model.draft.allowDestructive = nil
                         }.controlHover().disabled(operationLimitReached || model.mariaDBDropColumnAvailable && model.hasDraft)
                     }
+                    if let column = model.mariaDBAutoIncrementRemovalColumn {
+                        Button("Remove AUTO_INCREMENT") {
+                            guard canEdit, !model.hasDraft else { return }
+                            model.draft = StructureDraft(columns: [], changes: [.init(name: column.name, identity: .init(kind: "none"))], authoringVersion: 4)
+                        }.controlHover().disabled(model.hasDraft)
+                    }
                     Button("Change Column") {
                         guard canEdit, !operationLimitReached else { return }
                         model.draft.changes = changes + [.init(name: "")]
@@ -42,11 +48,26 @@ struct TableStructureIntentEditors: View {
                 }.controlHover().disabled(operationLimitReached || !model.permitsAdvanced("key"))
             }
             ForEach(changes.indices, id: \.self) { i in
-                StructureColumnChangeEditor(change: changeBinding(i), columns: model.baseline?.columns ?? [],
-                    engine: model.profile.engine, wideningAllowed: model.baseline?.dependencyProof == true, authoringAvailable: model.authoringAvailable, destructiveAvailable: model.conversionAvailable,
-                    mariaDBSignednessAvailable: model.mariaDBSignednessAvailable && model.draft.mariaDBStandaloneColumnChange != nil, kindSupport: model.baseline?.advanced) {
-                    guard canEdit, changes.indices.contains(i) else { return }
-                    model.draft.changes?.remove(at: i)
+                if model.profile.engine == .mariadb, changes[i].isMariaDBAutoIncrementRemovalOnly {
+                    HStack {
+                        Text("Remove AUTO_INCREMENT from \(changes[i].name)")
+                        Spacer()
+                        ControlIconButton(systemName: "minus.circle") {
+                            guard canEdit, changes.indices.contains(i) else { return }
+                            var draft = model.draft
+                            draft.changes?.remove(at: i)
+                            if draft.changes?.isEmpty == true { draft.changes = nil }
+                            draft.allowDestructive = nil
+                            model.draft = draft
+                        }.help("Remove this operation from the draft").accessibilityLabel("Remove AUTO_INCREMENT change")
+                    }
+                } else {
+                    StructureColumnChangeEditor(change: changeBinding(i), columns: model.baseline?.columns ?? [],
+                        engine: model.profile.engine, wideningAllowed: model.baseline?.dependencyProof == true, authoringAvailable: model.authoringAvailable, destructiveAvailable: model.conversionAvailable,
+                        mariaDBSignednessAvailable: model.mariaDBSignednessAvailable && model.draft.mariaDBStandaloneColumnChange != nil, kindSupport: model.baseline?.advanced) {
+                        guard canEdit, changes.indices.contains(i) else { return }
+                        model.draft.changes?.remove(at: i)
+                    }
                 }
             }
             ForEach(indexes.indices, id: \.self) { i in

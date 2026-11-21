@@ -16,6 +16,7 @@ const StructureReconstructionCapability = tableedit.ReconstructionCapability
 const StructureMariaDBVirtualExpressionCapability = "tableStructureMariaDBVirtualExpressionV1"
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
+const StructureMariaDBAutoIncrementRemovalCapability = "tableStructureMariaDBAutoIncrementRemovalV1"
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 const StructureMariaDBNumericReorderCapability = "tableStructureMariaDBNumericReorderV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
@@ -35,15 +36,17 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|mariaDBCreateEngine")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|mariaDBCreateEngine")
 	if !ok {
 		return r, false
 	}
-	if marker, present := fields["observeMariaDBSignedness"]; present {
-		if string(marker) != "true" {
-			return r, false
+	for _, key := range []string{"observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval"} {
+		if marker, present := fields[key]; present {
+			if string(marker) != "true" {
+				return r, false
+			}
+			delete(fields, key)
 		}
-		delete(fields, "observeMariaDBSignedness")
 	}
 	if marker, present := fields["observeMariaDBVirtualExpression"]; present {
 		if string(marker) != "true" || command != "structure.load" {

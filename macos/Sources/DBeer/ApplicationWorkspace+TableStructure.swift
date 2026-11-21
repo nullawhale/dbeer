@@ -4,6 +4,7 @@ import Foundation
 private final class TableStructureSessionLease {
     var client: BackendClient?
     var supportsMariaDBDropTable = false
+    var supportsMariaDBAutoIncrementRemoval = false
     var mariaDBExplicitCreateSupported = false
     var supportsMariaDBNumericReorder = false
     var supportsMariaDBVirtualExpression = false
@@ -67,6 +68,7 @@ extension ApplicationWorkspace {
                 let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
                 let supportsVirtual = await client.supportsMariaDBVirtualExpression(sessionId: session)
+                let supportsAutoIncrementRemoval = await client.supportsMariaDBAutoIncrementRemoval(sessionId: session)
                 guard current() else {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed.")
@@ -76,6 +78,7 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNumericReorder = supportsReorder
                 lease.supportsMariaDBDropTable = supportsDropTable
                 lease.supportsMariaDBVirtualExpression = supportsVirtual
+                lease.supportsMariaDBAutoIncrementRemoval = supportsAutoIncrementRemoval
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -95,6 +98,8 @@ extension ApplicationWorkspace {
                 service?.capabilities.contains(structureMariaDBDropColumnCapability) == true
             }, mariaDBDropTableSupported: { [weak service] in
                 lease.supportsMariaDBDropTable && service?.capabilities.contains(structureMariaDBDropTableCapability) == true
+            }, mariaDBAutoIncrementRemovalSupported: { [weak service] in
+                lease.supportsMariaDBAutoIncrementRemoval && service?.capabilities.contains(structureMariaDBAutoIncrementRemovalCapability) == true
             }, mariaDBSignednessSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBSignednessCapability) == true
             }, mariaDBRequiredBackfillSupported: { [weak service] in

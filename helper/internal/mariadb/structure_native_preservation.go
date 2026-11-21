@@ -285,14 +285,15 @@ func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableed
 	if !ok {
 		return false
 	}
-	if c.Operation.Change != nil && c.Operation.Change.Identity != nil {
+	if change := c.Operation.Change; change != nil && change.Identity != nil {
 		var valid bool
 		a.suffix, valid = mariaDBNativeCounterSlot(a.suffix)
 		if !valid {
 			return false
 		}
+		retainedOptions := len(b.suffix)
 		b.suffix, valid = mariaDBNativeCounterSlot(b.suffix)
-		if !valid {
+		if !valid || change.Identity.Kind == "none" && len(b.suffix) != retainedOptions {
 			return false
 		}
 	}
@@ -356,7 +357,11 @@ func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableed
 		}
 		if change.Identity != nil {
 			x.tokens = mariaDBNativeIdentitySlot(x.tokens)
+			retainedAttributes := len(y.tokens)
 			y.tokens = mariaDBNativeIdentitySlot(y.tokens)
+			if change.Identity.Kind == "none" && len(y.tokens) != retainedAttributes {
+				return false
+			}
 		}
 		if change.Type != nil {
 			x.tokens, ok = mariaDBNativeTypeSlot(x.tokens)

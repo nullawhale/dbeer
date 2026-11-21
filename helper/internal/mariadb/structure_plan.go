@@ -83,8 +83,8 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	if d.NeedsAuthoringV4() {
 		if migration || !d.AllowDestructive || d.AuthoringVersion != 4 || d.RenameTable != nil ||
 			d.Reconstruct || len(d.Columns)+len(d.Keys)+len(d.Indexes)+len(d.Backfills)+len(d.ColumnOrder) != 0 ||
-			!d.DropTable && (len(d.Changes) != 1 || !d.Changes[0].Drop && !mariaDBSignednessChange(d.Changes[0])) {
-			return out, errors.New("MariaDB can review removal of one independent column or table, or one INT/BIGINT signedness change. Other type or encoding conversion and mixed destructive drafts are deferred.")
+			!d.DropTable && (len(d.Changes) != 1 || !d.Changes[0].Drop && !mariaDBSignednessChange(d.Changes[0]) && !mariaDBIdentityRemoval(d.Changes[0])) {
+			return out, errors.New("MariaDB can review one independent column or table removal, INT/BIGINT signedness change, or AUTO_INCREMENT removal. Other type or encoding conversion and mixed destructive drafts are deferred.")
 		}
 	}
 	for _, mode := range strings.Split(mariaDBStructureMode(b), ",") {
@@ -94,6 +94,9 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 	}
 	if d.DropTable {
 		return s.prepareMariaDBDropTable(ctx, b, out)
+	}
+	if d.NeedsAuthoringV4() && mariaDBIdentityRemoval(d.Changes[0]) {
+		return s.prepareMariaDBIdentityRemoval(ctx, b, d.Changes[0])
 	}
 	if d.NeedsAuthoringV4() && mariaDBSignednessChange(d.Changes[0]) {
 		sql, check, err := mariaDBSignednessReview(b, d.Changes[0])
@@ -417,6 +420,8 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
 	defer cancel()
 	reorder := len(conditions) == 1 && conditions[0].Operation.Kind == "reorder"
+	identityRemoval := len(conditions) == 1 && conditions[0].Operation.Change != nil && mariaDBIdentityRemoval(*conditions[0].Operation.Change)
+	lockedIdentity := reorder || identityRemoval
 	var drop *tableedit.ColumnChange
 	if len(conditions) == 1 && conditions[0].Operation.Kind == "dropColumn" {
 		drop = conditions[0].Operation.Change
@@ -433,8 +438,17 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		if reorder {
 			condition := conditions[0]
 			expected, err := mariaDBNumericReorderSQL(b, condition.ColumnOrder)
-			if err != nil || sql[0] != expected || !tableedit.IsDigest(condition.AdvancedDataProof) || len(refs) != 0 || !mariaDBReorderDirectGrants(b) {
+			if err != nil || sql[0] != expected || !tableedit.IsDigest(condition.AdvancedDataProof) || len(refs) != 0 || !mariaDBStructureIdentityGrants(b) {
 				return &adapter.ConnectionError{Category: "validation", Message: "The retained native reorder proof is invalid."}
+			}
+		}
+
+		if identityRemoval {
+			condition := conditions[0]
+			expected, err := mariaDBIdentityRemovalSQL(b, *condition.Operation.Change)
+			if err != nil || sql[0] != expected || condition.Operation.Kind != "changeColumn" || b.NativeTargetID == "" || condition.NativeTargetID != b.NativeTargetID ||
+				len(refs) != 0 || backfill != nil || !mariaDBStructureIdentityGrants(b) || s.TransactionStatus() != "idle" {
+				return &adapter.ConnectionError{Category: "validation", Message: "The retained AUTO_INCREMENT removal proof or idle owner is unavailable."}
 			}
 		}
 		var rangeCheck *string
@@ -506,7 +520,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		if generation && conditions[0].Operation.Change.Generated != nil && conditions[0].Operation.Change.Generated.Storage != "none" {
 			excluded = append(excluded, conditions[0].Operation.Change.Name)
 		}
-		if backfill == nil && generation && virtualCheck == "" {
+		if backfill == nil && generation && !identityRemoval && virtualCheck == "" {
 			var e error
 			retained, e = s.captureMariaDBStructureRows(b, excluded...)
 			if e != nil {
@@ -515,6 +529,14 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		}
 		if ctx.Err() != nil {
 			return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before native DDL dispatch."}
+		}
+		matchReviewedIdentity := func() bool {
+			if identityRemoval {
+				identity, err := s.readMariaDBTableIdentity(b.Target)
+				return err == nil && identity == conditions[0].NativeTargetID
+			}
+			identity, err := s.mariaDBReorderIdentity(b)
+			return err == nil && identity == conditions[0].AdvancedDataProof
 		}
 		execute := func() error {
 			if drop != nil {
@@ -532,12 +554,12 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return err
 				}
 			}
-			if reorder || virtualCheck != "" {
+			if lockedIdentity || virtualCheck != "" {
 				if err := s.mariaDBInnoDBWriteLockControls(); err != nil {
 					return err
 				}
 			}
-			if backfill != nil || rangeCheck != nil || reorder || virtualCheck != "" {
+			if backfill != nil || rangeCheck != nil || lockedIdentity || virtualCheck != "" {
 				if err := s.acquireMariaDBStructureLock(b, false); err != nil {
 					return err
 				}
@@ -595,15 +617,17 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 					return &adapter.ConnectionError{Category: "cancelled", Message: "Cancelled before the locked signedness conversion was sent."}
 				}
 			}
-			if reorder {
+			if lockedIdentity {
 				fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
-				identity, idError := s.mariaDBReorderIdentity(b)
-				if err != nil || idError != nil || fresh.Fingerprint != b.Fingerprint || identity != conditions[0].AdvancedDataProof {
+				if err != nil || fresh.Fingerprint != b.Fingerprint || !matchReviewedIdentity() {
 					return &adapter.ConnectionError{Category: "conflict", Message: "The reviewed MariaDB table identity or definition changed."}
 				}
 				retained, err = s.captureMariaDBStructureRows(fresh)
 				if err != nil {
 					return err
+				}
+				if identityRemoval && (retained.lastID == nil || !mariaDBIdentityRemovalCounterKnown(retained.counter)) {
+					return &adapter.ConnectionError{Category: "validation", Message: "The owner LAST_INSERT_ID and next AUTO_INCREMENT counter must be known before this removal."}
 				}
 			}
 			if progress != nil {
@@ -615,7 +639,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			dispatched = true
 			r, e := s.work.client.Execute(sql[0])
 			if r != nil {
-				if (rangeCheck != nil || virtualCheck != "") && r.Warnings != 0 {
+				if (rangeCheck != nil || identityRemoval || virtualCheck != "") && r.Warnings != 0 {
 					proofMessage = "MariaDB acknowledged the column change with warnings. Reconcile before further work."
 				}
 				r.Close()
@@ -630,16 +654,19 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		}
 		if err != nil {
 			var rejection *wire.MyError
-			if (reorder || virtualCheck != "") && dispatched && errors.As(err, &rejection) && !s.closed.Load() {
+			if (lockedIdentity || virtualCheck != "") && dispatched && errors.As(err, &rejection) && !s.closed.Load() {
 				fresh, loadError := s.readLockedMariaDBStructure(ctx, b.Target)
 				changedAfterNativeError = loadError != nil || fresh.Fingerprint != b.Fingerprint
-				if reorder {
-					identity, identityError := s.mariaDBReorderIdentity(b)
-					changedAfterNativeError = changedAfterNativeError || identityError != nil || identity != conditions[0].AdvancedDataProof
+				if lockedIdentity {
+					changedAfterNativeError = changedAfterNativeError || !matchReviewedIdentity()
 				}
 				if virtualCheck != "" {
 					identity, identityErr := s.readMariaDBTableIdentity(b.Target)
 					changedAfterNativeError = changedAfterNativeError || identityErr != nil || identity != b.NativeTargetID
+				}
+				if identityRemoval && !changedAfterNativeError {
+					observed, captureErr := s.captureMariaDBStructureRows(fresh)
+					changedAfterNativeError = captureErr != nil || !retained.preserved(observed)
 				}
 			}
 			return err
@@ -686,6 +713,16 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				!tableedit.VerifyColumnOrder(b, fresh, condition.ColumnOrder, false) || !mariaDBNativeStructurePreserved(b, fresh, condition) {
 				proofMessage = "MariaDB acknowledged the ALTER, but the exact rebuilt table identity or preserved native schema could not be verified. Reconcile before further work."
 				return nil
+			}
+		}
+
+		if identityRemoval {
+			condition := conditions[0]
+			fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
+			if err != nil || !matchReviewedIdentity() || !tableedit.ValidBaseline(fresh) ||
+				!mariaDBTypedStructurePreserved(b, fresh, condition) || !mariaDBNativeStructurePreserved(b, fresh, condition) {
+				proofMessage = "MariaDB acknowledged removal of AUTO_INCREMENT, but its native identity or complete definition could not be verified under the write lock. Reconcile before further work."
+				return err
 			}
 		}
 		if retainedPartitions != nil {
@@ -749,6 +786,13 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 	if reorder != (p.Reconstruction != nil && p.Reconstruction.Method == mariaDBNumericReorderMethod) {
 		return []tableedit.Execution{{State: "notStarted", Message: "The retained native reorder plan is invalid."}}
 	}
+	for _, condition := range p.Conditions {
+		if condition.Operation.Change != nil && mariaDBIdentityRemoval(*condition.Operation.Change) &&
+			(len(p.Conditions) != 1 || p.Reconstruction != nil || !p.Destructive) {
+			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB AUTO_INCREMENT removal plan is invalid."}}
+		}
+	}
+
 	if p.Reconstruction != nil && p.Reconstruction.Method == "mariadb-native-backfill" {
 		if len(p.Conditions) != 3 || p.Conditions[1].Operation.Kind != "backfill" || p.Conditions[1].Operation.Name == nil {
 			return []tableedit.Execution{{State: "notStarted", Message: "The retained MariaDB backfill conditions are invalid."}}
@@ -770,7 +814,7 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 			break
 		}
 		condition := p.Conditions[i]
-		if condition.Operation.Change != nil && (mariaDBSignednessChange(*condition.Operation.Change) || condition.Operation.Change.Generated != nil) {
+		if condition.Operation.Change != nil && (mariaDBSignednessChange(*condition.Operation.Change) || mariaDBIdentityRemoval(*condition.Operation.Change) || condition.Operation.Change.Generated != nil) {
 			break // The isolated change verified its metadata under its write lock.
 		}
 		if condition.Operation.Kind == "dropTable" {

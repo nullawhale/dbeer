@@ -26,6 +26,8 @@
   dictionary identity and retain the acknowledgement on the original owner.
 - Review changes to one existing MariaDB integer VIRTUAL expression, with
   exact verification of other row values under a table write lock.
+- Review removal of AUTO_INCREMENT from one existing signed integer primary key
+  in MariaDB, retaining the original table, stored values and execution receipt.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

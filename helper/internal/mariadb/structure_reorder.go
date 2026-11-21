@@ -162,7 +162,7 @@ func (s *Session) mariaDBReorderIdentity(b tableedit.Baseline) (string, error) {
 	return tableedit.Fingerprint(id), nil
 }
 
-func mariaDBReorderDirectGrants(b tableedit.Baseline) bool {
+func mariaDBStructureIdentityGrants(b tableedit.Baseline) bool {
 	for _, option := range b.Facts.EngineContext {
 		if option.Name == "dependencyVisibility" {
 			var grants map[string]bool
@@ -185,7 +185,7 @@ func (s *Session) prepareMariaDBNumericReorder(ctx context.Context, b tableedit.
 	if err != nil {
 		return out, err
 	}
-	if !mariaDBReorderDirectGrants(b) {
+	if !mariaDBStructureIdentityGrants(b) {
 		return out, errors.New("MariaDB reorder requires verified direct ALTER, LOCK TABLES and PROCESS privileges for the lock and native physical identity proof.")
 	}
 	var identity string

@@ -180,12 +180,13 @@ struct StructureObservedColumn: Codable, Equatable, Sendable {
     var charset: String? = nil
     var collation: StructureTypeReference? = nil
     var mariaDBVirtualExpression: String? = nil
+    var mariaDBAutoIncrementRemovalDefinition: String? = nil
 }
 extension StructureObservedColumn {
-    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression }
+    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression, mariaDBAutoIncrementRemovalDefinition }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression", "mariaDBAutoIncrementRemovalDefinition"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         nativeType = try c.decode(String.self, forKey: .nativeType)
@@ -204,6 +205,9 @@ extension StructureObservedColumn {
         collation = try c.decodeIfPresent(StructureTypeReference.self, forKey: .collation) ?? nil
         if c.contains(.mariaDBVirtualExpression) {
             mariaDBVirtualExpression = try c.decode(String.self, forKey: .mariaDBVirtualExpression)
+        }
+        if c.contains(.mariaDBAutoIncrementRemovalDefinition) {
+            mariaDBAutoIncrementRemovalDefinition = try c.decode(String.self, forKey: .mariaDBAutoIncrementRemovalDefinition)
         }
     }
 }
@@ -308,13 +312,14 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var physical: StructurePhysicalRequest? = nil
     var observeMariaDBSignedness: Bool? = nil
     var observeMariaDBVirtualExpression: Bool? = nil
+    var observeMariaDBAutoIncrementRemoval: Bool? = nil
     var mariaDBCreateEngine: String? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, mariaDBCreateEngine }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, mariaDBCreateEngine }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "mariaDBCreateEngine"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "mariaDBCreateEngine"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -337,6 +342,10 @@ extension StructureRequest {
         if c.contains(.observeMariaDBVirtualExpression) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBVirtualExpression) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBVirtualExpression = true
+        }
+        if c.contains(.observeMariaDBAutoIncrementRemoval) {
+            guard try c.decode(Bool.self, forKey: .observeMariaDBAutoIncrementRemoval) else { throw BackendTransportError(.invalidMessage) }
+            observeMariaDBAutoIncrementRemoval = true
         }
         if c.contains(.mariaDBCreateEngine) { mariaDBCreateEngine = try c.decode(String.self, forKey: .mariaDBCreateEngine) }
     }
@@ -652,6 +661,7 @@ extension StructureRequest {
     func valid(for type: String) -> Bool {
         if let observeMariaDBSignedness, !observeMariaDBSignedness || !Self.permitsMariaDBSignednessObservation(for: type) { return false }
         if let observeMariaDBVirtualExpression, !observeMariaDBVirtualExpression || type != "structure.load" || target?.create != false { return false }
+        if let observeMariaDBAutoIncrementRemoval, !observeMariaDBAutoIncrementRemoval || type != "structure.load" || target?.create != false { return false }
         if let engine = mariaDBCreateEngine {
             guard type == "structure.load", target?.create == true, target?.reconcile == true, ["MyISAM", "Aria"].contains(engine) else { return false }
         }
@@ -1110,7 +1120,7 @@ extension StructureColumnChange {
     }
 }
 extension StructureDraft {
-    var hasDestructiveIntent: Bool { dropTable || (changes ?? []).contains { $0.requiresDestructiveAuthoring || (authoringVersion ?? 0) >= 4 && $0.type != nil } }
+    var hasDestructiveIntent: Bool { dropTable || (changes ?? []).contains { $0.requiresDestructiveAuthoring || (authoringVersion ?? 0) >= 4 && ($0.type != nil || $0.isMariaDBAutoIncrementRemovalOnly) } }
     var requiresDestructiveAuthoring: Bool { authoringVersion == 4 || hasDestructiveIntent }
     var isMariaDBSingleColumnDrop: Bool {
         authoringVersion == 4 && !dropTable && renameTable == nil && !hasReconstructionIntent && columns.isEmpty &&

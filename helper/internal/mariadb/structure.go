@@ -36,8 +36,24 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	if response.Type != "query.result" {
 		return baseline, tableedit.ErrUnsupported
 	}
+	removalColumn := ""
+	if baseline.NativeTargetID != "" && mariaDBStructureIdentityGrants(baseline) {
+		for _, key := range baseline.Keys {
+			if key.Supported && key.Kind == "primary" && len(key.Columns) == 1 {
+				removalColumn = key.Columns[0]
+				break
+			}
+		}
+	}
 	for i := range baseline.Columns {
 		column := &baseline.Columns[i]
+		if column.Name == removalColumn {
+			change := tableedit.ColumnChange{Name: column.Name, Identity: &tableedit.Identity{Kind: "none"}}
+			definition, err := mariaDBIdentityRemovalDefinition(baseline, change)
+			if err == nil && len(definition) <= 8192 {
+				column.AutoIncrementRemovalCandidate = definition
+			}
+		}
 		selected, nativeType, err := mariaDBVirtualExpressionColumn(ctx, baseline, column.Name)
 		if err == nil && nativeType == column.NativeType {
 			expression := selected.Generated.Value.Expression.Text

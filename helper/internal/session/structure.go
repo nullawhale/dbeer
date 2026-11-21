@@ -88,7 +88,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 			!result.Baseline.ObservedExplicitMariaDBCreate(storage) {
 			return reject("unsupported", "This MariaDB storage, partition or history table requires a separately reviewed native SQL workflow; advanced structure authoring is deferred.")
 		}
-		wireReply := structureWireReply(result, storage, c.Structure.ObserveMariaDBSignedness, c.Structure.ObserveMariaDBVirtualExpression)
+		wireReply := structureWireReply(result, storage, c.Structure.ObserveMariaDBSignedness, c.Structure.ObserveMariaDBVirtualExpression, c.Structure.ObserveMariaDBAutoIncrementRemoval)
 		r.Structure = &wireReply
 	}
 	encoded, encodeErr := json.Marshal(r)

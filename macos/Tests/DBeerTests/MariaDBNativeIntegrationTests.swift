@@ -65,8 +65,12 @@ import Testing
     func normalHelperVirtualExpressionConfirmsEffectsAndRetainsReceipt() async throws {
         try await exercise(virtualExpressionWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperAutoIncrementRemovalKeepsExactRowsAndOriginalReceipt() async throws {
+        try await exercise(autoIncrementRemovalWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -167,6 +171,9 @@ import Testing
             } else if dropTableWorkflow {
                 try await dropIndependentTable(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_drop", setAcceptance: { accept = $0 })
+            } else if autoIncrementRemovalWorkflow {
+                try await removeAutoIncrement(workspace, target: sql, profile: profile, schema: settings.database,
+                    table: table + "_identity", setAcceptance: { accept = $0 })
             } else if signednessWorkflow {
                 try await convertSignedness(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_signedness",
                     setAcceptance: { accept = $0 })
@@ -382,6 +389,56 @@ import Testing
             setAcceptance(true)
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE IF EXISTS `\(table)`")
+            throw error
+        }
+    }
+
+    private func removeAutoIncrement(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
+                                     setAcceptance: (Bool) -> Void) async throws {
+        let quoted = "`\(table)`"
+        await workspace.run(target, sql: "CREATE TABLE \(quoted) (id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'retained column' PRIMARY KEY, amount DECIMAL(65,38), bytes VARBINARY(12)) ENGINE=InnoDB")
+        try #require(target.runtime?.queryFailure == nil)
+        do {
+            await workspace.run(target, sql: "INSERT INTO \(quoted) (id, amount, bytes) VALUES (-7,NULL,NULL),(42,0.12345678901234567890123456789012345678,X'00FF'),(9007199254740993,NULL,'')")
+            try #require(target.runtime?.queryFailure == nil)
+            let projection = "SELECT id,CAST(amount AS CHAR),HEX(bytes) FROM \(quoted) ORDER BY id"
+            await workspace.run(target, sql: projection)
+            let rows = try #require(target.runtime?.result?.rows)
+            #expect(rows == [["-7", nil, nil], ["42", "0.12345678901234567890123456789012345678", "00FF"], ["9007199254740993", nil, ""]])
+            await workspace.run(target, sql: "SELECT LAST_INSERT_ID(77)")
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+            let model = try #require(workspace.structureEditor)
+            let baseline = try #require(model.baseline)
+            #expect(model.mariaDBAutoIncrementRemovalColumn?.name == "id" && !model.destructiveAvailable)
+            model.draft = .init(columns: [], changes: [.init(name: "id", identity: .init(kind: "none"))], allowDestructive: true, authoringVersion: 4)
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.matchesMariaDBAutoIncrementRemoval(model.draft, baseline: baseline))
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.outcome == nil && model.preview?.id == plan.id)
+            setAcceptance(true)
+            await model.apply()
+            let applied = try #require(model.outcome)
+            try #require(applied.state == "applied" && applied.steps.allSatisfy { $0.state == "applied" && $0.message?.isEmpty != false })
+            await model.checkExecutionStatus()
+            #expect(model.outcome?.executionId == applied.executionId)
+            await workspace.run(target, sql: projection)
+            #expect(target.runtime?.result?.rows == rows)
+            await workspace.run(target, sql: "SELECT LAST_INSERT_ID()")
+            #expect(target.runtime?.result?.rows == [["77"]])
+            await workspace.run(target, sql: "INSERT INTO \(quoted) (amount, bytes) VALUES (NULL, NULL)")
+            #expect(target.runtime?.queryFailure != nil)
+            await workspace.run(target, sql: "INSERT INTO \(quoted) (id, amount, bytes) VALUES (50, NULL, NULL)")
+            try #require(target.runtime?.queryFailure == nil)
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE \(quoted)")
+            try #require(target.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE IF EXISTS \(quoted)")
             throw error
         }
     }
