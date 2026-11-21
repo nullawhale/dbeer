@@ -15,7 +15,7 @@ struct GridColumnEditing {
         nativeType = metadata["nativeType"] ?? column.nativeType
         isEditable = metadata["editable"] == "true"
         allowsNull = isEditable && metadata["nullable"] != "false"
-        allowsDefault = isEditable && column.engine != .cassandra
+        allowsDefault = isEditable && column.engine != .cassandra && column.engine != .duckdb
         isBinary = column.encoding == "base64"
 
         // Catalog types can include sizes (varchar(255)) or modifiers. OIDs

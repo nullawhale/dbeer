@@ -34,6 +34,12 @@ func (s *Session) Execute(ctx context.Context, c protocol.Command) protocol.Resp
 }
 
 func (s *Session) ExecuteWithSink(ctx context.Context, c protocol.Command, sink adapter.ResultSink) protocol.Response {
+	return s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
+		return s.executeRead(ctx, c, sink)
+	})
+}
+
+func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adapter.ResultSink) protocol.Response {
 	if s.conn.Ptr == nil || !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), false)

@@ -109,6 +109,8 @@ final class GridDraft: ObservableObject {
     let metadata: [[String: String]]
     let querySource: SQLResultSource?
     let querySessionID: String?
+    let duckDBChangeSourceID: String?
+    let duckDBBrowseSessionID: String?
     @Published var resultIsStale = false
     let partitionMarkers: [GridPartitionMarker?]?
     @Published var rows: [GridRow] {
@@ -151,6 +153,10 @@ final class GridDraft: ObservableObject {
             return matches.count == 1 ? matches[0] : [:]
         }
         self.metadata = alignedMetadata
+        let duckDBProof = querySource == nil
+            ? DuckDBReviewedWriteAdmission.sourceIdentity(result: result, table: reference, metadata: alignedMetadata) : nil
+        duckDBChangeSourceID = duckDBProof
+        duckDBBrowseSessionID = duckDBProof == nil ? nil : result.sessionId
         let nativeRequested = result.nativeValues != nil
         capturedNative = nativeRequested
         let nativeValid = (result.rows ?? []).allSatisfy({ $0.count == loadedColumns.count }) && NativeValue.validMatrix(result.nativeValues, rows: result.rows?.count ?? 0, columns: loadedColumns.count) &&
@@ -161,6 +167,13 @@ final class GridDraft: ObservableObject {
             let values = row.enumerated().map { index, value -> ChangeValue in
                 if let typed = result.sqliteValues, typed.indices.contains(rowIndex), typed[rowIndex].indices.contains(index) {
                     return typed[rowIndex][index].changeValue
+                }
+                if duckDBProof != nil {
+                    if nativeValid, let native = result.nativeValues?[rowIndex][index],
+                       let bound = DuckDBReviewedWriteAdmission.original(native, column: loadedColumns[index],
+                           nullable: alignedMetadata[index]["nullable"] == "true") { return bound }
+                    unboundOriginal = true
+                    return ChangeValue(kind: "unresolved", value: value)
                 }
                 if nativeRequested {
                     if nativeValid, let native = result.nativeValues?[rowIndex][index], let bound = native.flatChangeValue(for: loadedColumns[index]) { return bound }
@@ -194,7 +207,8 @@ final class GridDraft: ObservableObject {
     }
 
     var isCassandra: Bool { columns.first?.engine == .cassandra }
-    var supportsRowInsertionAndDeletion: Bool { !isCassandra && querySource == nil }
+    var isDuckDB: Bool { columns.first?.engine == .duckdb }
+    var supportsRowInsertionAndDeletion: Bool { !isCassandra && !isDuckDB && querySource == nil }
     var editingNotice: String? {
         let unavailable = uneditableRows.isEmpty ? nil : "\(uneditableRows.count) loaded rows have an original value without a lossless binding and are read only. Other proven rows can be edited."
         guard isCassandra, supportsEditing else { return unavailable }
@@ -209,6 +223,7 @@ final class GridDraft: ObservableObject {
         if !supportsEditing { return "Grid editing is not supported by this database engine." }
         if policyReadOnly { return "Readonly is enabled for this connection." }
         if reference.kind != "table" { return "Views are read only." }
+        if isDuckDB && duckDBChangeSourceID == nil { return "This DuckDB table has no reviewed edit proof. Reload the table before editing." }
         if !metadata.contains(where: { (Int($0["primaryKey"] ?? "0") ?? 0) > 0 }) { return "This table has no primary key." }
         if editableColumns.isEmpty {
             if !metadata.isEmpty, metadata.allSatisfy({ !($0["generated"] ?? "").isEmpty }) { return nil }
@@ -283,11 +298,24 @@ final class GridDraft: ObservableObject {
         return rows[row].values[column]
     }
 
-    func set(_ value: ChangeValue, row: Int, column: Int) {
+    func set(_ input: ChangeValue, row: Int, column: Int) {
         guard canEditRow(row), rows[row].values.indices.contains(column),
               editableColumns.contains(column), !rows[row].isDeleted else { return }
-        if isCassandra {
-            guard value.kind != "default" else { return }
+        let value: ChangeValue
+        if isDuckDB {
+            guard let normalized = DuckDBReviewedWriteAdmission.editorValue(input) else {
+                error = "Enter a signed BIGINT value or choose NULL."
+                return
+            }
+            if rows[row].assignments.isEmpty, rows[row].original?[column] != normalized,
+               pendingCount >= DuckDBReviewedWriteAdmission.maximumChanges {
+                error = "Apply or discard the 32 pending rows before editing another row."
+                return
+            }
+            value = normalized
+        } else {
+            guard !isCassandra || input.kind != "default" else { return }
+            value = input
         }
         error = nil
         rows[row].values[column] = value
@@ -356,6 +384,6 @@ final class GridDraft: ObservableObject {
                 return RowChange(kind: "update", original: original, values: row.assignments.keys.sorted().map {
                     ColumnAssignment(column: name($0), value: row.assignments[$0]!)
                 }, storageToken: row.originalStorageToken)
-            }, sourceServerIdentity: querySource?.sourceServerIdentity)
+            }, sourceServerIdentity: querySource?.sourceServerIdentity ?? duckDBChangeSourceID)
     }
 }

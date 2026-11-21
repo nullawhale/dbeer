@@ -123,6 +123,9 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	case "duckdb.backup":
 		_, ok := physical.(adapter.DuckDBBackupSession)
 		return ok && command.DuckDBBackup != nil && command.DuckDBBackup.Valid()
+	case "changes.preview", "changes.apply":
+		changes, ok := physical.(adapter.DuckDBReviewedChangesSession)
+		return ok && changes.SupportsReviewedChanges() && command.Changes != nil
 	default:
 		return false
 	}
@@ -488,12 +491,13 @@ func (owner *owner) run(connectCommand protocol.Command) {
 	}()
 	connection := *connectCommand.Connection
 	engine := connection.DatabaseEngine()
-	ordinaryDuckDBOwner := engine == "duckdb" && connection.SessionPurpose == "" && connection.DuckDBFileIdentity == nil
+	managedDuckDBOwner := engine == "duckdb" && connection.DuckDB != nil && connection.DuckDB.ReviewedWrites
+	ordinaryDuckDBOwner := engine == "duckdb" && !managedDuckDBOwner && connection.SessionPurpose == "" && connection.DuckDBFileIdentity == nil
 	policy := protocol.ExecutionPolicy{Environment: "unspecified"}
 	if connection.Policy != nil {
 		policy = *connection.Policy
 	}
-	if owner.monitorOnly || engine == "duckdb" {
+	if owner.monitorOnly || engine == "duckdb" && !managedDuckDBOwner {
 		policy.ReadOnly = true
 		connection.Policy = &policy
 	}
@@ -515,6 +519,12 @@ func (owner *owner) run(connectCommand protocol.Command) {
 		}
 		tx := ""
 		if physical != nil && err == nil {
+			if managedDuckDBOwner {
+				changes, ok := physical.(adapter.DuckDBReviewedChangesSession)
+				if !ok || !changes.SupportsReviewedChanges() {
+					err = &adapter.ConnectionError{Category: "capability", Message: "Native DuckDB reviewed updates are unavailable."}
+				}
+			}
 			if owner.monitorOnly {
 				if _, ok := physical.(adapter.SessionMonitor); !ok {
 					err = &adapter.ConnectionError{Category: "capability", Message: "Session monitoring is unavailable for this adapter."}
@@ -640,6 +650,12 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if engine == "duckdb" {
+						if managedDuckDBOwner {
+							response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
+								return capability == protocol.DuckDBReadOnlyCapability || capability == "serverReadOnly"
+							})
+							response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedWriteCapability, "gridEditing")
+						}
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBPhysicalBackupCapability)
 						}
@@ -748,7 +764,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 			if engine == "duckdb" && !duckDBAllowsCommand(physical, command) {
 				owner.manager.forgetPending(command)
 				owner.invalidateGrant()
-				response := rejectedCommand(command, "capability", "This operation is unavailable for the selected read-only DuckDB file.")
+				response := rejectedCommand(command, "capability", "This operation is unavailable for the selected DuckDB owner.")
 				response.Connected, response.TransactionStatus = physical != nil, txStatus
 				outgoing = append(outgoing, response)
 				continue
@@ -842,6 +858,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						if command.Type == "duckdb.backup" {
 							result <- operation{response: runDuckDBBackup(ctx, physical, command)}
+						} else if engine == "duckdb" && (command.Type == "changes.preview" || command.Type == "changes.apply") {
+							result <- operation{response: physical.(adapter.DuckDBReviewedChangesSession).ReviewedChanges(ctx, command)}
 						} else if strings.HasPrefix(command.Type, "tuning.") {
 							result <- operation{response: owner.runTuning(ctx, physical, command, engine)}
 						} else if isCatalogMetadata(command.Type) {

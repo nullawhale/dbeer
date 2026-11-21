@@ -5,7 +5,7 @@ import Foundation
 /// Keep this distinct from a malformed or oversized reply from the helper.
 enum BackendRequestError: LocalizedError, Sendable, Equatable {
     case cancelledBeforeDispatch, invalidCommand, duplicateRequest, frameTooLarge, encodingFailed, unsupportedSSHConfiguration, unsupportedPasswordCommand, unsupportedQueryParameters, unsupportedTableImport, unsupportedSessionMonitor, unsupportedDuckDB
-    case unsupportedDuckDBCreation, unsupportedDuckDBAgentSharing
+    case unsupportedDuckDBCreation, unsupportedDuckDBAgentSharing, unsupportedDuckDBReviewedWrites
 
     var errorDescription: String? {
         let explanation: String
@@ -22,6 +22,7 @@ enum BackendRequestError: LocalizedError, Sendable, Equatable {
         case .unsupportedDuckDB: explanation = "This helper does not support local read-only DuckDB connections."
         case .unsupportedDuckDBCreation: explanation = "This helper does not support creating local DuckDB files."
         case .unsupportedDuckDBAgentSharing: explanation = "This helper does not support binding shared DuckDB files."
+        case .unsupportedDuckDBReviewedWrites: explanation = "This helper does not support reviewed DuckDB table edits."
         case .unsupportedSessionMonitor: explanation = "This helper does not support the session monitor. Rebuild the matching app and helper."
         }
         return explanation + " The command was not sent."
@@ -100,6 +101,7 @@ actor BackendClient {
     private var duckDBCreateSupported = false
     private var duckDBBackupSupported = false
     private var duckDBReadOnlySupported = false
+    private var duckDBReviewedWritesSupported = false
     private var duckDBAgentFileIdentitySupported = false
     private var duckDBCatalogCapabilities: Set<String> = []
     private var capturedExportSupported = false
@@ -1505,8 +1507,12 @@ actor BackendClient {
         } else if command.duckdbBackup != nil {
             throw BackendRequestError.invalidCommand
         }
+        if let session = command.sessionId, sessionEngines[session] == .duckdb {
+            try validateDuckDBReviewedWriteCommand(command, capabilities: sessionCapabilities[session] ?? [])
+        }
         if command.type == "duckdb.create" {
             guard let connection = command.connection, connection.engine == .duckdb, connection.hasValidNativeFields,
+                  connection.duckdb?.reviewedWrites != true,
                   command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
                 throw BackendRequestError.invalidCommand
             }
@@ -1516,7 +1522,11 @@ actor BackendClient {
             guard command.type == "connect", connection.engine == .duckdb, connection.hasValidNativeFields else {
                 throw BackendRequestError.invalidCommand
             }
-            guard duckDBReadOnlySupported else { throw BackendRequestError.unsupportedDuckDB }
+            if connection.duckdb?.reviewedWrites == true {
+                guard duckDBReviewedWritesSupported else { throw BackendRequestError.unsupportedDuckDBReviewedWrites }
+            } else {
+                guard duckDBReadOnlySupported else { throw BackendRequestError.unsupportedDuckDB }
+            }
         }
         if let purpose = command.connection?.sessionPurpose {
             guard ["structure", "import", "monitor"].contains(purpose), ["connect", "ssh.probe", "ssh.trust"].contains(command.type),
@@ -1663,6 +1673,59 @@ actor BackendClient {
         request.continuation.resume(throwing: BackendRequestError.cancelledBeforeDispatch)
     }
 
+    @inline(never)
+    private func validateDuckDBConnect(_ reply: BackendMessage, connection: ConnectionSettings?) -> Bool {
+        let capabilities = Set(reply.capabilities ?? [])
+        let reviewedWrites = connection?.duckdb?.reviewedWrites == true
+        let expectsAgentIdentity = connection?.duckdbFileIdentity != nil
+        return capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
+            capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
+            (!reviewedWrites || duckDBReviewedWritesSupported) &&
+            capabilities.contains(DuckDBAgentFileIdentity.capability) == expectsAgentIdentity &&
+            (!capabilities.contains(DuckDBBackupRequest.capability) || (duckDBBackupSupported && !expectsAgentIdentity && !reviewedWrites)) &&
+            capabilities.intersection(DuckDBCatalogAdmission.capabilities).isSubset(of: duckDBCatalogCapabilities)
+    }
+
+    @inline(never)
+    private func validateDuckDBReviewedWriteCommand(_ command: BackendCommand, capabilities: Set<String>) throws {
+        if command.type == "changes.preview" || command.type == "changes.apply" {
+            guard duckDBReviewedWritesSupported, capabilities.contains(DuckDBReviewedWriteAdmission.capability),
+                  let changes = command.changes, DuckDBReviewedWriteAdmission.admits(changes),
+                  let session = command.sessionId, let query = command.queryId, BackendMessage.validID(query) else {
+                throw BackendRequestError.invalidCommand
+            }
+            var expected = BackendCommand(type: command.type, requestId: command.requestId, sessionId: session, queryId: query, changes: changes)
+            if command.type == "changes.apply", let authorization = command.authorization, BackendMessage.validID(authorization) {
+                expected.authorization = authorization
+            }
+            guard command == expected, command.type == "changes.preview" || expected.authorization != nil else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+        if command.type == "operation.assess", let operations = command.operations,
+           operations.contains(where: { $0.type == "changes.apply" }) {
+            guard duckDBReviewedWritesSupported, capabilities.contains(DuckDBReviewedWriteAdmission.capability),
+                  operations.count == 1, let changes = operations[0].changes, DuckDBReviewedWriteAdmission.admits(changes),
+                  let session = command.sessionId, let query = command.queryId, BackendMessage.validID(query),
+                  command == BackendCommand(type: "operation.assess", requestId: command.requestId, sessionId: session,
+                      queryId: query, operations: [OperationRequest(type: "changes.apply", changes: changes)]) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+    }
+
+    @inline(never)
+    private func validateDuckDBBrowseSource(_ reply: BackendMessage, command: BackendCommand, capabilities: Set<String>) throws {
+        let sources = [reply.source].compactMap { $0 } + (reply.resultSets ?? []).compactMap(\.source)
+        guard !sources.isEmpty else { return }
+        guard duckDBReviewedWritesSupported, capabilities.contains(DuckDBReviewedWriteAdmission.capability),
+              command.type == "catalog", let request = command.catalog, request.kind == "browse", request.objectKind == "table",
+              let schema = request.schema, let table = request.object, reply.connected != false, reply.transactionStatus == .idle,
+              sources.allSatisfy({ DuckDBReviewedWriteAdmission.sourceMatches($0, schema: schema, table: table) }) else {
+            throw BackendTransportError(.invalidMessage)
+        }
+    }
+
     private func receive(_ reply: BackendMessage) {
         guard failure == nil else { return }
         guard var request = pending[reply.requestId] else {
@@ -1679,16 +1742,10 @@ actor BackendClient {
             fail(BackendTransportError(.invalidMessage))
             return
         }
-        if command.type == "connect", reply.type == "connect.result", reply.engine == .duckdb {
-            let capabilities = Set(reply.capabilities ?? [])
-            let expectsAgentIdentity = command.connection?.duckdbFileIdentity != nil
-            guard capabilities.contains(duckDBReadOnlyCapability),
-                  capabilities.contains(DuckDBAgentFileIdentity.capability) == expectsAgentIdentity,
-                  !capabilities.contains(DuckDBBackupRequest.capability) || (duckDBBackupSupported && !expectsAgentIdentity),
-                  capabilities.intersection(DuckDBCatalogAdmission.capabilities).isSubset(of: duckDBCatalogCapabilities) else {
-                fail(BackendTransportError(.invalidMessage))
-                return
-            }
+        if command.type == "connect", reply.type == "connect.result", reply.engine == .duckdb,
+           !validateDuckDBConnect(reply, connection: command.connection) {
+            fail(BackendTransportError(.invalidMessage))
+            return
         }
         if reply.type == "query.started", (["execute", "command.execute", "explain.run", "monitor.snapshot", "monitor.schema", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply", "duckdb.backup"].contains(command.type) || command.type.hasPrefix("structure.") || command.type.hasPrefix("import.") || command.type.hasPrefix("tuning.")), !request.started {
             request.started = true
@@ -1865,6 +1922,7 @@ actor BackendClient {
             duckDBCreateSupported = reply.capabilities?.contains(duckDBCreateCapability) == true
             duckDBBackupSupported = reply.capabilities?.contains(DuckDBBackupRequest.capability) == true
             duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
+            duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.capabilities)
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
@@ -2157,6 +2215,9 @@ actor BackendClient {
     @inline(never)
     private func validateOwnedTerminalPayload(_ reply: BackendMessage, request: Pending) throws {
         let command = request.command
+        if let session = command.sessionId, sessionEngines[session] == .duckdb {
+            try validateDuckDBBrowseSource(reply, command: command, capabilities: sessionCapabilities[session] ?? [])
+        }
         if command.type == "monitor.schema", reply.type == "monitor.schema.result", !request.started {
             throw BackendTransportError(.invalidMessage)
         }

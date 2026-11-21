@@ -42,7 +42,15 @@ catalog lists persistent tables and views in the selected database's root schema
 Inspect a relation to see column metadata, keys and its definition. The data
 grid displays up to 200 rows per page. Tables with an eligible primary key can
 open additional pages. Views and keyless tables display their first page.
-Data editing and custom browse filters are outside this preview.
+Custom browse filters are outside this preview.
+
+To edit eligible DuckDB rows, enable **Allow Reviewed Changes** on the local
+profile. Disconnect other profiles and tabs on that file if changing its access
+mode. The grid can update the nullable value in a table with exactly two BIGINT
+columns and a single BIGINT primary key. Preview and Apply preserve the original
+file and table binding and verify the original row values together in one native
+transaction. SQL tabs still run reads. Read-only profiles retain the native
+catalog, backup and MCP workflows.
 
 On a connected DuckDB profile, use **Backup Database** to save a standalone
 database file at a new path. Close other tabs or profiles connected to that

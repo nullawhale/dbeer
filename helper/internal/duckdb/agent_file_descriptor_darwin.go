@@ -60,12 +60,16 @@ func captureDuckDBRegularDescriptors() (map[int32]duckDBRegularDescriptor, error
 
 // The caller serializes the native acquire and requires a fresh database instance.
 func attestDuckDBNativeOpen(before, after map[int32]duckDBRegularDescriptor, expected fileIdentity) bool {
+	return attestDuckDBDescriptorMode(before, after, expected, false)
+}
+
+func attestDuckDBDescriptorMode(before, after map[int32]duckDBRegularDescriptor, expected fileIdentity, writable bool) bool {
 	verified := false
 	for fd, current := range after {
 		if previous, ok := before[fd]; ok && previous.identity == current.identity {
 			continue
 		}
-		if verified || current.identity != expected || current.links != 1 || current.flags&C.FREAD == 0 || current.flags&C.FWRITE != 0 {
+		if verified || current.identity != expected || current.links != 1 || current.flags&C.FREAD == 0 || (current.flags&C.FWRITE != 0) != writable {
 			return false
 		}
 		verified = true

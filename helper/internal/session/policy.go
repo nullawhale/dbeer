@@ -108,8 +108,19 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 	if owner.monitorOnly {
 		return protocol.ErrorResponse(command, "policy", "This session is reserved for readonly monitoring.")
 	}
-	if engine == "duckdb" && (len(command.Operations) != 1 || command.Operations[0].Type != "execute" || command.Operations[0].Export != nil) {
-		return protocol.ErrorResponse(command, "capability", "DuckDB can assess a single read-only SQL statement.")
+	if engine == "duckdb" {
+		if len(command.Operations) != 1 || command.Operations[0].Export != nil {
+			return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read-only query or a reviewed grid update.")
+		}
+		if command.Operations[0].Type != "execute" {
+			if command.Operations[0].Type != "changes.apply" || policy.ReadOnly || len(sessions) == 0 {
+				return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read-only query or a reviewed grid update.")
+			}
+			changes, ok := sessions[0].(adapter.DuckDBReviewedChangesSession)
+			if !ok || !changes.SupportsReviewedChanges() {
+				return protocol.ErrorResponse(command, "capability", "Native DuckDB reviewed updates are unavailable.")
+			}
+		}
 	}
 	preparedSQL := []string{}
 	assessment := &protocol.OperationAssessment{Decision: "allow", Policy: policy, Operations: []protocol.AssessedOperation{}}
@@ -193,6 +204,9 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 		preparedSQL = append(preparedSQL, sql)
 		assessment.Operations = append(assessment.Operations, item)
 		decision := policyDecision(policy, item)
+		if engine == "duckdb" && operation.Type == "execute" && item.Kind != "read" {
+			decision = "deny"
+		}
 		if (operation.Type == "tuning.validate" || operation.Type == "tuning.setting" || operation.Type == "explain.run" && (operation.Explain.Mode == "analyze" || item.Kind != "read") || operation.Type == "structure.validate") && decision == "allow" {
 			decision = "confirm"
 		}
@@ -297,17 +311,18 @@ func (owner *owner) authorize(command protocol.Command, engine string, policy pr
 	}
 	owner.authMu.Lock()
 	defer owner.authMu.Unlock()
-	if policyDecision(policy, owner.assessRetainedOperation(engine, operation, policy, sessions...)) == "deny" {
+	assessed := owner.assessRetainedOperation(engine, operation, policy, sessions...)
+	if policyDecision(policy, assessed) == "deny" || engine == "duckdb" && command.Type == "execute" && assessed.Kind != "read" {
 		owner.grant = nil
 		return false
 	}
 	if command.Authorization == "" {
-		if command.Type == "tuning.validate" || command.Type == "tuning.setting" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" {
+		if command.Type == "tuning.validate" || command.Type == "tuning.setting" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || engine == "duckdb" && command.Type == "changes.apply" {
 			owner.grant = nil
 			return false
 		}
 		owner.grant = nil
-		return command.Type != "command.execute" && command.Type != "explain.run" && policyDecision(policy, owner.assessRetainedOperation(engine, operation, policy, sessions...)) == "allow"
+		return command.Type != "command.execute" && command.Type != "explain.run" && policyDecision(policy, assessed) == "allow"
 	}
 	grant := owner.grant
 	if grant == nil || grant.token != command.Authorization || grant.next >= len(grant.operations) {

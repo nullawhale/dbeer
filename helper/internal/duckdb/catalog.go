@@ -196,6 +196,12 @@ func (s *Session) lookupCatalogRelation(ctx context.Context, request protocol.Ca
 
 // Catalog handles the bounded read-only catalog operations for a native owner.
 func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Response {
+	return s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
+		return s.executeCatalog(ctx, c)
+	})
+}
+
+func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protocol.Response {
 	if s.conn.Ptr == nil || !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed. Disconnect and explicitly reconnect before continuing.", false)
@@ -251,7 +257,14 @@ func (s *Session) relationCatalog(ctx context.Context, c protocol.Command, reque
 	}
 	switch request.Kind {
 	case "columns":
-		return s.readCatalog(ctx, c, catalogColumns, relation.args()...)
+		result, err := s.readCatalog(ctx, c, catalogColumns, relation.args()...)
+		if err == nil && relation.kind == "table" && s.SupportsReviewedChanges() {
+			proof, proofErr := s.reviewedChangeTable(ctx, request.Schema, request.Object)
+			if proofErr == nil {
+				proof.markEditableColumns(&result)
+			}
+		}
+		return result, err
 	case "keys":
 		return s.readCatalog(ctx, c, catalogKeys, relation.args()...)
 	case "foreignKeys":
@@ -332,10 +345,20 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 	if request.Page > 0 {
 		sql += " OFFSET " + strconv.Itoa(request.Page*catalogPageSize)
 	}
+	var before reviewedChangeTable
+	if relation.kind == "table" && s.SupportsReviewedChanges() && c.ResultValues == protocol.NativeResultValuesFormat {
+		before, _ = s.reviewedChangeTable(ctx, request.Schema, request.Object)
+	}
 	c.Type, c.SQL, c.Catalog, c.Stream = "execute", sql, nil, false
 	result := s.Execute(ctx, c)
 	if result.Type == "query.result" {
 		result.SQL = sql
+		if before.identity != "" {
+			after, err := s.reviewedChangeTable(ctx, request.Schema, request.Object)
+			if err == nil && after == before {
+				result.Source = after.source(result.Columns)
+			}
+		}
 	}
 	return result, nil
 }

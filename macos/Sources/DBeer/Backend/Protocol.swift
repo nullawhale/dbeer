@@ -39,7 +39,6 @@ struct LocalDatabaseFileSettings: Codable, Sendable, Equatable {
 }
 
 typealias SQLiteSettings = LocalDatabaseFileSettings
-typealias DuckDBSettings = LocalDatabaseFileSettings
 
 struct ConnectionSettings: Codable, Sendable, Equatable {
     var sessionPurpose: String?

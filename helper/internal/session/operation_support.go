@@ -42,7 +42,7 @@ func attachOperationSupport(response *protocol.Response, engine string, policy p
 }
 
 func attachResultOperationSupport(source *protocol.ResultSource, engine string, policy protocol.ExecutionPolicy) {
-	if source == nil {
+	if source == nil || engine == "duckdb" {
 		return
 	}
 	open := protocol.OperationAvailability{Operation: "resultSource.open", State: "unavailable", Reason: "This result has no supported source row."}

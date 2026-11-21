@@ -62,6 +62,69 @@ struct DuckDBCatalogAdmissionTests {
 }
 
 extension DuckDBCatalogAdmissionTests {
+    @Test func sharedReviewedChangesFixtureBindsNativeColumnOrderAndTypedValues() throws {
+        struct Fixture: Decodable {
+            var version: Int
+            var preview: BackendCommand
+            var source: SQLResultSource
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("protocol/fixtures/duckdb-reviewed-changes-v1.json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: data)
+        let request = try #require(fixture.preview.changes)
+        let columns = request.columns.enumerated().map { index, column in
+            ResultColumn(index: index, name: column.name, engine: column.engine, nativeType: column.nativeType)
+        }
+        #expect(fixture.version == 1 && fixture.preview.type == "changes.preview")
+        #expect(DuckDBReviewedWriteAdmission.admits(request) && fixture.source.valid(for: columns))
+        #expect(DuckDBReviewedWriteAdmission.sourceMatches(fixture.source, schema: request.schema, table: request.table))
+        #expect(fixture.source.sourceServerIdentity == request.sourceServerIdentity)
+        #expect(request.changes.first?.original == [.null, .init(kind: "text", value: "-9223372036854775808")])
+    }
+
+    @Test(arguments: ["missing-hello", "missing-owner", "conflicting-owner", "paired"])
+    func reviewedChangesRequireMatchingDuckDBHelloAndOwner(scope: String) async throws {
+        let client = BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
+        import json,sys
+        scope='\(scope)'
+        for line in sys.stdin:
+            command=json.loads(line)
+            kind=command['type']
+            reply=dict(requestId=command['requestId'])
+            if kind=='hello':
+                caps=['duckdbReadOnlyV1']
+                if scope!='missing-hello': caps.append('duckdbReviewedWriteV1')
+                reply.update(type='hello.ack',protocolVersion=6,capabilities=caps)
+            elif kind=='connect' and scope!='missing-hello':
+                caps=[] if scope=='missing-owner' else ['duckdbReviewedWriteV1']
+                if scope=='conflicting-owner': caps.append('duckdbReadOnlyV1')
+                reply.update(type='connect.result',sessionId='write-owner',engine='duckdb',transactionStatus='idle',capabilities=caps)
+            elif kind=='shutdown':
+                reply.update(type='shutdown.ack')
+            else: raise RuntimeError('unadmitted DuckDB request')
+            print(json.dumps(reply),flush=True)
+            if kind=='shutdown': break
+        """])
+        try await client.start()
+        let settings = ConnectionSettings(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
+            engine: .duckdb, policy: .init(readOnly: false), duckdb: .init(path: "/fixture/reviewed.duckdb", reviewedWrites: true))
+        switch scope {
+        case "paired":
+            let owner = try await client.request(.connect(settings))
+            #expect(owner.capabilities == [DuckDBReviewedWriteAdmission.capability])
+            let changes = ChangesRequest(schema: "main", table: "managed_rows", columns: [], changes: [])
+            await #expect(throws: BackendRequestError.invalidCommand) {
+                try await client.request(.previewChanges(sessionId: "write-owner", queryId: "forged-preview", request: changes))
+            }
+        case "missing-hello":
+            await #expect(throws: BackendRequestError.unsupportedDuckDBReviewedWrites) { try await client.request(.connect(settings)) }
+        default:
+            await #expect(throws: BackendTransportError.self) { try await client.request(.connect(settings)) }
+        }
+        _ = await client.shutdown()
+    }
+
     @Test(arguments: [false, true])
     func ownerCapabilityCannotExceedPairedDuckDBHello(advertised: Bool) async throws {
         let client = BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """

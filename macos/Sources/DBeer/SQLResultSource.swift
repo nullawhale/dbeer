@@ -13,6 +13,9 @@ struct SQLResultSource: Codable, Sendable, Equatable {
     var isEditable: Bool { canOpenRow && (readOnlyReason ?? "").isEmpty && (operationSupport?.availability("resultSource.edit").map { $0.state == .available } ?? true) }
 
     func valid(for resultColumns: [ResultColumn]) -> Bool {
+        if resultColumns.first?.engine == .duckdb {
+            return DuckDBReviewedWriteAdmission.validSource(self, columns: resultColumns)
+        }
         func validText(_ text: String, limit: Int) -> Bool {
             text.utf8.count <= limit && !text.contains("\0")
         }

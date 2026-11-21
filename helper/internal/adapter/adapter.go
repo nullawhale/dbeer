@@ -23,6 +23,12 @@ type DuckDBCatalogSession interface {
 	Catalog(context.Context, protocol.Command) protocol.Response
 }
 
+// DuckDBReviewedChangesSession admits the current narrow native grid editor.
+type DuckDBReviewedChangesSession interface {
+	SupportsReviewedChanges() bool
+	ReviewedChanges(context.Context, protocol.Command) protocol.Response
+}
+
 // ResultSink receives every row once, before display truncation. Calls are
 // sequential; returning an error stops sink delivery but the adapter still
 // drains server completion so the SQL outcome remains authoritative.

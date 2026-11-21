@@ -187,12 +187,19 @@ final class WorkspaceModel: ObservableObject {
 
     var canBackUpDuckDB: Bool {
         guard !stopping, !isExecuting, sessionId != nil, connectionState == .connected,
-              engine == .duckdb, capabilities.contains(DuckDBBackupRequest.capability),
+              engine == .duckdb, policy.readOnly, duckdb?.reviewedWrites != true,
+              capabilities.contains(DuckDBBackupRequest.capability),
               case .ready = state else { return false }
         return true
     }
 
-    var supportsGridEditing: Bool { permitsOperation("gridEditing", legacyAllowed: capabilities.contains("gridEditing")) }
+    var supportsGridEditing: Bool {
+        if engine == .duckdb {
+            return duckdb?.reviewedWrites == true && !policy.readOnly &&
+                capabilities.contains(DuckDBReviewedWriteAdmission.capability)
+        }
+        return permitsOperation("gridEditing", legacyAllowed: capabilities.contains("gridEditing"))
+    }
     func permitsOperation(_ operation: String, legacyAllowed: Bool) -> Bool {
         operationSupport?.permits(operation, legacyAllowed: legacyAllowed) ?? legacyAllowed
     }

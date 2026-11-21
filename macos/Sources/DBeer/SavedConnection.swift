@@ -80,12 +80,15 @@ struct SavedConnection: Identifiable, Codable, Equatable, Sendable {
     }
 
     var localDatabaseFile: LocalDatabaseFileSettings? {
-        engine == .duckdb ? duckdb : engine == .sqlite ? sqlite : nil
+        engine == .duckdb ? duckdb.map { LocalDatabaseFileSettings(path: $0.path) } : engine == .sqlite ? sqlite : nil
     }
 
     mutating func selectLocalDatabaseFile(_ path: String) {
         if engine == .sqlite { sqlite = .init(path: path) }
-        if engine == .duckdb { duckdb = .init(path: path) }
+        if engine == .duckdb {
+            duckdb = .init(path: path)
+            policy.readOnly = true
+        }
     }
 
     func matches(_ settings: ConnectionSettings) -> Bool {

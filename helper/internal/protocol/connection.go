@@ -27,7 +27,8 @@ func (connection Connection) Valid() bool {
 			connection.Password == "" && connection.PasswordCommand == nil && connection.SSH == nil &&
 			connection.SSLRootCert == "" && connection.SSLMode == "disable" && len(connection.ContactPoints) == 0 &&
 			connection.LocalDatacenter == "" && connection.Consistency == "" && connection.SessionPurpose == "" &&
-			(connection.Policy == nil || connection.Policy.Valid())
+			(connection.Policy == nil || connection.Policy.Valid()) &&
+			(!connection.DuckDB.ReviewedWrites || connection.DuckDBFileIdentity == nil && connection.Policy != nil && !connection.Policy.ReadOnly)
 	}
 	if connection.DuckDB != nil {
 		return false

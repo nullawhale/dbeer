@@ -39,6 +39,10 @@ extension ApplicationWorkspace {
             if grid.isCassandra, reply.appliedChangeCount != request.changes.count {
                 throw BackendTransportError(.invalidMessage, outcomeUnknown: true)
             }
+            if grid.isDuckDB, reply.appliedChangeCount != request.changes.count || reply.transactionStatus != .idle ||
+                    reply.rowCount != Int64(request.changes.count) || reply.commandTag != "APPLY" {
+                throw BackendTransportError(.invalidMessage, outcomeUnknown: true)
+            }
             if grid.querySource != nil {
                 // The captured SELECT is never replayed by Apply, including while closing.
                 grid.discardAfterSuccessfulApply()
@@ -114,11 +118,20 @@ extension ApplicationWorkspace {
         guard grid.querySource == nil || (grid.querySessionID == boundSessionID && runtime.transactionStatus == .idle) else {
             throw ChangesClientError(message: "The source session changed or has an active transaction. Discard local changes and run the query again before editing.")
         }
+        if profile.engine == .duckdb {
+            guard runtime.supportsGridEditing, runtime.transactionStatus == .idle,
+                  grid.querySource == nil, document.table == grid.reference,
+                  grid.duckDBBrowseSessionID == boundSessionID,
+                  grid.duckDBChangeSourceID == request.sourceServerIdentity,
+                  DuckDBReviewedWriteAdmission.admits(request) else {
+                throw ChangesClientError(message: "Reload the DuckDB table from the current reviewed-write connection before editing.")
+            }
+        }
         let boundSettings = ConnectionSettings(host: runtime.host, port: boundPort, database: runtime.database,
             user: runtime.user, password: "", sslMode: runtime.sslMode,
             sslRootCert: runtime.sslRootCert.isEmpty ? nil : runtime.sslRootCert, engine: runtime.engine, policy: runtime.policy,
             contactPoints: runtime.contactPoints, localDatacenter: runtime.localDatacenter, consistency: runtime.consistency,
-            ssh: runtime.ssh, passwordCommand: runtime.passwordCommand, mongodb: runtime.mongodb, sqlite: runtime.sqlite)
+            ssh: runtime.ssh, passwordCommand: runtime.passwordCommand, mongodb: runtime.mongodb, sqlite: runtime.sqlite, duckdb: runtime.duckdb)
         func validateConnectionBinding() throws {
             guard ownedSQLContext(for: document) != nil,
                   document.profileID == profileID, document.runtime === runtime, document.grid === grid,
@@ -133,6 +146,9 @@ extension ApplicationWorkspace {
                   runtime.contactPoints == boundSettings.contactPoints, runtime.localDatacenter == boundSettings.localDatacenter,
                   runtime.consistency == boundSettings.consistency, runtime.policy == boundSettings.policy,
                   runtime.ssh == boundSettings.ssh, runtime.sqlite == boundSettings.sqlite, runtime.mongodb == boundSettings.mongodb,
+                  runtime.duckdb == boundSettings.duckdb,
+                  profile.engine != .duckdb || runtime.supportsGridEditing && runtime.transactionStatus == .idle &&
+                    grid.duckDBBrowseSessionID == boundSessionID && document.table == grid.reference,
                   runtime.passwordCommand == boundSettings.passwordCommand,
                   (runtime.sslRootCert.isEmpty ? nil : runtime.sslRootCert) == boundSettings.sslRootCert else {
                 throw ChangesClientError(message: "The profile changed after this table was loaded. Reconnect the profile and reload the table before previewing or applying changes.")
@@ -155,6 +171,11 @@ extension ApplicationWorkspace {
         temporarySettings.ssh = boundSettings.ssh
         let connected = try await client.request(.connect(temporarySettings))
         guard let sessionID = connected.sessionId else { throw ChangesClientError(message: "The changes session could not be opened.") }
+        if profile.engine == .duckdb, connected.engine != .duckdb ||
+            connected.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) != true || connected.transactionStatus != .idle {
+            _ = try? await client.request(.disconnect(sessionId: sessionID))
+            throw ChangesClientError(message: "The helper did not negotiate reviewed writes for this DuckDB file.")
+        }
         let queryID = UUID().uuidString
         if apply {
             grid.applySessionID = sessionID

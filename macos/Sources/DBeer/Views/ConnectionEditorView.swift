@@ -186,7 +186,7 @@ struct ConnectionEditorView: View {
                         Button("Create Database…", action: createDuckDBDatabase).controlHover().connectionButtonFocus()
                             .accessibilityIdentifier("createDuckDBDatabase")
                     }
-                    Text("Connections open local DuckDB files in read-only mode.")
+                    Text("By default, connections open local DuckDB files in read-only mode.")
                         .font(.caption).appSecondaryText()
                 }
             }.formStyle(.grouped).appFormSurface().disabled(isBusy)
@@ -409,7 +409,11 @@ struct ConnectionEditorView: View {
                     ForEach(ConnectionEnvironment.allCases) { Text($0.label).tag($0) }
                 }.frame(minHeight: 24).controlHover().connectionButtonFocus().accessibilityIdentifier("connectionEnvironment")
                 if draft.engine == .duckdb {
-                    LabeledContent("Access", value: "Read-only")
+                    Toggle("Allow reviewed table edits", isOn: valueBinding(\.duckDBReviewedWrites))
+                        .padding(.horizontal, 6).frame(minHeight: 24).controlHover()
+                        .accessibilityIdentifier("duckDBReviewedWrites")
+                    Text("Eligible DuckDB tables support editing nullable BIGINT values through Preview and Apply. SQL queries remain read-only.")
+                        .font(.caption).appSecondaryText()
                 } else {
                     Toggle("Readonly", isOn: valueBinding(\.policy.readOnly))
                         .padding(.horizontal, 6).frame(minHeight: 24).controlHover().accessibilityIdentifier("connectionReadOnly")
@@ -665,7 +669,10 @@ struct ConnectionDraft {
     var port: String
     var database: String
     var sqlitePath = ""
-    var duckdbPath = ""
+    var duckdbPath = "" {
+        didSet { if !oldValue.utf8.elementsEqual(duckdbPath.utf8) { duckDBReviewedWrites = false } }
+    }
+    var duckDBReviewedWrites = false
     var user: String
     var password = ""
     var usesPasswordCommand = false
@@ -710,6 +717,7 @@ struct ConnectionDraft {
         }
         sqlitePath = connection?.sqlite?.path ?? ""
         duckdbPath = connection?.duckdb?.path ?? ""
+        duckDBReviewedWrites = connection?.duckdb?.reviewedWrites == true && connection?.policy.readOnly == false
         name = connection?.name ?? ""
         engine = connection?.engine ?? .postgresql
         host = connection?.contactPoints?.joined(separator: ", ") ?? connection?.host ?? "localhost"
@@ -790,10 +798,10 @@ struct ConnectionDraft {
 
     var settings: ConnectionSettings? {
         if engine == .duckdb {
-            let file = DuckDBSettings(path: duckdbPath)
+            let file = DuckDBSettings(path: duckdbPath, reviewedWrites: duckDBReviewedWrites)
             guard file.isValid else { return nil }
             return ConnectionSettings(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
-                engine: .duckdb, policy: .init(environment: policy.environment, readOnly: true), duckdb: file)
+                engine: .duckdb, policy: .init(environment: policy.environment, readOnly: !duckDBReviewedWrites), duckdb: file)
         }
         if engine == .sqlite {
             let file = SQLiteSettings(path: sqlitePath)

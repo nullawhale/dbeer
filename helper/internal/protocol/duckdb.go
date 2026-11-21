@@ -9,16 +9,18 @@ import (
 )
 
 const (
-	DuckDBReadOnlyCapability = "duckdbReadOnlyV1"
-	DuckDBCatalogCapability  = "duckdbCatalogV1"
-	DuckDBBrowseCapability   = "duckdbBrowseV1"
-	DuckDBCreateCapability   = "duckdbCreateV1"
+	DuckDBReadOnlyCapability      = "duckdbReadOnlyV1"
+	DuckDBCatalogCapability       = "duckdbCatalogV1"
+	DuckDBBrowseCapability        = "duckdbBrowseV1"
+	DuckDBCreateCapability        = "duckdbCreateV1"
+	DuckDBReviewedWriteCapability = "duckdbReviewedWriteV1"
 )
 
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 
 type DuckDBSettings struct {
-	Path string `json:"path"`
+	Path           string `json:"path"`
+	ReviewedWrites bool   `json:"reviewedWrites,omitempty"`
 }
 
 func (s DuckDBSettings) Valid() bool {

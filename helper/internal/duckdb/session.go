@@ -5,6 +5,8 @@ package duckdb
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"os"
@@ -25,11 +27,13 @@ type fileIdentity struct {
 }
 
 type localInstance struct {
-	database    db.Database
-	path        string
-	owners      int
-	backingUp   bool
-	backupFiles backupSourceHandles
+	database               db.Database
+	path                   string
+	owners                 int
+	backingUp              bool
+	backupFiles            backupSourceHandles
+	managedWrites          bool
+	managedChangesIdentity string
 }
 
 var instances = struct {
@@ -39,11 +43,15 @@ var instances = struct {
 }{byFile: make(map[fileIdentity]*localInstance), byPath: make(map[string]fileIdentity)}
 
 type Session struct {
-	conn                  db.Connection
-	selected              string
-	resolved              string
-	identity              fileIdentity
-	agentIdentityVerified bool
+	conn                   db.Connection
+	selected               string
+	resolved               string
+	identity               fileIdentity
+	agentIdentityVerified  bool
+	managedWrites          bool
+	managedChangesIdentity string
+	readOnlyActive         bool
+	changesReview          *reviewedChangeLease
 }
 
 func Available() bool { return true }
@@ -110,71 +118,84 @@ func openNativeFile(path, mode string) (db.Database, error) {
 		{"lock_configuration", "true"},
 	} {
 		if db.SetConfig(config, option[0], option[1]) != db.StateSuccess {
-			return database, errors.New("Cannot apply the native DuckDB read-only configuration.")
+			return database, errors.New("Cannot apply the native DuckDB access configuration.")
 		}
 	}
 	var discardedMessage string
 	if db.OpenExt(path, &database, config, &discardedMessage) != db.StateSuccess {
 		db.Close(&database)
-		return database, errors.New("Cannot open the selected file as a read-only DuckDB database. Check the format, read permissions and other processes using it.")
+		return database, errors.New("Cannot open the selected DuckDB file with the requested access mode. Check the format, permissions and other processes using it.")
 	}
 	return database, nil
 }
 
-func acquire(ctx context.Context, path string, identity fileIdentity, attest bool) (db.Connection, error) {
+func acquire(ctx context.Context, path string, identity fileIdentity, attest, managedWrites bool) (db.Connection, string, error) {
 	instances.Lock()
 	defer instances.Unlock()
 	var conn db.Connection
 	if err := ctx.Err(); err != nil {
-		return conn, err
+		return conn, "", err
 	}
 	if original, ok := instances.byPath[path]; ok && original != identity {
-		return conn, errors.New("The selected DuckDB file changed. Disconnect its existing sessions and choose it again.")
+		return conn, "", errors.New("The selected DuckDB file changed. Disconnect its existing sessions and choose it again.")
 	}
 	instance := instances.byFile[identity]
 	if instance != nil && instance.path != path {
-		return conn, errors.New("The selected DuckDB file moved. Disconnect its existing sessions and choose it again.")
+		return conn, "", errors.New("The selected DuckDB file moved. Disconnect its existing sessions and choose it again.")
 	}
 	if instance != nil && instance.backingUp {
-		return conn, errBackupOwner
+		return conn, "", errBackupOwner
 	}
+	if instance != nil && instance.managedWrites != managedWrites {
+		return conn, "", errors.New("Disconnect the other DuckDB sessions on this file before changing its access mode.")
+	}
+	if attest && instance != nil {
+		return conn, "", errors.New("Agent access requires a fresh native DuckDB owner.")
+	}
+	verifyOpen := attest || managedWrites && instance == nil
 	var before map[int32]duckDBRegularDescriptor
-	if attest {
-		if instance != nil {
-			return conn, errors.New("Agent access requires a fresh native DuckDB owner.")
-		}
+	if verifyOpen {
 		var err error
 		before, err = captureDuckDBRegularDescriptors()
 		if err != nil {
-			return conn, errors.New("Cannot verify the DuckDB file for agent access.")
+			return conn, "", errors.New("Cannot verify the selected DuckDB file descriptor.")
 		}
 	}
 	if instance == nil {
-		database, err := openReadOnly(path)
-		if err != nil {
-			return conn, err
+		mode, nonce := "READ_ONLY", ""
+		if managedWrites {
+			mode = "READ_WRITE"
+			var seed [32]byte
+			if _, err := rand.Read(seed[:]); err != nil {
+				return conn, "", errors.New("Cannot identify the writable DuckDB instance.")
+			}
+			nonce = hex.EncodeToString(seed[:])
 		}
-		instance = &localInstance{database: database, path: path}
+		database, err := openNativeFile(path, mode)
+		if err != nil {
+			return conn, "", err
+		}
+		instance = &localInstance{database: database, path: path, managedWrites: managedWrites, managedChangesIdentity: nonce}
 	}
 	if db.Connect(instance.database, &conn) != db.StateSuccess {
 		db.Disconnect(&conn)
 		if instance.owners == 0 {
 			db.Close(&instance.database)
 		}
-		return conn, errors.New("Cannot start a session on the selected DuckDB file.")
+		return conn, "", errors.New("Cannot start a session on the selected DuckDB file.")
 	}
-	if attest {
+	if verifyOpen {
 		after, err := captureDuckDBRegularDescriptors()
-		if err != nil || !attestDuckDBNativeOpen(before, after, identity) {
+		if err != nil || !attestDuckDBDescriptorMode(before, after, identity, managedWrites) {
 			db.Disconnect(&conn)
 			db.Close(&instance.database)
-			return conn, errors.New("Cannot verify the DuckDB file for agent access.")
+			return conn, "", errors.New("Cannot verify the selected DuckDB file descriptor.")
 		}
 	}
 	instance.owners++
 	instances.byFile[identity] = instance
 	instances.byPath[path] = identity
-	return conn, nil
+	return conn, instance.managedChangesIdentity, nil
 }
 
 func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
@@ -196,16 +217,18 @@ func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, e
 			return nil, &adapter.ConnectionError{Category: "conflict", Message: "The DuckDB file approved for agent access changed."}
 		}
 	}
-	conn, err := acquire(ctx, path, identity, attest)
+	managedWrites := settings.DuckDB.ReviewedWrites
+	conn, instanceIdentity, err := acquire(ctx, path, identity, attest, managedWrites)
 	if err != nil {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
-	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest}
+	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest,
+		managedWrites: managedWrites, managedChangesIdentity: instanceIdentity}
 	if !session.sameFile() {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "conflict", Message: "The selected DuckDB file changed while opening it."}
 	}
-	if err := session.SetReadOnly(ctx, true); err != nil {
+	if err := session.proveAccessMode(ctx); err != nil {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
@@ -218,16 +241,27 @@ func (s *Session) sameFile() bool {
 }
 
 func (s *Session) SetReadOnly(ctx context.Context, readOnly bool) error {
-	if !readOnly || s.conn.Ptr == nil {
+	if !readOnly || s.managedWrites {
 		return errors.New("DuckDB sessions require native read-only access.")
+	}
+	return s.proveAccessMode(ctx)
+}
+
+func (s *Session) proveAccessMode(ctx context.Context) error {
+	if s.conn.Ptr == nil {
+		return errors.New("The DuckDB session is closed.")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	stop := interruptRawRead(ctx, s.conn)
 	defer stop()
-	if !proveRawReadOnly(s.conn) {
-		return errors.New("Cannot verify the DuckDB read-only and external-access settings.")
+	mode := "read_only"
+	if s.managedWrites {
+		mode = "read_write"
+	}
+	if !proveRawAccessMode(s.conn, mode) {
+		return errors.New("Cannot verify the DuckDB access mode and external-access settings.")
 	}
 	return ctx.Err()
 }
@@ -239,6 +273,7 @@ func (s *Session) AgentFileIdentityVerified() bool {
 func (s *Session) TransactionStatus() string { return "idle" }
 
 func (s *Session) Close() {
+	s.changesReview = nil
 	if s.conn.Ptr == nil {
 		return
 	}

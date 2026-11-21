@@ -356,14 +356,19 @@ func deliverRawChunk(chunk db.DataChunk, columns []protocol.Column, shapes []*ra
 
 // These catalog-qualified functions cannot be replaced by stored macros in the
 // selected file. Keep the check alongside whoever configures the native owner.
-const rawReadOnlyProofSQL = `SELECT CASE WHEN system.main.lower(system.main.current_setting('access_mode')) = 'read_only'
+const rawAccessProofSQL = `SELECT CASE WHEN system.main.lower(system.main.current_setting('access_mode')) =`
+const rawLockedSettingsSQL = `
  AND NOT system.main.current_setting('enable_external_access') AND system.main.current_setting('lock_configuration')
  AND NOT system.main.current_setting('allow_unsigned_extensions') AND NOT system.main.current_setting('allow_community_extensions')
  AND NOT system.main.current_setting('autoinstall_known_extensions') AND NOT system.main.current_setting('autoload_known_extensions')
  AND system.main.current_setting('max_temp_directory_size') = '0 bytes' THEN 1 ELSE 0 END`
 
 func proveRawReadOnly(conn db.Connection) bool {
+	return proveRawAccessMode(conn, "read_only")
+}
+
+func proveRawAccessMode(conn db.Connection, mode string) bool {
 	var result db.Result
 	defer db.DestroyResult(&result)
-	return conn.Ptr != nil && db.Query(conn, rawReadOnlyProofSQL, &result) == db.StateSuccess && db.ValueInt64(&result, 0, 0) == 1
+	return conn.Ptr != nil && db.Query(conn, rawAccessProofSQL+" '"+mode+"'"+rawLockedSettingsSQL, &result) == db.StateSuccess && db.ValueInt64(&result, 0, 0) == 1
 }

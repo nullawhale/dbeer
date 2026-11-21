@@ -173,7 +173,8 @@ final class AgentAccessCoordinator: ObservableObject {
 
     private func eligible(_ profile: SavedConnection) -> Bool {
         DatabaseEngine.availableCases.contains(profile.engine) && profile.passwordCommand == nil &&
-            (profile.engine != .duckdb || profile.settings(password: "").hasValidNativeFields)
+            (profile.engine != .duckdb || profile.policy.readOnly && profile.duckdb?.reviewedWrites != true &&
+                profile.settings(password: "").hasValidNativeFields)
     }
 
     private func connections(_ clientID: UUID, _ request: AgentRequest) -> AgentResponse {

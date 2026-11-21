@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "preview": {
+    "type": "changes.preview",
+    "requestId": "duckdb-review",
+    "sessionId": "duckdb-writer",
+    "queryId": "duckdb-preview-query",
+    "changes": {
+      "schema": "main",
+      "table": "notes",
+      "columns": [
+        {"name": "value", "engine": "duckdb", "nativeType": "BIGINT"},
+        {"name": "id", "engine": "duckdb", "nativeType": "BIGINT"}
+      ],
+      "changes": [
+        {
+          "kind": "update",
+          "original": [{"kind": "null"}, {"kind": "text", "value": "-9223372036854775808"}],
+          "values": [{"column": "value", "value": {"kind": "text", "value": "9223372036854775807"}}]
+        }
+      ],
+      "sourceServerIdentity": "bc190893ba522c0aba31ae539c1bbe0855fd6f260e60cd9190bec641ad3df035"
+    }
+  },
+  "source": {
+    "schema": "main",
+    "table": "notes",
+    "columns": [
+      {"name": "value", "nativeType": "BIGINT", "tableIndex": 0, "primaryKey": 0, "editable": true, "generated": false},
+      {"name": "id", "nativeType": "BIGINT", "tableIndex": 1, "primaryKey": 1, "editable": false, "generated": false}
+    ],
+    "sourceServerIdentity": "bc190893ba522c0aba31ae539c1bbe0855fd6f260e60cd9190bec641ad3df035"
+  }
+}

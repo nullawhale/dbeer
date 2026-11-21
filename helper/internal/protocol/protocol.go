@@ -735,7 +735,7 @@ func parseConnection(raw json.RawMessage) (Connection, bool) {
 	return parseConnectionFields(raw, false)
 }
 
-func parseConnectionFields(raw json.RawMessage, allowDuckDBFileIdentity bool) (Connection, bool) {
+func parseConnectionFields(raw json.RawMessage, allowDuckDBSessionOptions bool) (Connection, bool) {
 	var connection Connection
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields == nil {
@@ -798,15 +798,21 @@ func parseConnectionFields(raw json.RawMessage, allowDuckDBFileIdentity bool) (C
 		}
 	}
 	if raw, exists := fields["duckdb"]; exists {
-		settings, ok := changesObject(raw, "path", "path")
+		settings, ok := changesObject(raw, "path|reviewedWrites", "path")
 		var duckDB DuckDBSettings
 		if !ok || !stringField(settings, "path", &duckDB.Path) || !duckDB.Valid() {
 			return connection, false
 		}
+		if reviewed, exists := settings["reviewedWrites"]; exists {
+			if !allowDuckDBSessionOptions || !bytes.Equal(bytes.TrimSpace(reviewed), []byte("true")) {
+				return connection, false
+			}
+			duckDB.ReviewedWrites = true
+		}
 		connection.DuckDB = &duckDB
 	}
 	if raw, exists := fields["duckdbFileIdentity"]; exists {
-		if !allowDuckDBFileIdentity {
+		if !allowDuckDBSessionOptions {
 			return connection, false
 		}
 		identity, ok := parseDuckDBAgentFileIdentity(raw)

@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
+
+const MaxDuckDBChangeRows = 32
 
 type ChangesRequest struct {
 	Schema               string           `json:"schema"`
@@ -72,6 +75,9 @@ func (request ChangesRequest) Valid() bool {
 	if !changeNameValid(request.Schema) || !changeNameValid(request.Table) || len(request.Columns) == 0 || len(request.Columns) > 4096 || len(request.Changes) == 0 || len(request.Changes) > 1000 {
 		return false
 	}
+	if request.Columns[0].Engine == "duckdb" {
+		return request.validDuckDB()
+	}
 	boundSource := request.SourceServerIdentity != ""
 	if boundSource && !validSourceServerIdentity(request.SourceServerIdentity) {
 		return false
@@ -116,6 +122,53 @@ func (request ChangesRequest) Valid() bool {
 				return false
 			}
 			assigned[assignment.Column] = true
+		}
+	}
+	return true
+}
+
+// DuckDBBigInt accepts either a canonical signed decimal or an explicit SQL
+// NULL. A table-specific primary key may impose a stricter nonnull rule.
+func (value CellValue) DuckDBBigInt() (number int64, null, ok bool) {
+	if value.Kind == "null" && value.Value == nil {
+		return 0, true, true
+	}
+	if value.Kind != "text" || value.Value == nil || len(*value.Value) > 20 {
+		return 0, false, false
+	}
+	parsed, err := strconv.ParseInt(*value.Value, 10, 64)
+	return parsed, false, err == nil && strconv.FormatInt(parsed, 10) == *value.Value
+}
+
+func (request ChangesRequest) validDuckDB() bool {
+	if len(request.Schema) > 256 || len(request.Table) > 256 || len(request.Columns) != 2 ||
+		len(request.Changes) > MaxDuckDBChangeRows || !validSourceServerIdentity(request.SourceServerIdentity) {
+		return false
+	}
+	for _, column := range request.Columns {
+		if !changeNameValid(column.Name) || len(column.Name) > 256 || column.Engine != "duckdb" || column.NativeType != "BIGINT" {
+			return false
+		}
+	}
+	first, second := request.Columns[0].Name, request.Columns[1].Name
+	if first == second {
+		return false
+	}
+	for _, change := range request.Changes {
+		if change.Kind != "update" || change.StorageToken != "" || len(change.Original) != 2 || len(change.Values) != 1 {
+			return false
+		}
+		assignment := change.Values[0]
+		if assignment.Column != first && assignment.Column != second {
+			return false
+		}
+		for _, value := range change.Original {
+			if _, _, ok := value.DuckDBBigInt(); !ok {
+				return false
+			}
+		}
+		if _, _, ok := assignment.Value.DuckDBBigInt(); !ok {
+			return false
 		}
 	}
 	return true

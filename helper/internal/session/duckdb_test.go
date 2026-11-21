@@ -96,3 +96,49 @@ func TestDuckDBManagerRefusesUnprovedNativeReadOnly(t *testing.T) {
 		t.Fatal("DuckDB emitted capabilities without native readonly proof")
 	}
 }
+
+type duckDBWritableFixture struct{ readonlyFixture }
+
+func (*duckDBWritableFixture) SupportsReviewedChanges() bool { return true }
+
+func (*duckDBWritableFixture) ReviewedChanges(_ context.Context, cmd protocol.Command) protocol.Response {
+	return protocol.Response{Type: "query.result", RequestID: cmd.RequestID, TransactionStatus: "idle"}
+}
+
+func TestDuckDBWritableProfileDoesNotAuthorizeRawWrites(t *testing.T) {
+	physical := &duckDBWritableFixture{readonlyFixture{testSession: testSession{closed: make(chan struct{})}}}
+	settings := protocol.Connection{
+		Engine: "duckdb", SSLMode: "disable",
+		DuckDB: &protocol.DuckDBSettings{Path: "/synthetic/managed.duckdb", ReviewedWrites: true},
+		Policy: &protocol.ExecutionPolicy{Environment: "development"},
+	}
+	manager := New(func(_ context.Context, incoming protocol.Connection) (adapter.Session, error) {
+		if incoming.Policy == nil || incoming.Policy.ReadOnly || !incoming.DuckDB.ReviewedWrites {
+			t.Error("the managed profile did not pass the requested effective policy")
+		}
+		return physical, nil
+	})
+	defer manager.Close()
+	submit(t, manager, protocol.Command{Type: "connect", RequestID: "connect", Connection: &settings})
+	owner := receive(t, manager)
+	if owner.Type != "connect.result" || !slices.Contains(owner.Capabilities, protocol.DuckDBReviewedWriteCapability) ||
+		!slices.Contains(owner.Capabilities, "gridEditing") || slices.Contains(owner.Capabilities, "serverReadOnly") ||
+		slices.Contains(owner.Capabilities, protocol.DuckDBReadOnlyCapability) ||
+		slices.Contains(owner.Capabilities, protocol.DuckDBPhysicalBackupCapability) {
+		t.Fatal("writable session capabilities exceed the verified reviewed-write scope")
+	}
+	const write = "UPDATE sample SET val=2"
+	submit(t, manager, protocol.Command{Type: "operation.assess", SessionID: owner.SessionID, RequestID: "assess",
+		Operations: []protocol.OperationRequest{{Type: "execute", SQL: write}}})
+	if decision := receive(t, manager).Assessment; decision == nil || decision.Decision != "deny" || decision.Authorization != "" {
+		t.Fatal("raw SQL on a managed editing profile was authorized to write")
+	}
+	submit(t, manager, protocol.Command{Type: "execute", SQL: write, RequestID: "raw", QueryID: "raw-query", SessionID: owner.SessionID})
+	if r := receive(t, manager); r.Type != "error" || !r.SQLNotExecuted || physical.executions.Load() > 0 {
+		t.Fatal("raw SQL write reached a writable physical owner")
+	}
+	startTestQuery(t, manager, owner.SessionID, "read", "SELECT 1")
+	if r := receive(t, manager); r.Type != "query.result" || physical.executions.Load() != 1 {
+		t.Fatal("the retained writable owner did not accept a guarded readonly query")
+	}
+}

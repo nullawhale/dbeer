@@ -13,6 +13,8 @@
   check and read-only catalog and query scopes.
 - Save a standalone DuckDB file backup, including committed WAL data, to a
   new destination without changing the source.
+- Enable reviewed grid updates on an opted-in DuckDB profile for eligible
+  two-column BIGINT tables. Recheck exact original values in the native transaction.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

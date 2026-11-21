@@ -89,16 +89,18 @@ enum ProfileTransfer {
             user = saved.user
             sslMode = saved.sslMode
             sslRootCert = saved.sslRootCert
-            policy = saved.policy
+            policy = saved.engine == .duckdb ? .init(environment: saved.policy.environment, readOnly: true) : saved.policy
             contactPoints = saved.contactPoints
             localDatacenter = saved.localDatacenter
             consistency = saved.consistency
         }
 
         func imported() -> ImportedProfile {
-            ImportedProfile(profile: SavedConnection(id: UUID(), name: name, settings: ConnectionSettings(
+            let imported = policy ?? ExecutionPolicy()
+            let effectivePolicy = engine == .duckdb ? ExecutionPolicy(environment: imported.environment, readOnly: true) : imported
+            return ImportedProfile(profile: SavedConnection(id: UUID(), name: name, settings: ConnectionSettings(
                 host: host, port: port, database: database, user: user, password: "", sslMode: sslMode,
-                sslRootCert: sslRootCert, engine: engine, policy: policy ?? ExecutionPolicy(), contactPoints: contactPoints,
+                sslRootCert: sslRootCert, engine: engine, policy: effectivePolicy, contactPoints: contactPoints,
                 localDatacenter: localDatacenter, consistency: consistency, ssh: ssh?.configuration.runtime(profileId: UUID()), mongodb: mongodb,
                 sqlite: engine == .sqlite ? SQLiteSettings(path: "") : nil,
                 duckdb: engine == .duckdb ? DuckDBSettings(path: "") : nil)),

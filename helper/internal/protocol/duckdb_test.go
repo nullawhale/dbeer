@@ -70,3 +70,27 @@ func TestDuckDBCreateRequiresExactLocalDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDBReviewedWritesRequiresExplicitLocalConnectionPolicy(t *testing.T) {
+	const local = `{"engine":"duckdb","host":"","port":0,"database":"","user":"","password":"","sslMode":"disable","duckdb":{"path":"/synthetic/database.duckdb","reviewedWrites":true},"policy":{"environment":"development","readOnly":false}}`
+	parse := func(kind, settings string) (Command, error) {
+		return ParseCommand([]byte(`{"type":"` + kind + `","requestId":"r","connection":` + settings + `}`))
+	}
+	command, err := parse("connect", local)
+	if err != nil || !command.Connection.DuckDB.ReviewedWrites || command.Connection.Policy.ReadOnly {
+		t.Fatal("the explicit ordinary reviewed-write profile was refused")
+	}
+	for _, fixture := range []struct{ command, payload string }{
+		{"duckdb.create", local},
+		{"connect", strings.Replace(local, `"reviewedWrites":true`, `"reviewedWrites":null`, 1)},
+		{"connect", strings.Replace(local, `"reviewedWrites":true`, `"reviewedWrites":false`, 1)},
+		{"connect", strings.Replace(local, `"reviewedWrites":true`, `"ReviewedWrites":true`, 1)},
+		{"connect", strings.Replace(local, `"readOnly":false`, `"readOnly":true`, 1)},
+		{"connect", strings.TrimSuffix(local, `,"policy":{"environment":"development","readOnly":false}}`) + "}"},
+		{"connect", strings.TrimSuffix(local, "}") + `,"duckdbFileIdentity":{"device":"1","inode":"2"}}`},
+	} {
+		if _, err := parse(fixture.command, fixture.payload); err == nil {
+			t.Fatal("a malformed or differently scoped writable file profile was admitted")
+		}
+	}
+}

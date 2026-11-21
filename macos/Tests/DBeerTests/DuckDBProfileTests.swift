@@ -67,6 +67,85 @@ struct DuckDBProfileTests {
         #expect(throws: ProfileTransferError.self) { try ProfileTransfer.preview(Data(forged.utf8)) }
     }
 
+    @Test func reviewedWritesRequirePairedProfileFieldsAndDoNotTransfer() throws {
+        var draft = ConnectionDraft(connection: nil)
+        draft.selectEngine(.duckdb)
+        draft.duckdbPath = "/fixture/private/local.duckdb"
+        draft.duckDBReviewedWrites = true
+        let connection = try #require(draft.settings)
+        #expect(connection.hasValidNativeFields && !connection.policy.readOnly)
+        let wire = try JSONEncoder().encode(BackendCommand.connect(connection))
+        let envelope = try #require(JSONSerialization.jsonObject(with: wire) as? [String: Any])
+        let payload = try #require(envelope["connection"] as? [String: Any])
+        let duckdb = try #require(payload["duckdb"] as? [String: Any])
+        #expect(Set(duckdb.keys) == ["path", "reviewedWrites"])
+        #expect(duckdb["path"] as? String == connection.duckdb?.path && duckdb["reviewedWrites"] as? Bool == true)
+        #expect(try JSONDecoder().decode(BackendCommand.self, from: wire).connection == connection)
+        var rejected = connection
+        rejected.policy.readOnly = true
+        #expect(!rejected.hasValidNativeFields)
+        rejected = connection
+        rejected.duckdbFileIdentity = .init(device: "1", inode: "2")
+        #expect(!rejected.hasValidNativeFields)
+
+        let saved = SavedConnection(name: "Managed file", settings: connection)
+        let persisted = try JSONEncoder().encode(SavedConnectionLibrary(connections: [saved]))
+        #expect(try JSONDecoder().decode(SavedConnectionLibrary.self, from: persisted).connections == [saved])
+        var edited = ConnectionDraft(connection: saved)
+        #expect(edited.duckDBReviewedWrites)
+        edited.duckdbPath = "/fixture/private/other.duckdb"
+        #expect(!edited.duckDBReviewedWrites && edited.settings?.policy.readOnly == true)
+        let exported = try ProfileTransfer.encode([saved])
+        #expect(!String(decoding: exported, as: UTF8.self).contains("reviewedWrites"))
+        let preview = try #require(ProfileTransfer.preview(exported).first)
+        var imported = preview.profile
+        imported.selectLocalDatabaseFile(connection.duckdb?.path ?? "")
+        #expect(preview.requiresLocalDatabaseSelection && imported.settings(password: "") == settings())
+    }
+
+    @Test func reviewedBrowseOnlyBindsNullableBIGINTUpdates() throws {
+        let table = TableReference(schema: "main", name: "managed_rows", kind: "table")
+        let value = ResultColumn(index: 0, name: "value", engine: .duckdb, nativeType: "BIGINT")
+        let key = ResultColumn(index: 1, name: "id", engine: .duckdb, nativeType: "BIGINT")
+        let identity = String(repeating: "a", count: 64)
+        let source = SQLResultSource(schema: table.schema, table: table.name, columns: [
+            .init(name: value.name, nativeType: "BIGINT", tableIndex: 0, primaryKey: 0, editable: true, generated: false),
+            .init(name: key.name, nativeType: "BIGINT", tableIndex: 1, primaryKey: 1, editable: false, generated: false),
+        ], sourceServerIdentity: identity)
+        let metadata = [
+            ["name": "value", "nativeType": "BIGINT", "primaryKey": "0", "editable": "true", "nullable": "true", "generated": ""],
+            ["name": "id", "nativeType": "BIGINT", "primaryKey": "1", "editable": "false", "nullable": "false", "generated": ""],
+        ]
+        let result = BackendMessage(type: "query.result", requestId: "reviewed-browse", sessionId: "managed-owner",
+            columns: [value, key], rows: [[nil, "9223372036854775807"]], nativeValues: [[
+                .init(kind: "null", engine: "duckdb", nativeType: "BIGINT"),
+                .init(kind: "integer", value: "9223372036854775807", engine: "duckdb", nativeType: "BIGINT"),
+            ]], source: source)
+        let grid = GridDraft(reference: table, result: result, metadata: metadata)
+        try #require(grid.canEdit && grid.editableColumns == IndexSet(integer: 0))
+        #expect(!grid.supportsRowInsertionAndDeletion)
+        let editing = GridColumnEditing(column: value, metadata: metadata[0])
+        #expect(editing.allowsNull && !editing.allowsDefault && !editing.allowsEmptyString)
+        grid.set(.init(kind: "text", value: "1"), row: 0, column: 1)
+        grid.set(.init(kind: "text", value: "-9223372036854775809"), row: 0, column: 0)
+        #expect(grid.pendingCount == 0 && grid.error != nil)
+        grid.set(.init(kind: "text", value: "+007"), row: 0, column: 0)
+        let request = grid.request()
+        let update = try #require(request.changes.first)
+        #expect(request.sourceServerIdentity == identity && grid.duckDBBrowseSessionID == "managed-owner")
+        #expect(request.changes.count == 1 && update.kind == "update" && update.storageToken == nil)
+        #expect(update.original == [.null, .init(kind: "text", value: "9223372036854775807")])
+        #expect(update.values == [.init(column: "value", value: .init(kind: "text", value: "7"))])
+        #expect(DuckDBReviewedWriteAdmission.admits(request))
+        var unproven = request
+        unproven.sourceServerIdentity = nil
+        #expect(!DuckDBReviewedWriteAdmission.admits(unproven))
+        var missingValues = result
+        missingValues.nativeValues = nil
+        #expect(!GridDraft(reference: table, result: missingValues, metadata: metadata).canEdit)
+        #expect(!GridDraft(reference: table, result: result, metadata: metadata, querySource: source).canEdit)
+    }
+
     @Test func ordinaryTypedResultsAdmitDuckDBScalarListAndMapEvidence() throws {
         let integer = NativeValue(kind: "integer", value: "9223372036854775807", engine: "duckdb", nativeType: "BIGINT")
         let list = NativeValue(kind: "list", engine: "duckdb", nativeType: "BIGINT[]", items: [integer])
@@ -210,6 +289,67 @@ struct DuckDBProfileTests {
             #expect(!TableBrowseNavigation.supportsMorePages(document: viewData))
             #expect(TableBrowseNavigation.nextPage(document: viewData, workspace: workspace) == nil)
             #expect(!TableBrowseNavigation.supportsCustomConfiguration(document: viewData, workspace: workspace))
+        } catch {
+            await workspace.shutdown()
+            throw error
+        }
+        await workspace.shutdown()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_WRITE_PATH"] != nil ||
+        ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_WRITE"] == "1"))
+    func reviewedFileUpdatesUseNormalWorkspacePreviewAndApply() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["DBEER_TEST_DUCKDB_WRITE_PATH"])
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let executable = environment["DBEER_TEST_HELPER"].map { URL(fileURLWithPath: $0) }
+            ?? root.appendingPathComponent("build/DBeer.app/Contents/Helpers/dbeer-core")
+        let directory = root.appendingPathComponent("build/duckdb-swift-reviewed-write/run-" + UUID().uuidString)
+        let defaultsName = "DBeer.DuckDBReviewedWrite." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { defaults.removePersistentDomain(forName: defaultsName); try? FileManager.default.removeItem(at: directory) }
+        try #require(!FileManager.default.fileExists(atPath: path + ".wal"))
+        let selected = directory.appendingPathComponent("managed.duckdb")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: selected)
+        var connection = settings(selected.path)
+        connection.duckdb?.reviewedWrites = true
+        connection.policy.readOnly = false
+        let profile = SavedConnection(name: "DuckDB reviewed write fixture", settings: connection)
+        let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
+        let workspace = makeWorkspace(directory: directory, defaults: defaults, executable: executable,
+            connections: connections, credentials: MemoryConnectionCredentialStore(), documents: MemorySQLDocumentStore())
+        do {
+            await workspace.start()
+            await workspace.connectProfile(profile.id)
+            let owner = try #require(workspace.services[profile.id])
+            try #require(owner.supportsGridEditing, Comment(rawValue: owner.errorMessage ?? "Missing reviewed-write capability"))
+            #expect(!owner.capabilities.contains(duckDBReadOnlyCapability) && !owner.canBackUpDuckDB)
+            let node = CatalogNode(profileID: profile.id, name: "managed_rows", kind: .object,
+                schema: "main", object: "managed_rows", objectKind: "table")
+            let data = try #require(await workspace.openData(node))
+            let loadedGrid = data.grid
+            let grid = try #require(loadedGrid, Comment(rawValue: data.tableFailure?.message ?? data.localError ?? "Missing reviewed browse result"))
+            try #require(grid.canEdit, Comment(rawValue: grid.readOnlyReason ?? "The managed browse grid is unavailable"))
+            #expect(grid.editableColumns == IndexSet(integer: 1) && !grid.supportsRowInsertionAndDeletion)
+            #expect(data.tableResult?.rows == [["1", "7"], ["2", nil]])
+            grid.set(.null, row: 0, column: 1)
+            grid.set(.init(kind: "text", value: "-9223372036854775808"), row: 1, column: 1)
+            try #require(grid.pendingCount == 2)
+            await workspace.previewGrid(data)
+            let preview = try #require(grid.preview, Comment(rawValue: grid.error ?? "Missing reviewed SQL"))
+            #expect(preview.catalogRecords.count == 2 && preview.catalogRecords.allSatisfy { $0["sql"]?.hasPrefix("UPDATE ") == true })
+            #expect(data.tableResult?.rows == [["1", "7"], ["2", nil]])
+            let applied = await workspace.applyGrid(data)
+            try #require(applied, Comment(rawValue: grid.error ?? "Missing reviewed acknowledgement"))
+            #expect(data.grid?.pendingCount == 0 && data.grid?.notice == "APPLY")
+            #expect(data.tableResult?.rows == [["1", nil], ["2", "-9223372036854775808"]])
+
+            let select = workspace.newDocument(profileID: profile.id, text: "SELECT * FROM managed_rows ORDER BY id")
+            await workspace.run(select, sql: select.text)
+            #expect(select.runtime?.result?.rows == [["1", nil], ["2", "-9223372036854775808"]])
+            #expect(select.runtime?.result?.source == nil && select.grid == nil)
         } catch {
             await workspace.shutdown()
             throw error
