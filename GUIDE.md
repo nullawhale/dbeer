@@ -48,9 +48,10 @@ reviewed changes connection verifies the source server identity and checks the
 original row under lock. A key-only projection can open its source row. For
 types that need additional storage evidence, use the table grid.
 
-Explain uses native JSON. Estimate does not execute the outer DML; Analyze is a
-separately reviewed execution and reports committed, transaction-pending or unknown
-outcome. Native timing/counters retain their MariaDB meanings. Monitoring uses a
+Explain uses native JSON for SELECT, INSERT, UPDATE and DELETE. Estimate leaves
+the target rows unchanged. The server can refuse INSERT Estimate on a read-only
+session with SQLSTATE `25006`. Analyze requires a separate review and reports a
+committed, transaction-pending or unknown outcome. Native timing/counters retain their MariaDB meanings. Monitoring uses a
 separate owner. Tuning keeps the ordinary-table complete-visibility guard and can
 review a SELECT-only `SET STATEMENT optimizer_switch` trial with exact original
 context and restoration checks. It does not become a generic settings editor.
@@ -96,6 +97,11 @@ visibility. Both actions use `ALGORITHM=INPLACE LOCK=NONE`. MariaDB still takes
 metadata locks and may scan the table to build the index. Removal requires an
 independent index and complete evidence that no foreign key or dependent object
 needs it.
+
+On an ordinary InnoDB table, the index editor can create, inspect, and drop
+reviewed FULLTEXT and SPATIAL indexes. FULLTEXT uses direct text columns and
+SPATIAL uses an eligible non-null geometry column. These index methods do
+not have sort-direction or null-order settings.
 
 For reviewed MariaDB BTREE indexes, select direct column terms. The index
 editor retains native prefix lengths, direction, comments and IGNORED state
@@ -876,7 +882,7 @@ routines retain exact review and readonly rejection, including in development
 profiles. The original SQL is never rewritten to bypass this policy.
 PostgreSQL also supports data-modifying WITH bodies, including a SELECT whose
 CTE changes data. SQLite offers estimated EQP only; simple writes may return no
-scan operations. MySQL and SQLite do not support data-modifying CTE bodies.
+scan operations. MariaDB, MySQL and SQLite do not support data-modifying CTE bodies.
 
 Analyze executes the exact reviewed diagnostic and typed values once. PostgreSQL
 actually performs the target INSERT, UPDATE, DELETE or data-changing CTE.
@@ -884,6 +890,10 @@ It requires write access and a separate confirmation, even in a development
 profile. The review binds the source selection, target document/profile/session,
 options, values and current transaction state. A changed state requires another
 review. PostgreSQL 14+ supports INSERT, UPDATE, DELETE and data-changing CTEs.
+The supported MariaDB series execute INSERT, UPDATE and DELETE during Analyze.
+A read CTE may feed INSERT SELECT after the INSERT INTO target, or appear in a
+read subquery. The supported MariaDB releases reject a leading WITH before a
+top-level write.
 Oracle MySQL 8.0.18+ supports runtime iterator Analyze only for explicit multi-table
 UPDATE and DELETE forms; the server suppresses their target row modifications.
 It can still execute predicates/routines, acquire locks or cause external effects,

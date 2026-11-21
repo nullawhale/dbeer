@@ -86,7 +86,7 @@ func TestMariaDBExplainNativeLiveFormsMetricsAndParameters(t *testing.T) {
 
 func TestMariaDBExplainNativeLiveRefusalCancellationAndReuse(t *testing.T) {
 	s := dataIntegrationSession(t)
-	for _, sql := range []string{"INSERT INTO owned VALUES(1)", "REPLACE INTO owned VALUES(1)", "SELECT 1; SELECT 2", "EXPLAIN SELECT 1", "SELECT 1 /*M! INTO OUTFILE 'unused' */"} {
+	for _, sql := range []string{"REPLACE INTO owned VALUES(1)", "SELECT 1; SELECT 2", "EXPLAIN SELECT 1", "SELECT 1 /*M! INTO OUTFILE 'unused' */"} {
 		if _, err := s.PrepareExplain(protocol.ExplainRequest{SQL: sql, Mode: "plan"}); err == nil {
 			t.Fatal("unsupported native Explain form was admitted")
 		}
@@ -149,47 +149,54 @@ func (c *explainNativePacketObserver) Read(data []byte) (int, error) {
 }
 
 func TestMariaDBExplainNativeLiveSingleDispatchAndLostAcknowledgement(t *testing.T) {
-	for _, loseAcknowledgement := range []bool{false, true} {
-		t.Run(fmt.Sprintf("lost=%t", loseAcknowledgement), func(t *testing.T) {
-			s, observer := dataIntegrationSession(t), dataIntegrationSession(t)
-			qualified := QuoteIdentifier(dataIntegrationSettings(t).Database) + "." + QuoteIdentifier(fmt.Sprintf("dbeer_explain_ack_%d", s.connectionID))
-			dataRun(t, observer, "CREATE TABLE "+qualified+" (n INT NOT NULL) ENGINE=InnoDB")
-			t.Cleanup(func() {
-				observer.Execute(context.Background(), protocol.Command{SQL: "DROP TABLE IF EXISTS " + qualified})
+	for _, form := range []string{"update", "insert"} {
+		for _, loseAcknowledgement := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lost=%t", form, loseAcknowledgement), func(t *testing.T) {
+				s, observer := dataIntegrationSession(t), dataIntegrationSession(t)
+				qualified := QuoteIdentifier(dataIntegrationSettings(t).Database) + "." + QuoteIdentifier(fmt.Sprintf("dbeer_explain_ack_%d", s.connectionID))
+				dataRun(t, observer, "CREATE TABLE "+qualified+" (n INT NOT NULL) ENGINE=InnoDB")
+				t.Cleanup(func() {
+					observer.Execute(context.Background(), protocol.Command{SQL: "DROP TABLE IF EXISTS " + qualified})
+				})
+				dataRun(t, observer, "INSERT INTO "+qualified+" VALUES(0)")
+				sql := "UPDATE " + qualified + " SET n=n+1"
+				if form == "insert" {
+					sql = "INSERT INTO " + qualified + " VALUES(1)"
+				}
+				r := nativeExplainRequest(s, sql, "analyze", true)
+				prepared, err := s.PrepareExplain(r)
+				if err != nil {
+					t.Fatal("native acknowledgement fixture preparation failed")
+				}
+				tap := &explainNativePacketObserver{Conn: s.work.client.Conn.Conn, target: prepared.Preview.SQL, drop: loseAcknowledgement}
+				s.work.client.Conn = packet.NewConn(tap)
+				response := s.ExecuteExplain(context.Background(), protocol.Command{Type: "explain.run", Explain: &r, PreparedExplainSQL: prepared.Preview.SQL})
+				if tap.writes.Load() != 1 {
+					t.Fatal("native Analyze target was not dispatched exactly once")
+				}
+				if loseAcknowledgement {
+					if response.Type != "error" || !response.OutcomeUnknown || response.ExplainDML == nil || response.ExplainDML.Persistence != "unknown" || response.Connected {
+						t.Fatal("lost native Analyze acknowledgement was falsely completed or retried")
+					}
+				} else if response.Type != "explain.result" || response.Explain == nil || response.Explain.DML == nil ||
+					response.Explain.DML.Target.Statement != form || response.Explain.DML.Persistence != "committed" {
+					t.Fatal("acknowledged native Analyze lost its applied result")
+				}
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					value := dataRun(t, observer, "SELECT COUNT(*) FROM "+qualified+" WHERE n=1")
+					if *value.Rows[0][0] == "1" {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the actual single native write was not observed after response loss")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if strings.Contains(response.Message, qualified) {
+					t.Fatal("native transport failure disclosed SQL content")
+				}
 			})
-			dataRun(t, observer, "INSERT INTO "+qualified+" VALUES(0)")
-			r := nativeExplainRequest(s, "UPDATE "+qualified+" SET n=n+1", "analyze", true)
-			prepared, err := s.PrepareExplain(r)
-			if err != nil {
-				t.Fatal("native acknowledgement fixture preparation failed")
-			}
-			tap := &explainNativePacketObserver{Conn: s.work.client.Conn.Conn, target: prepared.Preview.SQL, drop: loseAcknowledgement}
-			s.work.client.Conn = packet.NewConn(tap)
-			response := s.ExecuteExplain(context.Background(), protocol.Command{Type: "explain.run", Explain: &r, PreparedExplainSQL: prepared.Preview.SQL})
-			if tap.writes.Load() != 1 {
-				t.Fatal("native Analyze target was not dispatched exactly once")
-			}
-			if loseAcknowledgement {
-				if response.Type != "error" || !response.OutcomeUnknown || response.ExplainDML == nil || response.ExplainDML.Persistence != "unknown" || response.Connected {
-					t.Fatal("lost native Analyze acknowledgement was falsely completed or retried")
-				}
-			} else if response.Type != "explain.result" || response.Explain == nil || response.Explain.DML.Persistence != "committed" {
-				t.Fatal("acknowledged native Analyze lost its applied result")
-			}
-			deadline := time.Now().Add(3 * time.Second)
-			for {
-				value := dataRun(t, observer, "SELECT n FROM "+qualified)
-				if *value.Rows[0][0] == "1" {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the actual single native write was not observed after response loss")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if strings.Contains(response.Message, qualified) {
-				t.Fatal("native transport failure disclosed SQL content")
-			}
-		})
+		}
 	}
 }

@@ -31,13 +31,14 @@ func TestMariaDBConnectionIdentityAndSessionPurposes(t *testing.T) {
 }
 
 func TestMariaDBDMLFormsAndNativeExecutionRemainExplicit(t *testing.T) {
-	support := ExplainDMLSupport{Estimated: true, EstimatedForms: []string{"update", "delete"}, Analyze: []string{"update", "delete"}, AnalyzeTargetExecution: "executes"}
-	if !support.Valid("mariadb") || !support.AllowsEstimated("update") || support.AllowsEstimated("insert") {
+	forms := []string{"insert", "update", "delete", "mysqlMultiTableUpdate", "mysqlMultiTableDelete"}
+	support := ExplainDMLSupport{Estimated: true, EstimatedForms: forms, Analyze: forms, AnalyzeTargetExecution: "executes"}
+	if !support.Valid("mariadb") || !support.AllowsEstimated("insert") || support.AllowsEstimated("dataModifyingCTE") {
 		t.Fatal("native MariaDB DML form boundary is invalid")
 	}
 	for _, changed := range []ExplainDMLSupport{
 		{Estimated: true, Analyze: []string{}, AnalyzeTargetExecution: "unavailable"},
-		{Estimated: true, EstimatedForms: []string{"insert"}, Analyze: []string{}, AnalyzeTargetExecution: "unavailable"},
+		{Estimated: true, EstimatedForms: []string{"dataModifyingCTE"}, Analyze: []string{}, AnalyzeTargetExecution: "unavailable"},
 		{Estimated: true, EstimatedForms: []string{"update", "update"}, Analyze: []string{}, AnalyzeTargetExecution: "unavailable"},
 		{Estimated: true, EstimatedForms: []string{"update"}, Analyze: []string{"update"}, AnalyzeTargetExecution: "suppresses"},
 	} {

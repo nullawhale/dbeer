@@ -336,7 +336,106 @@
       "mysqlMultiTable": true
     }
   ],
+  "mariaDBCommands": [
+    {
+      "type": "explain.run",
+      "requestId": "mariadb-plan",
+      "sessionId": "mariadb-owner",
+      "queryId": "mariadb-query",
+      "explain": {
+        "sql": "INSERT INTO fixture(id,payload) VALUES(:id,:payload)",
+        "mode": "plan",
+        "parameters": [
+          {
+            "name": "id",
+            "type": "integer",
+            "value": "9223372036854775807"
+          },
+          {
+            "name": "payload",
+            "type": "text",
+            "value": ""
+          }
+        ]
+      }
+    },
+    {
+      "type": "explain.run",
+      "requestId": "mariadb-analyze",
+      "sessionId": "mariadb-owner",
+      "queryId": "mariadb-query",
+      "explain": {
+        "sql": "INSERT INTO fixture(id,payload) VALUES(:id,:payload)",
+        "mode": "analyze",
+        "parameters": [
+          {
+            "name": "id",
+            "type": "integer",
+            "value": "9223372036854775807"
+          },
+          {
+            "name": "payload",
+            "type": "text",
+            "value": "NULL 🍺"
+          }
+        ],
+        "context": {
+          "documentId": "source",
+          "targetDocumentId": "target",
+          "rangeLocation": 0,
+          "rangeLength": 52,
+          "profileId": "mariadb-profile",
+          "sessionId": "mariadb-owner",
+          "transactionStatus": "transaction"
+        },
+        "writeIntent": {
+          "disposition": "currentSession",
+          "expectedTransactionStatus": "transaction"
+        }
+      }
+    }
+  ],
   "supports": [
+    {
+      "engine": "mariadb",
+      "dml": {
+        "estimated": true,
+        "estimatedForms": [
+          "update",
+          "delete",
+          "mysqlMultiTableUpdate",
+          "mysqlMultiTableDelete"
+        ],
+        "analyze": [
+          "update",
+          "delete",
+          "mysqlMultiTableUpdate",
+          "mysqlMultiTableDelete"
+        ],
+        "analyzeTargetExecution": "executes"
+      }
+    },
+    {
+      "engine": "mariadb",
+      "dml": {
+        "estimated": true,
+        "estimatedForms": [
+          "insert",
+          "update",
+          "delete",
+          "mysqlMultiTableUpdate",
+          "mysqlMultiTableDelete"
+        ],
+        "analyze": [
+          "insert",
+          "update",
+          "delete",
+          "mysqlMultiTableUpdate",
+          "mysqlMultiTableDelete"
+        ],
+        "analyzeTargetExecution": "executes"
+      }
+    },
     {
       "engine": "postgresql",
       "dml": {
@@ -446,6 +545,47 @@
       "persistence": "unknown",
       "transactionBefore": "transaction",
       "transactionAfter": "failedTransaction",
+      "affectedRowsUnavailableReason": "notReported",
+      "targetExecution": "unknown"
+    }
+  ],
+  "mariaDBOutcomes": [
+    {
+      "target": {
+        "statement": "insert",
+        "dataModifyingCTE": false,
+        "mysqlMultiTable": false
+      },
+      "execution": "estimated",
+      "persistence": "notExecuted",
+      "transactionBefore": "",
+      "transactionAfter": "",
+      "affectedRowsUnavailableReason": "notExecuted",
+      "targetExecution": "notExecuted"
+    },
+    {
+      "target": {
+        "statement": "insert",
+        "dataModifyingCTE": false,
+        "mysqlMultiTable": false
+      },
+      "execution": "completed",
+      "persistence": "transactionPending",
+      "transactionBefore": "transaction",
+      "transactionAfter": "transaction",
+      "affectedRowsUnavailableReason": "notReported",
+      "targetExecution": "executed"
+    },
+    {
+      "target": {
+        "statement": "insert",
+        "dataModifyingCTE": false,
+        "mysqlMultiTable": false
+      },
+      "execution": "unknown",
+      "persistence": "unknown",
+      "transactionBefore": "idle",
+      "transactionAfter": "unknown",
       "affectedRowsUnavailableReason": "notReported",
       "targetExecution": "unknown"
     }

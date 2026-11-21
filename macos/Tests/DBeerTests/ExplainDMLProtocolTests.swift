@@ -26,6 +26,19 @@ struct ExplainDMLProtocolTests {
                 #expect(request.portable.parameters == request.parameters)
             }
         }
+        for raw in try #require(fixture["mariaDBCommands"] as? [[String: Any]]) {
+            let command = try JSONDecoder().decode(BackendCommand.self, from: JSONSerialization.data(withJSONObject: raw))
+            let request = try #require(command.explain)
+            #expect(request.valid && request.parameters?.first?.value == "9223372036854775807")
+            #expect(request.parameters?.last?.value == (request.mode == .analyze ? "NULL 🍺" : ""))
+            #expect((request.writeIntent != nil) == (request.mode == .analyze))
+            #expect(request.portable.context == nil && request.portable.writeIntent == nil)
+        }
+        for raw in try #require(fixture["mariaDBOutcomes"] as? [[String: Any]]) {
+            let result = try JSONDecoder().decode(ExplainDMLResult.self, from: JSONSerialization.data(withJSONObject: raw))
+            #expect(result.target.statement == "insert" && result.valid(engine: .mariadb, mode: result.execution == "estimated" ? .plan : .analyze))
+            #expect(try JSONDecoder().decode(ExplainDMLResult.self, from: JSONEncoder().encode(result)) == result)
+        }
         for raw in try #require(fixture["outcomes"] as? [[String: Any]]) {
             let result = try JSONDecoder().decode(ExplainDMLResult.self, from: JSONSerialization.data(withJSONObject: raw))
             #expect(result.valid(engine: .postgresql, mode: result.execution == "estimated" ? .plan : .analyze))
@@ -41,6 +54,11 @@ struct ExplainDMLProtocolTests {
             let engineName = try #require(raw["engine"] as? String)
             let engine = try #require(DatabaseEngine(rawValue: engineName))
             #expect(support.valid(engine: engine))
+            if engine == .mariadb {
+                #expect(support.permitsEstimated("insert", engine: engine) == support.analyze.contains("insert"))
+                #expect(!support.permitsEstimated("dataModifyingCTE", engine: engine))
+                #expect(!support.valid(engine: .mysql))
+            }
         }
     }
     @Test func authorityRejectsNullUnknownFieldsAndStaleConditions() throws {

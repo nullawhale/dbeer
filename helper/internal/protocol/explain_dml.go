@@ -34,11 +34,15 @@ type ExplainDMLSupport struct {
 }
 
 func (s ExplainDMLSupport) Valid(engine string) bool {
-	if !s.Estimated || s.Analyze == nil || len(s.Analyze) > 4 {
+	maxForms := 4
+	if engine == "mariadb" {
+		maxForms = 5
+	}
+	if !s.Estimated || s.Analyze == nil || len(s.Analyze) > maxForms {
 		return false
 	}
 	if engine == "mariadb" {
-		if len(s.EstimatedForms) == 0 || len(s.EstimatedForms) > 4 {
+		if len(s.EstimatedForms) == 0 || len(s.EstimatedForms) > maxForms {
 			return false
 		}
 		seen := map[string]bool{}
@@ -92,7 +96,7 @@ func (s ExplainDMLSupport) Valid(engine string) bool {
 }
 
 func mariaDBDMLForm(form string) bool {
-	return form == "update" || form == "delete" || form == "mysqlMultiTableUpdate" || form == "mysqlMultiTableDelete"
+	return form == "insert" || form == "update" || form == "delete" || form == "mysqlMultiTableUpdate" || form == "mysqlMultiTableDelete"
 }
 
 func (s ExplainDMLSupport) AllowsEstimated(form string) bool {

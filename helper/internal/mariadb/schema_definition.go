@@ -490,13 +490,13 @@ func (r *mariaDefinition) indexKeys(x sc.Index) {
 		if prefix := sc.DefinitionFact(r.w, "index prefix length", key.PrefixLength); prefix != nil {
 			r.w.Write("(" + strconv.FormatInt(*prefix, 10) + ")")
 		}
-		if desc := mariaRequiredDefinitionFact(r, "index order", key.Descending); desc != nil {
-			unordered := x.Method.Value != nil && (strings.EqualFold(*x.Method.Value, "RTREE") || strings.EqualFold(*x.Method.Value, "SPATIAL") || strings.EqualFold(*x.Method.Value, "FULLTEXT"))
-			if unordered {
-				if *desc {
-					r.w.Note("Unsupported descending order on a spatial or full-text index.")
-				}
-			} else if *desc {
+		unordered := x.Method.Value != nil && (strings.EqualFold(*x.Method.Value, "RTREE") || strings.EqualFold(*x.Method.Value, "SPATIAL") || strings.EqualFold(*x.Method.Value, "FULLTEXT"))
+		if unordered {
+			if desc := sc.DefinitionFact(r.w, "index order", key.Descending); desc != nil && *desc {
+				r.w.Note("Unsupported descending order on a spatial or full-text index.")
+			}
+		} else if desc := mariaRequiredDefinitionFact(r, "index order", key.Descending); desc != nil {
+			if *desc {
 				r.w.Write(" DESC")
 			} else {
 				r.w.Write(" ASC")

@@ -1,6 +1,10 @@
 package tableedit
 
-import "testing"
+import (
+	"testing"
+
+	sc "dbeer/helper/internal/schemacompare"
+)
 
 func TestMariaDBAdvancedKindsRemainEngineScoped(t *testing.T) {
 	for _, kind := range []string{"mariaDBPartitions", "mariaDBMyISAM", "mariaDBAria", "mariaDBSystemVersioned"} {
@@ -39,6 +43,32 @@ func TestMariaDBIndexFactsUseNativeMethodAndIgnoredVisibility(t *testing.T) {
 	observed, ok := ObservedIndexDefinition("mariadb", facts)
 	if !ok || observed.Method != "btree" || observed.Visible == nil || *observed.Visible || len(observed.Terms) != 1 || observed.Terms[0].PrefixLength == nil || *observed.Terms[0].PrefixLength != 12 || observed.Terms[0].Descending == nil || !*observed.Terms[0].Descending {
 		t.Fatal("native index facts lost order, prefix or ignored state")
+	}
+}
+
+func TestMariaDBSpecializedIndexFactsAllowOnlyObservedAbsenceOfOrdering(t *testing.T) {
+	column := "value"
+	target := Target{Schema: "fixture", Table: "items"}
+	for _, tc := range []struct{ method, nativeMethod string }{{"fulltext", "FULLTEXT"}, {"spatial", "RTREE"}} {
+		facts := IndexFacts("mariadb", target, "native_index", false, IndexDefinition{Method: tc.method, Terms: []IndexTerm{{Column: &column}}})
+		facts.Method = sc.Known(tc.nativeMethod)
+		key := &facts.Keys.Items[0]
+		key.Descending, key.NullsFirst = sc.Absent[bool](), sc.Absent[bool]()
+		observed, ok := ObservedIndexDefinition("mariadb", facts)
+		if !ok || observed.Method != tc.method || observed.Terms[0].Descending != nil || observed.Terms[0].NullsFirst != nil {
+			t.Fatal("known absence of native ordering was not preserved")
+		}
+		if _, ok := ObservedIndexDefinition("mysql", facts); ok {
+			t.Fatal("MariaDB ordering evidence crossed engine boundary")
+		}
+		key.NullsFirst = sc.Unknown[bool]("orderUnknown")
+		if _, ok := ObservedIndexDefinition("mariadb", facts); ok {
+			t.Fatal("unknown ordering was treated as known absence")
+		}
+		key.NullsFirst, facts.Method = sc.Absent[bool](), sc.Known("BTREE")
+		if _, ok := ObservedIndexDefinition("mariadb", facts); ok {
+			t.Fatal("BTREE was admitted without ordering evidence")
+		}
 	}
 }
 

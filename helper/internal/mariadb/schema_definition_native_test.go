@@ -3,6 +3,7 @@ package mariadb
 import (
 	"context"
 	sc "dbeer/helper/internal/schemacompare"
+	"dbeer/helper/internal/tableedit"
 	"encoding/base64"
 	"strings"
 	"testing"
@@ -75,4 +76,23 @@ func TestMariaDBDefinitionNativeModesAndOptions(t *testing.T) {
 		t.Fatal("incomplete options falsely proved absence of a selected native policy")
 	}
 
+}
+
+func TestMariaDBDefinitionNativeSpecializedIndexOrder(t *testing.T) {
+	column := "value"
+	for _, tc := range []struct{ method, keyword string }{{"FULLTEXT", "FULLTEXT"}, {"RTREE", "SPATIAL"}} {
+		fact := tableedit.IndexFacts("mariadb", tableedit.Target{Schema: "fixture", Table: "items"}, "native_index", false,
+			tableedit.IndexDefinition{Method: tc.method, Terms: []tableedit.IndexTerm{{Column: &column}}})
+		fact.Method = sc.Known(tc.method)
+		for _, order := range []sc.Fact[bool]{sc.Absent[bool](), sc.Unknown[bool]("unknownOrder"), sc.Known(true)} {
+			fact.Keys.Items[0].Descending = order
+			r := mariaDefinition{w: &sc.DefinitionWriter{Context: context.Background()}}
+			r.index(fact)
+			definition, err := r.w.Finish()
+			knownAbsent := order.State == "known" && order.Value == nil
+			if err != nil || definition.Limited == knownAbsent || !strings.Contains(definition.SQL, tc.keyword+" KEY `native_index` (`value`)") {
+				t.Fatal("native unordered index definition lost the known-absence boundary")
+			}
+		}
+	}
 }

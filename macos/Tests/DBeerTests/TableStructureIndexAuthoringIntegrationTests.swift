@@ -13,8 +13,10 @@ struct TableStructureIndexAuthoringIntegrationTests {
     func mysqlRichIndexesUseNormalHelperAndExactConfirmation() async throws { try await exercise(.mysql) }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func mariaDBRichIndexesUseNormalHelperAndExactConfirmation() async throws { try await exercise(.mariadb) }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func mariaDBTextAndSpatialIndexesRoundTripThroughNormalEditor() async throws { try await exercise(.mariadb, specialized: true) }
 
-    private func exercise(_ engine: DatabaseEngine) async throws {
+    private func exercise(_ engine: DatabaseEngine, specialized: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let executable = env["DBEER_TEST_HELPER"].map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("build/DBeer.app/Contents/Helpers/dbeer-core")
@@ -71,9 +73,11 @@ struct TableStructureIndexAuthoringIntegrationTests {
             let profile = try #require(workspace.library.selectedConnectionId)
             let sql = workspace.newDocument(profileID: profile); cleanupDocument = sql
             let storage = engine == .mariadb ? " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" : ""
-            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INTEGER PRIMARY KEY,base INTEGER,label VARCHAR(40) NOT NULL,payload INTEGER)\(storage)")
+            let location = specialized ? ",location POINT NOT NULL" : ""
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INTEGER PRIMARY KEY,base INTEGER,label VARCHAR(40) NOT NULL,payload INTEGER\(location))\(storage)")
             try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
-            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,10,'Alpha',7)")
+            let point = specialized ? ",ST_GeomFromText('POINT(1 2)',4326)" : ""
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,10,'Alpha',7\(point))")
             try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
             let node = CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table")
             await workspace.openTableStructure(node, create: false)
@@ -81,6 +85,16 @@ struct TableStructureIndexAuthoringIntegrationTests {
             try #require(model.error == nil && model.indexAuthoringAvailable)
             let primary = try #require(model.baseline?.keys?.first { $0.kind == "primary" })
             let backing = try #require(model.baseline?.indexes?.first { $0.owner != nil })
+            if specialized {
+                try await roundTripMariaDBSpecializedIndexes(workspace, sql: sql, model: model, schema: schema, table: table,
+                    confirmation: { confirmations.last })
+                #expect(model.baseline?.keys?.contains(primary) == true && model.baseline?.indexes?.contains(backing) == true)
+                await workspace.closeTableStructure()
+                await workspace.run(sql, sql: "DROP TABLE \(mariaDBQualified)")
+                try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
+                await workspace.shutdown()
+                return
+            }
             #expect(backing.editIntent(action: "replace", engine: engine, advancedAllowed: true) == nil)
             let definition: StructureIndexDefinition
             if engine == .postgresql {
@@ -187,5 +201,54 @@ struct TableStructureIndexAuthoringIntegrationTests {
             throw error
         }
         await workspace.shutdown()
+    }
+
+    private func roundTripMariaDBSpecializedIndexes(_ workspace: ApplicationWorkspace, sql: SQLDocument,
+                                                   model: TableStructureEditorModel, schema: String, table: String,
+                                                   confirmation: () -> OperationConfirmation?) async throws {
+        let qualified = "`\(schema)`.`\(table)`"
+        let prefix = "SET STATEMENT lock_wait_timeout=5 FOR\n"
+        let selectRows = "SELECT id,label,ST_SRID(location),HEX(ST_AsBinary(location)) FROM \(qualified) ORDER BY id"
+        await workspace.run(sql, sql: selectRows)
+        let before = try #require(sql.runtime?.result?.rows)
+        #expect(before.count == 1 && before.first?.first == "1")
+        for (method, column) in [("fulltext", "label"), ("spatial", "location")] {
+            let name = "e2_" + method
+            let definition = StructureIndexDefinition(method: method, terms: [.init(column: column)])
+            model.draft = .init(columns: [], indexes: [.init(action: "add", name: name, definition: definition)], authoringVersion: 3)
+            await model.preparePreview()
+            let add = try #require(model.preview, Comment(rawValue: model.error ?? method))
+            #expect(add.sql == ["\(prefix)CREATE \(method.uppercased()) INDEX `\(name)` ON \(qualified) (`\(column)`);"])
+            await model.apply()
+            try #require(model.outcome?.state == "applied", Comment(rawValue: model.error ?? model.outcome?.steps.first?.message ?? method))
+            #expect(confirmation()?.operations.first?.structure?.digest == add.digest)
+            let acknowledged = try #require(model.outcome?.observed?.indexes?.first { $0.name == name })
+            await model.load()
+            let read = try #require(model.baseline?.indexes?.first { $0.name == name })
+            #expect(read == acknowledged && read.supported && read.owner == nil)
+            #expect(read.definition?.method == method && read.definition?.terms.map(\.column) == [column])
+            #expect(read.definition?.terms.first?.prefixLength == nil && read.definition?.terms.first?.descending == nil)
+            let statistics = "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='\(schema)' AND TABLE_NAME='\(table)' AND INDEX_NAME='\(name)'"
+            await workspace.run(sql, sql: "SELECT INDEX_TYPE,COLUMN_NAME,NON_UNIQUE \(statistics)")
+            let native = try #require(sql.runtime?.result?.rows)
+            let expectedType = method == "fulltext" ? "FULLTEXT" : "SPATIAL"
+            #expect(native == [[expectedType, column, "1"]] || method == "spatial" && native == [["RTREE", column, "1"]])
+
+            let drop = try #require(read.editIntent(action: "drop", engine: .mariadb, advancedAllowed: model.indexAuthoringAvailable))
+            model.draft = .init(columns: [], indexes: [drop], allowDestructive: true, authoringVersion: 3)
+            await model.preparePreview()
+            let remove = try #require(model.preview, Comment(rawValue: model.error ?? method))
+            #expect(remove.sql == ["\(prefix)ALTER TABLE \(qualified) DROP INDEX `\(name)`;"])
+            await model.apply()
+            try #require(model.outcome?.state == "applied", Comment(rawValue: model.error ?? model.outcome?.steps.first?.message ?? method))
+            #expect(confirmation()?.operations.first?.structure?.digest == remove.digest)
+            #expect(model.outcome?.observed?.indexes?.contains { $0.name == name } == false)
+            await model.load()
+            try #require(model.error == nil)
+            await workspace.run(sql, sql: "SELECT COUNT(*) \(statistics)")
+            #expect(sql.runtime?.result?.rows == [["0"]])
+            await workspace.run(sql, sql: selectRows)
+            #expect(sql.runtime?.result?.rows == before)
+        }
     }
 }

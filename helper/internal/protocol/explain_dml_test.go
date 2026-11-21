@@ -15,13 +15,15 @@ func TestExplainDMLSharedContract(t *testing.T) {
 		Version         int
 		Capability      string
 		Commands        []json.RawMessage
+		MariaDBCommands []json.RawMessage
 		InvalidCommands []struct {
 			ID      string
 			Command json.RawMessage
 		}
-		Outcomes      []ExplainDMLResult
-		MySQLOutcomes []ExplainDMLResult
-		Supports      []struct {
+		Outcomes        []ExplainDMLResult
+		MySQLOutcomes   []ExplainDMLResult
+		MariaDBOutcomes []ExplainDMLResult
+		Supports        []struct {
 			Engine string
 			DML    ExplainDMLSupport
 		}
@@ -33,6 +35,16 @@ func TestExplainDMLSharedContract(t *testing.T) {
 		c, err := ParseCommand(raw)
 		if err != nil || c.Explain == nil || !c.Explain.Valid() {
 			t.Fatalf("valid DML command %d rejected", i)
+		}
+	}
+	for _, raw := range f.MariaDBCommands {
+		c, err := ParseCommand(raw)
+		if err != nil || c.Explain == nil || !c.Explain.Valid() || len(c.Explain.Parameters) != 2 ||
+			c.Explain.Parameters[0].Value == nil || *c.Explain.Parameters[0].Value != "9223372036854775807" {
+			t.Fatal("MariaDB INSERT Explain lost exact bound values")
+		}
+		if (c.Explain.WriteIntent != nil) != (c.Explain.Mode == "analyze") {
+			t.Fatal("MariaDB INSERT Explain acquired incorrect write authority")
 		}
 	}
 	for _, item := range f.InvalidCommands {
@@ -52,6 +64,15 @@ func TestExplainDMLSharedContract(t *testing.T) {
 	for _, r := range f.MySQLOutcomes {
 		if !r.Valid("mysql", "analyze") {
 			t.Fatal("MySQL suppressed-target outcome rejected")
+		}
+	}
+	for _, r := range f.MariaDBOutcomes {
+		mode := "analyze"
+		if r.Execution == "estimated" {
+			mode = "plan"
+		}
+		if r.Target.Statement != "insert" || !r.Valid("mariadb", mode) {
+			t.Fatal("MariaDB INSERT result lost its distinct execution disposition")
 		}
 	}
 	for _, s := range f.Supports {

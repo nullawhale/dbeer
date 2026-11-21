@@ -13,6 +13,7 @@ func (t ExplainTarget) DML() bool { return t.Statement != "select" || t.DataModi
 // ClassifyExplainTarget admits one unwrapped SQL query or supported DML shape.
 // It deliberately does not infer writes by searching quoted/comment text.
 func ClassifyExplainTarget(engine, sql string) (ExplainTarget, bool) {
+	mariaDB := engine == "mariadb"
 	if engine == "postgresql" {
 		engine = "postgres"
 	} else if engine == "mariadb" {
@@ -36,11 +37,38 @@ func ClassifyExplainTarget(engine, sql string) (ExplainTarget, bool) {
 	if !ok {
 		return target, false
 	}
+	// MariaDB's supported release series accept WITH before SELECT and
+	// inside read subqueries. The write may not follow a leading WITH.
+	if mariaDB && ts[0].text == "WITH" && target.DML() {
+		return target, false
+	}
+	if mariaDB && target.Statement == "insert" && !mariaDBExplainInsertCTE(ts) {
+		return target, false
+	}
 	if !target.DML() {
 		return target, VisualExplainTarget(engine, sql)
 	}
 	return target, true
 }
+
+// INSERT INTO accepts a leading WITH on its SELECT source. Validate that
+// source as a read, using the same CTE-body rules as a standalone query.
+func mariaDBExplainInsertCTE(ts []token) bool {
+	for i, t := range ts[1:] {
+		if t.kind != word {
+			continue
+		}
+		switch t.text {
+		case "WITH":
+			source, ok := explainTargetTokens("mysql", ts[i+1:], 0)
+			return ok && !source.DML()
+		case "SELECT", "VALUE", "VALUES", "SET":
+			return true
+		}
+	}
+	return true
+}
+
 func explainTargetTokens(engine string, ts []token, depth int) (ExplainTarget, bool) {
 	fail := func() (ExplainTarget, bool) { return ExplainTarget{}, false }
 	if depth > 128 || len(ts) == 0 || ts[0].kind != word {

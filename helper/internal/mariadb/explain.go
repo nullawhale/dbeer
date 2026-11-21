@@ -17,9 +17,9 @@ func (s *Session) ExplainSupport() protocol.ExplainSupport {
 		return support
 	}
 	support.Modes = []string{"plan", "analyze"}
+	forms := []string{"insert", "update", "delete", "mysqlMultiTableUpdate", "mysqlMultiTableDelete"}
 	support.DML = &protocol.ExplainDMLSupport{Estimated: true,
-		EstimatedForms: []string{"update", "delete", "mysqlMultiTableUpdate", "mysqlMultiTableDelete"},
-		Analyze:        []string{"update", "delete", "mysqlMultiTableUpdate", "mysqlMultiTableDelete"}, AnalyzeTargetExecution: "executes"}
+		EstimatedForms: forms, Analyze: forms, AnalyzeTargetExecution: "executes"}
 	return support
 }
 

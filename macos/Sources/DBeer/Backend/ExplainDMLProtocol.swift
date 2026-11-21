@@ -26,14 +26,15 @@ struct ExplainDMLSupport: Codable, Sendable, Equatable {
     var analyzeTargetExecution: String
     private enum CodingKeys: String, CodingKey { case estimated, estimatedForms, analyze, analyzeTargetExecution }
     func valid(engine: DatabaseEngine) -> Bool {
-        let allowed: Set<String> = engine == .postgresql ? ["insert", "update", "delete", "dataModifyingCTE"] : engine == .mysql ? ["mysqlMultiTableUpdate", "mysqlMultiTableDelete"] : engine == .mariadb ? ["update", "delete", "mysqlMultiTableUpdate", "mysqlMultiTableDelete"] : []
+        let allowed: Set<String> = engine == .postgresql ? ["insert", "update", "delete", "dataModifyingCTE"] : engine == .mysql ? ["mysqlMultiTableUpdate", "mysqlMultiTableDelete"] : engine == .mariadb ? ["insert", "update", "delete", "mysqlMultiTableUpdate", "mysqlMultiTableDelete"] : []
+        let maxForms = engine == .mariadb ? 5 : 4
         let expected = analyze.isEmpty ? "unavailable" : [.postgresql, .mariadb].contains(engine) ? "executes" : "suppresses"
-        guard analyzeTargetExecution == expected, [.postgresql, .mysql, .mariadb, .sqlite].contains(engine), estimated, analyze.count <= 4,
+        guard analyzeTargetExecution == expected, [.postgresql, .mysql, .mariadb, .sqlite].contains(engine), estimated, analyze.count <= maxForms,
               Set(analyze).count == analyze.count, Set(analyze).isSubset(of: allowed) else { return false }
         if engine == .mariadb {
-            guard let estimatedForms, !estimatedForms.isEmpty, estimatedForms.count <= 4,
+            guard let estimatedForms, !estimatedForms.isEmpty, estimatedForms.count <= maxForms,
                   Set(estimatedForms).count == estimatedForms.count,
-                  Set(estimatedForms).isSubset(of: ["update", "delete", "mysqlMultiTableUpdate", "mysqlMultiTableDelete"]),
+                  Set(estimatedForms).isSubset(of: allowed),
                   Set(analyze).isSubset(of: Set(estimatedForms)) else { return false }
         } else if estimatedForms != nil { return false }
         return true

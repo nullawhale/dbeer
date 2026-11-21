@@ -101,7 +101,12 @@ func ObservedIndexDefinition(engine string, x sc.Index) (*IndexDefinition, bool)
 		return authoredText(x.Text)
 	}
 	for _, k := range x.Keys.Items {
-		if k.Column.State != "known" || k.Expression.State != "known" || k.Opclass.State != "known" || k.Collation.State != "known" || k.PrefixLength.State != "known" || k.Descending.Value == nil || k.NullsFirst.Value == nil || !k.Options.Complete {
+		knownOrder := k.Descending.Value != nil && k.NullsFirst.Value != nil
+		if engine == "mariadb" && (d.Method == "fulltext" || d.Method == "spatial") &&
+			k.Descending.State == "known" && k.Descending.Value == nil && k.NullsFirst.State == "known" && k.NullsFirst.Value == nil {
+			knownOrder = true
+		}
+		if k.Column.State != "known" || k.Expression.State != "known" || k.Opclass.State != "known" || k.Collation.State != "known" || k.PrefixLength.State != "known" || !knownOrder || !k.Options.Complete {
 			return nil, false
 		}
 		t := IndexTerm{PrefixLength: k.PrefixLength.Value, Options: options(k.Options)}

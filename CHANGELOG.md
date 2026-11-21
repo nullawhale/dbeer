@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep reviewed MariaDB FULLTEXT and SPATIAL definitions editable after reloading the catalog.
+
+- Add native MariaDB INSERT Estimate and reviewed Analyze with exact parameters,
+  current-session transaction evidence and one-use confirmation.
 - Extend the native MariaDB adapter with reviewed updates from eligible
   single-table SQL results, new virtual and stored generated columns, atomic creation of
   an AUTO_INCREMENT primary key, and reviewed online creation and removal of
