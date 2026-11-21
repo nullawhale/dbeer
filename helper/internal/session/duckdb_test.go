@@ -66,7 +66,7 @@ func TestDuckDBManagerRequiresEffectiveReadOnly(t *testing.T) {
 				{protocol.Command{Type: "execute", SQL: "SELECT 1; SELECT 2"}, "policy"},
 				{protocol.Command{Type: "execute", SQL: "SELECT * FROM '/synthetic/input.parquet'"}, "policy"},
 				{protocol.Command{Type: "execute", SQL: "BEGIN"}, "policy"},
-				{protocol.Command{Type: "execute", SQL: "SELECT $x", Parameters: []protocol.QueryParameter{{Name: "x", Type: "integer"}}}, "validation"},
+				{protocol.Command{Type: "execute", SQL: "SELECT :x", Parameters: []protocol.QueryParameter{{Name: "x", Type: "integer"}}}, "capability"},
 				{protocol.Command{Type: "execute", SQL: "SELECT 1", Export: &protocol.ExportRequest{Path: "/synthetic/export.csv", Format: "csv"}}, "capability"},
 				{protocol.Command{Type: "catalog", Catalog: &protocol.CatalogRequest{Kind: "schemas"}}, "capability"},
 			} {

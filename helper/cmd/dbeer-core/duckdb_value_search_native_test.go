@@ -110,6 +110,37 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	if refused := read(); refused.Type != "error" || refused.Category != "capability" || !refused.SQLNotExecuted {
 		t.Fatal("DuckDB search owner admitted raw SQL")
 	}
+	exact := "42"
+	const sqlWithParameter = "SELECT :input"
+	parameters := []protocol.QueryParameter{{Name: "input", Type: "integer", Value: &exact}}
+	operations := []protocol.OperationRequest{{Type: "execute", SQL: sqlWithParameter, Parameters: parameters}}
+	send(protocol.Command{Type: "operation.assess", RequestID: "typed-review", QueryID: "typed-review",
+		SessionID: ordinary.SessionID, Operations: operations})
+	review := read()
+	if review.Assessment == nil || review.Assessment.Authorization == "" {
+		t.Fatal("ordinary owner did not receive its typed approval")
+	}
+	send(protocol.Command{Type: "operation.assess", RequestID: "wrong-typed-review", QueryID: "wrong-typed-review",
+		SessionID: owner.SessionID, Operations: operations})
+	if refused := read(); refused.Type != "error" || refused.Category != "capability" {
+		t.Fatal("DuckDB search owner admitted typed review")
+	}
+	execute := protocol.Command{Type: "execute", RequestID: "wrong-typed-execute", QueryID: "wrong-typed-execute",
+		SessionID: owner.SessionID, SQL: sqlWithParameter, Parameters: parameters, Authorization: review.Assessment.Authorization,
+		ResultValues: protocol.NativeResultValuesFormat}
+	send(execute)
+	if refused := read(); refused.Type != "error" || refused.Category != "capability" || !refused.SQLNotExecuted || refused.SessionID != owner.SessionID {
+		t.Fatal("DuckDB search owner admitted bound SQL using the ordinary owner's approval")
+	}
+	execute.RequestID, execute.QueryID, execute.SessionID = "original-typed-execute", "original-typed-execute", ordinary.SessionID
+	send(execute)
+	if started := read(); started.Type != "query.started" || started.SessionID != ordinary.SessionID {
+		t.Fatal("original typed approval was lost across owners")
+	}
+	if reported := read(); reported.Type != "query.result" || reported.SessionID != ordinary.SessionID ||
+		len(reported.NativeValues) != 1 || len(reported.NativeValues[0]) != 1 || reported.NativeValues[0][0].Kind != "integer" {
+		t.Fatal("original owner could not complete its typed execution")
+	}
 	browse := func(id, table, column, operator string, value *string) protocol.Command {
 		return protocol.Command{Type: "catalog", RequestID: id, SessionID: owner.SessionID, QueryID: id, Stream: true,
 			ResultValues: protocol.NativeResultValuesFormat, Catalog: &protocol.CatalogRequest{

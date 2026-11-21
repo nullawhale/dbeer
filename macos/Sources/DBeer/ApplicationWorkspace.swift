@@ -1956,8 +1956,13 @@ final class ApplicationWorkspace: ObservableObject {
             let definitions = libraryBinding?.parameters ?? []
             let parameters: [QueryParameterBinding]?
             if !definitions.isEmpty {
-                guard [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine) else {
-                    throw ExecutionPolicyError(message: "Saved query parameters support PostgreSQL, MySQL, MariaDB and SQLite connections.")
+                guard [.postgresql, .mysql, .mariadb, .sqlite, .duckdb].contains(profile.engine) else {
+                    throw ExecutionPolicyError(message: "Saved query parameters are unavailable for this database engine.")
+                }
+                if profile.engine == .duckdb {
+                    guard profile.policy.readOnly, profile.duckdb?.reviewedWrites == false, export == nil, statements.count == 1 else {
+                        throw ExecutionPolicyError(message: "DuckDB query parameters require one read on a read-only connection.")
+                    }
                 }
                 guard let values = await requestQueryParameters(definitions, document: document, profile: profile) else { return }
                 try QueryParameterBinding.validate(values)
@@ -2137,6 +2142,14 @@ final class ApplicationWorkspace: ObservableObject {
                 if parameters != nil, !runtime.capabilities.contains("queryParametersV1") {
                     throw ExecutionPolicyError(message: "This connection does not support query parameters. Reconnect with the matching app and helper.")
                 }
+                if let parameters, profile.engine == .duckdb {
+                    guard let sql = statements.first?.sql, DuckDBQueryParameters.preparedSQL(sql, parameters) != nil else {
+                        throw ExecutionPolicyError(message: "Check the named DuckDB parameters and keep decimal definitions within 38 digits.")
+                    }
+                    guard await client.supportsDuckDBQueryParameters(sessionId: sessionID), runtime.sessionId == sessionID else {
+                        throw BackendRequestError.unsupportedQueryParameters
+                    }
+                }
                 let operations = statements.map { OperationRequest(type: "execute", sql: $0.sql, export: export, parameters: parameters) }
                 guard let authorization = try await authorizeOperations(operations, sessionID: sessionID,
                     profile: profile, client: client, isScript: isScript || statements.count > 1,
@@ -2305,9 +2318,9 @@ final class ApplicationWorkspace: ObservableObject {
               choice.profile.supportsExplain(draft.mode),
               pendingQueryParameterPrompt == nil, pendingExplainOptionsPrompt == nil else { return }
         if choice.profile.engine == .duckdb {
-            guard draft.definitions.isEmpty, planKind == nil, statements.count == 1, let statement = statements.first,
+            guard planKind == nil, statements.count == 1, let statement = statements.first,
                   statement.action == .plan else {
-                throw ExecutionPolicyError(message: "DuckDB Explain accepts one read statement without setup or parameters.")
+                throw ExecutionPolicyError(message: "DuckDB Explain accepts one read statement.")
             }
             let fragment = SQLExecutionFragment(kind: .statement, sourceSQL: statement.sql, range: statement.range,
                 statements: [.init(sql: statement.sql, range: statement.range)], diagnostic: nil, firstLine: statement.line, lastLine: statement.line)
@@ -2411,6 +2424,14 @@ final class ApplicationWorkspace: ObservableObject {
                 guard runtime.policy.readOnly, runtime.transactionStatus == .idle,
                       await client.supportsDuckDBExplain(sessionId: sessionID), targetValid() else {
                     throw ExecutionPolicyError(message: "DuckDB Explain is unavailable for this read-only owner.")
+                }
+                if let parameters {
+                    guard let sql = statements.first?.sql, DuckDBQueryParameters.preparedSQL(sql, parameters) != nil else {
+                        throw ExecutionPolicyError(message: "Check the named DuckDB parameters and keep decimal definitions within 38 digits.")
+                    }
+                    guard await client.supportsDuckDBExplainParameters(sessionId: sessionID), targetValid() else {
+                        throw ExecutionPolicyError(message: "This helper does not support parameterized DuckDB Explain for this connection.")
+                    }
                 }
             }
             let diagnosticOwner = ExplainDiagnosticAdmission.validOwner(support: runtime.explainSupport,
@@ -4010,7 +4031,12 @@ final class ApplicationWorkspace: ObservableObject {
                 [("Columns", "columns"), ("Keys", "keys"), ("Indexes", "indexes"), ("Constraints", "constraints"), ("Triggers", "triggers")]
             if engine == .duckdb {
                 groups = [("Columns", "columns")]
-                if node.objectKind == "table" { groups += [("Keys", "keys"), ("Foreign Keys", "foreignKeys")] }
+                if node.objectKind == "table" {
+                    groups += [("Keys", "keys"), ("Foreign Keys", "foreignKeys")]
+                    if services[node.profileID]?.capabilities.contains(DuckDBCatalogAdmission.indexCapability) == true {
+                        groups.append(("Indexes", "indexes"))
+                    }
+                }
             }
             node.children = groups.map { title, kind in
                 CatalogNode(profileID: node.profileID, name: title, kind: .detailGroup, schema: node.schema,
@@ -4607,7 +4633,11 @@ final class ApplicationWorkspace: ObservableObject {
                   metadataRequest?.cancelled != true else {
                 throw CatalogFailure(message: "The profile was disconnected while loading metadata.")
             }
-            if request.supportsMetadataPaging, self.services[profileID]?.capabilities.contains("catalogMetadataV1") == true {
+            let capabilities = self.services[profileID]?.capabilities ?? []
+            let paged = self.services[profileID]?.engine == .duckdb
+                ? DuckDBCatalogAdmission.supportsPagedMetadata(request, capabilities: capabilities)
+                : request.supportsMetadataPaging && capabilities.contains("catalogMetadataV1")
+            if paged {
                 return try await CatalogMetadataLoader.load(request, sessionID: sessionID, request: metadataRequest,
                     isCurrent: { self.services[profileID]?.sessionId == sessionID && self.services[profileID]?.connectionState == .connected },
                     onPage: onMetadataPage, send: { try await client.request($0) })

@@ -23,7 +23,7 @@ func validMetadataID(value string) bool {
 // Selectors retain the exact legacy identifier semantics. Continuations belong
 // to immutable observations and never represent offsets into a live catalog.
 type CatalogMetadataRequest struct {
-	Selectors  []CatalogRequest `json:"selectors"`
+	Selectors  []CatalogRequest `json:"selectors,omitempty"`
 	Cursor     string           `json:"cursor,omitempty"`
 	PageSize   int              `json:"pageSize,omitempty"`
 	CaptureIDs []string         `json:"captureIds,omitempty"`

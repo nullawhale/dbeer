@@ -1,0 +1,34 @@
+{
+  "version": 6,
+  "capability": "duckdbCatalogMetadataV1",
+  "batch": {
+    "type": "catalog.batch",
+    "requestId": "batch",
+    "sessionId": "original",
+    "queryId": "inventory-and-columns",
+    "catalogMetadata": {
+      "selectors": [
+        {"kind": "objects", "schema": "main", "objectKind": "table"},
+        {"kind": "columns", "schema": "main", "object": "café", "objectKind": "table"}
+      ],
+      "pageSize": 1
+    }
+  },
+  "next": {
+    "type": "catalog.page",
+    "requestId": "next",
+    "sessionId": "original",
+    "queryId": "columns-continued",
+    "catalogMetadata": {
+      "selectors": [{"kind": "columns", "schema": "main", "object": "café", "objectKind": "table"}],
+      "cursor": "opaque-original-cursor"
+    }
+  },
+  "close": {
+    "type": "catalog.close",
+    "requestId": "close",
+    "sessionId": "original",
+    "queryId": "release-original",
+    "catalogMetadata": {"captureIds": ["retained-inventory", "retained-columns"]}
+  }
+}

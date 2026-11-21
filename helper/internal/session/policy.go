@@ -113,9 +113,12 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read query, Explain request or reviewed grid update.")
 		}
 		operation := command.Operations[0]
-		if operation.Export != nil && (operation.Type != "execute" || len(operation.Parameters) != 0 ||
+		if operation.Export != nil && (operation.Type != "execute" || operation.Parameters != nil ||
 			len(sessions) == 0 || !policy.ReadOnly || !duckDBRunToFileSupported(sessions[0]) || !operation.Export.ValidForDuckDBRunToFile()) {
 			return protocol.ErrorResponse(command, "capability", "DuckDB Run to File requires its ordinary read-only owner and a new destination.")
+		}
+		if hasDuckDBParameterIntent(command) && (len(sessions) == 0 || !policy.ReadOnly || !duckDBTypedParametersSupported(sessions[0])) {
+			return rejectedCommand(command, "capability", "Typed DuckDB values require their original ordinary read-only owner.")
 		}
 		switch operation.Type {
 		case "execute":
@@ -229,7 +232,7 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 		assessment.Operations = append(assessment.Operations, item)
 		decision := policyDecision(policy, item)
 		if engine == "duckdb" && operation.Type == "execute" &&
-			(item.Kind != "read" || operation.Export != nil && len(item.Statements) != 1) {
+			(item.Kind != "read" || (operation.Parameters != nil || operation.Export != nil) && len(item.Statements) != 1) {
 			decision = "deny"
 		}
 		if (operation.Type == "tuning.validate" || operation.Type == "tuning.setting" || operation.Type == "explain.run" && (operation.Explain.Mode == "analyze" || item.Kind != "read") || operation.Type == "structure.validate") && decision == "allow" {
@@ -337,12 +340,13 @@ func (owner *owner) authorize(command protocol.Command, engine string, policy pr
 	owner.authMu.Lock()
 	defer owner.authMu.Unlock()
 	assessed := owner.assessRetainedOperation(engine, operation, policy, sessions...)
-	if policyDecision(policy, assessed) == "deny" || engine == "duckdb" && command.Type == "execute" && assessed.Kind != "read" {
+	if policyDecision(policy, assessed) == "deny" || engine == "duckdb" && command.Type == "execute" &&
+		(assessed.Kind != "read" || command.Parameters != nil && len(assessed.Statements) != 1) {
 		owner.grant = nil
 		return false
 	}
 	if command.Authorization == "" {
-		if command.Type == "tuning.validate" || command.Type == "tuning.setting" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || engine == "duckdb" && (command.Type == "changes.apply" || command.Export != nil) {
+		if command.Type == "tuning.validate" || command.Type == "tuning.setting" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || engine == "duckdb" && (command.Type == "changes.apply" || command.Export != nil || command.Parameters != nil) {
 			owner.grant = nil
 			return false
 		}

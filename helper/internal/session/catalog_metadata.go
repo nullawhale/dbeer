@@ -19,6 +19,10 @@ func (owner *owner) runCatalogMetadata(ctx context.Context, physical adapter.Ses
 		r.Connected, r.TransactionStatus = true, physical.TransactionStatus()
 		return r
 	}
+	duckDB, isDuckDB := reader.(adapter.DuckDBCatalogMetadataReader)
+	if isDuckDB && !duckDB.DuckDBCatalogMetadataFileCurrent() {
+		return protocol.ErrorResponse(command, "conflict", "The selected DuckDB file changed. Refresh after reconnecting explicitly.")
+	}
 	metadata, err := owner.metadata.Execute(ctx, reader, command)
 	if err != nil {
 		var readError *catalogmetadata.ReadError
@@ -34,7 +38,13 @@ func (owner *owner) runCatalogMetadata(ctx context.Context, physical adapter.Ses
 		}
 		r := protocol.ErrorResponse(command, category, message)
 		r.Connected, r.TransactionStatus = physical.TransactionStatus() != "unknown", physical.TransactionStatus()
+		if isDuckDB && !duckDB.DuckDBCatalogMetadataFileCurrent() {
+			r.Connected, r.TransactionStatus = false, ""
+		}
 		return r
+	}
+	if isDuckDB && !duckDB.DuckDBCatalogMetadataFileCurrent() {
+		return protocol.ErrorResponse(command, "conflict", "The selected DuckDB file changed. Refresh after reconnecting explicitly.")
 	}
 	return protocol.Response{Type: command.Type + ".result", CatalogMetadata: metadata, Connected: true, TransactionStatus: physical.TransactionStatus()}
 }

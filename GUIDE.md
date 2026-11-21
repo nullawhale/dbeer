@@ -39,7 +39,9 @@ in UTC. Times with a stored offset retain it, including offset seconds. Cast ENU
 values to `VARCHAR` for display. The grid retains up to 1,000 rows within its result
 size limits. DuckDB runs with read-only
 file access, external data reads and extension loading disabled, and no disk
-spill. The preview accepts single read statements without parameters. The
+spill. The preview accepts single read statements. Ordinary read-only tabs
+can bind typed named parameters for text, BIGINT, DECIMAL, Boolean, date,
+timestamp and SQL NULL. The parameter form is `:name`. The
 catalog lists persistent tables and views in the selected database's root schemas.
 Inspect a relation to see column metadata, keys and its definition. The data
 grid displays up to 200 rows per page. Tables with an eligible primary key can
@@ -51,6 +53,9 @@ Follow a declared foreign key from a loaded row to open matching rows on the
 same table tab and connection. Use **New Local Relationship** to map supported
 columns of the same type on two tables in the same read-only profile. Follow a
 confirmed mapping from **Local Links** in the grid or see it in the ER diagram.
+Expand **Indexes** under a stored table to see explicitly created secondary
+indexes and the database's recorded SQL definitions. On read-only profiles,
+table lists and column metadata are read in bounded pages.
 
 Open **ER Diagram** from a connected DuckDB schema or table to build a diagram
 from declared foreign keys. The table picker searches the selected schema.
@@ -58,7 +63,8 @@ Each source is bound to its saved local file and must be confirmed after a
 profile change.
 
 Use **Explain** on an ordinary read-only DuckDB query to see its estimated
-plan. **Analyze** asks for confirmation before running the query on that same
+plan, including queries with supported typed parameters. **Analyze** asks for
+confirmation before running the query with the reviewed values on that same
 tab. Its elapsed time and accumulated operator time are separate measurements.
 When DuckDB completes a query without returning an operator profile, **Raw
 Plan** shows the native response and DBeer leaves the timing fields empty.

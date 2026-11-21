@@ -140,7 +140,8 @@ enum SQLScriptParser {
                     scanQuoted(unit)
                     continue
                 }
-                if engine == .postgresql || (engine == .cassandra && matches([36, 36], at: index)), unit == 36, let tag = dollarTag(at: index) {
+                if (engine == .postgresql || engine == .duckdb || engine == .cassandra && matches([36, 36], at: index)),
+                    unit == 36, let tag = dollarTag(at: index) {
                     scanDollarQuote(tag)
                     continue
                 }
@@ -312,7 +313,7 @@ enum SQLScriptParser {
             index += 2
             var depth = 1
             while index < units.count {
-                if engine == .postgresql, matches([47, 42], at: index) { depth += 1; index += 2 }
+                if (engine == .postgresql || engine == .duckdb), matches([47, 42], at: index) { depth += 1; index += 2 }
                 else if matches([42, 47], at: index) {
                     depth -= 1
                     index += 2
@@ -327,9 +328,9 @@ enum SQLScriptParser {
         private func scanQuoted(_ quote: UInt16) {
             let start = index
             let closingQuote: UInt16 = quote == 91 ? 93 : quote
-            let postgresEscape = engine == .postgresql && quote == 39 && start > 0 && (units[start - 1] == 69 || units[start - 1] == 101) &&
+            let escapeString = (engine == .postgresql || engine == .duckdb) && quote == 39 && start > 0 && (units[start - 1] == 69 || units[start - 1] == 101) &&
                 (start < 2 || !isIdentifierPart(units[start - 2]))
-            let escapes = (engine.usesMySQLSyntax && quote != 96) || postgresEscape
+            let escapes = (engine.usesMySQLSyntax && quote != 96) || escapeString
             index += 1
             var closed = false
             while index < units.count {
@@ -366,8 +367,10 @@ enum SQLScriptParser {
             let range = NSRange(location: start, length: index - start)
             tokens.append(SQLToken(range: range, kind: .string))
             hasCode = true
-            if !closed { diagnostics.append(SQLDiagnostic(range: range,
-                message: engine == .cassandra ? "Unterminated CQL dollar-quoted value." : "Unterminated PostgreSQL dollar-quoted value.")) }
+            if !closed {
+                let dialect = engine == .cassandra ? "CQL" : engine.displayName
+                diagnostics.append(SQLDiagnostic(range: range, message: "Unterminated \(dialect) dollar-quoted value."))
+            }
         }
 
         private func finishStatement(at end: Int, delimiterLength: Int = 0) {

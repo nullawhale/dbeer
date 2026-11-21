@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -82,7 +83,8 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	owner := read()
 	if owner.Type != "connect.result" || owner.Engine != "duckdb" || owner.ExplainSupport == nil || !owner.ExplainSupport.Valid() ||
 		!slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || !slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
-		slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || owner.TransactionStatus != "idle" {
+		!slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || !slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) ||
+		owner.TransactionStatus != "idle" {
 		t.Fatal("only the exact native read-only mode should be offered")
 	}
 	makeRequest := func(sql, mode string) protocol.ExplainRequest {
@@ -131,6 +133,118 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	for i, sql := range []string{"SELECT 1; SELECT 2", "DELETE FROM unsupported", "SELECT * FROM '/synthetic/unshared.parquet'"} {
 		if refusal := assess("blocked-"+strconv.Itoa(i), makeRequest(sql, "analyze")); refusal.Type != "error" || refusal.Assessment != nil {
 			t.Fatal("unsafe target acquired an Analyze review")
+		}
+	}
+	parameter := func(name, kind, value string) protocol.QueryParameter {
+		return protocol.QueryParameter{Name: name, Type: kind, Value: &value}
+	}
+	const exactRead = "SELECT :id AS big, :label AS text, :decision AS ok, :amount AS amount, :day AS day, :at AS moment, :nothing AS nil_value, :id AS repeated"
+	parameters := []protocol.QueryParameter{
+		parameter("decision", "boolean", "false"),
+		parameter("label", "text", "é '' :not_sql"),
+		parameter("id", "integer", "9223372036854775807"),
+		parameter("amount", "decimal", "-9223372036854771.5807000000000000000000"),
+		parameter("day", "date", "0001-01-01"),
+		parameter("at", "timestamp", "9999-12-31 23:59:59.123456"),
+		{Name: "nothing", Type: "integer"},
+	}
+	assessRead := func(id, sql string, values []protocol.QueryParameter) protocol.Response {
+		send(protocol.Command{Type: "operation.assess", RequestID: "assess-" + id, QueryID: "review-" + id, SessionID: owner.SessionID,
+			Operations: []protocol.OperationRequest{{Type: "execute", SQL: sql, Parameters: values}}})
+		return read()
+	}
+	executeRead := func(id, sql, grant string, values []protocol.QueryParameter) {
+		send(protocol.Command{Type: "execute", RequestID: id, QueryID: "query-" + id, SessionID: owner.SessionID,
+			SQL: sql, Parameters: values, Authorization: grant, ResultValues: protocol.NativeResultValuesFormat})
+	}
+	mustRefuse := func(reply protocol.Response) {
+		t.Helper()
+		if reply.Type != "error" || !reply.SQLNotExecuted {
+			t.Fatal("an unapproved bound operation dispatched", reply.Type, reply.Category)
+		}
+	}
+	executeRead("no-grant", exactRead, "", parameters)
+	mustRefuse(read())
+	for _, scope := range []string{"value", "type", "null", "sql", "unused", "original"} {
+		frozen := append(slices.Clone(parameters), parameter("unused", "text", "retained"))
+		approved := assessRead(scope, exactRead, frozen)
+		if approved.Assessment == nil || approved.Assessment.Authorization == "" || approved.Assessment.Decision != "allow" ||
+			len(approved.Assessment.Operations) != 1 || len(approved.Assessment.Operations[0].Statements) != 1 ||
+			approved.Assessment.Operations[0].Statements[0].End != len(exactRead) {
+			t.Fatal("bound review did not authorize one exact source range", approved.Category)
+		}
+		query := exactRead
+		switch scope {
+		case "value":
+			frozen[0] = parameter("decision", "boolean", "true")
+		case "type":
+			frozen[0].Type = "text"
+		case "null":
+			frozen[0].Value = nil
+		case "sql":
+			query += " "
+		case "unused":
+			frozen[len(frozen)-1] = parameter("unused", "text", "edited")
+		}
+		executeRead(scope, query, approved.Assessment.Authorization, frozen)
+		if scope != "original" {
+			mustRefuse(read())
+			continue
+		}
+		started, terminal := read(), read()
+		if started.Type != "query.started" || terminal.Type != "query.result" || terminal.SessionID != owner.SessionID || terminal.TransactionStatus != "idle" ||
+			len(terminal.NativeValues) != 1 || len(terminal.NativeValues[0]) != 8 || len(terminal.Rows) != 1 {
+			t.Fatal("exact parameter values lost their owner or typed row", terminal.Type, terminal.Category, terminal.TransactionStatus, len(terminal.NativeValues), len(terminal.Rows))
+		}
+		wantTypes := []string{"BIGINT", "VARCHAR", "BOOLEAN", "DECIMAL(38,22)", "DATE", "TIMESTAMP", "BIGINT", "BIGINT"}
+		want := []string{"9223372036854775807", "é '' :not_sql", "false", "-9223372036854771.5807000000000000000000",
+			"0001-01-01", "9999-12-31 23:59:59.123456", "", "9223372036854775807"}
+		for i, value := range terminal.NativeValues[0] {
+			if value.Engine != "duckdb" || value.NativeType != wantTypes[i] || i == 6 && (value.Kind != "null" || terminal.Rows[0][i] != nil) ||
+				i != 6 && (terminal.Rows[0][i] == nil || *terminal.Rows[0][i] != want[i]) {
+				t.Fatal("typed bound value drifted", i, value.NativeType, value.Kind)
+			}
+		}
+		executeRead("used-grant", query, approved.Assessment.Authorization, frozen)
+		mustRefuse(read())
+	}
+	for _, sql := range []string{"SELECT :id, $1", "SELECT :id, ?", "SELECT :id; SELECT 2", "SELECT read_text(:label)"} {
+		result := assessRead("invalid-"+strconv.Itoa(len(sql)), sql, parameters)
+		if result.Assessment != nil && result.Assessment.Decision != "deny" {
+			t.Fatal("unscoped parameterized SQL acquired a review", result.Category)
+		}
+	}
+	const boundPlan = "SELECT i % 3 AS k, count(*) FROM range(1000) AS source(i) WHERE i < :limit GROUP BY k ORDER BY k"
+	for _, mode := range []string{"plan", "analyze"} {
+		request := makeRequest(boundPlan, mode)
+		request.Parameters = []protocol.QueryParameter{parameter("limit", "integer", "47")}
+		approved := assess("bound-"+mode, request)
+		wantDecision := "allow"
+		if mode == "analyze" {
+			wantDecision = "confirm"
+		}
+		if approved.Assessment == nil || approved.Assessment.Decision != wantDecision || approved.Assessment.Authorization == "" ||
+			!strings.Contains(approved.Assessment.Operations[0].Explain.SQL, "i < CAST($1 AS BIGINT)") ||
+			strings.Contains(approved.Assessment.Operations[0].Explain.SQL, "47") {
+			t.Fatal("typed Explain review changed wrapper or interpolated its value", mode, approved.Category)
+		}
+		bound := protocol.Command{Type: "explain.run", RequestID: "bound-" + mode, QueryID: "bound-query-" + mode, SessionID: owner.SessionID,
+			Explain: &request, Authorization: approved.Assessment.Authorization}
+		request.Parameters[0] = parameter("limit", "integer", "48")
+		send(bound)
+		mustRefuse(read())
+		request.Parameters[0] = parameter("limit", "integer", "47")
+		review := assess("bound-confirmed-"+mode, request)
+		if review.Assessment == nil || review.Assessment.Authorization == "" {
+			t.Fatal("could not independently review the original SQL and value again")
+		}
+		bound.Authorization = review.Assessment.Authorization
+		bound.RequestID, bound.QueryID = "bound-exact-"+mode, "bound-exact-query-"+mode
+		send(bound)
+		started, terminal := read(), read()
+		if started.Type != "query.started" || terminal.Type != "explain.result" || terminal.SessionID != owner.SessionID ||
+			terminal.Explain == nil || terminal.Explain.Mode != mode || terminal.Explain.Status != "tree" || !terminal.SQLCompleted {
+			t.Fatal("native bound Explain did not complete with the selected shape", mode, terminal.Type, terminal.Category)
 		}
 	}
 	const longSQL = "SELECT sum(a.i*b.i) FROM range(150000) a(i), range(150000) b(i)"
@@ -195,6 +309,14 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		}
 		if !slices.Contains(owner.Capabilities, scopeCapability) {
 			t.Fatal("the owner scope was lost while adding Explain")
+		}
+		if slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) ||
+			assessRead("bound-scoped-"+scope, exactRead, parameters).Category != "capability" {
+			t.Fatal("a nonordinary owner acquired a typed query review")
+		}
+		executeRead("bound-direct-"+scope, exactRead, "unexpected", parameters)
+		if refusal := read(); refusal.Category != "capability" || !refusal.SQLNotExecuted {
+			t.Fatal("a nonordinary owner executed a typed query")
 		}
 		request := makeRequest(query, "analyze")
 		if refusal := assess("scoped-"+scope, request); refusal.Type != "error" || refusal.Category != "capability" || refusal.Assessment != nil {

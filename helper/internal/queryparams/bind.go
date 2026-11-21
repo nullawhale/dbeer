@@ -11,7 +11,7 @@ import (
 )
 
 var ErrInvalid = errors.New("Invalid query parameters or ambiguous parameter syntax.")
-var ErrUnsupported = errors.New("Query parameters are available only for PostgreSQL, MySQL, MariaDB and SQLite.")
+var ErrUnsupported = errors.New("Query parameters are available only for PostgreSQL, MySQL, MariaDB, SQLite and DuckDB.")
 
 type Bound struct {
 	SQL string
@@ -39,7 +39,7 @@ func bind(engine, sql string, parameters []protocol.QueryParameter, generic bool
 	if engine == "" {
 		engine = "postgresql"
 	}
-	if engine != "postgresql" && engine != "mysql" && engine != "mariadb" && engine != "sqlite" {
+	if engine != "postgresql" && engine != "mysql" && engine != "mariadb" && engine != "sqlite" && engine != "duckdb" {
 		if parameters != nil {
 			return Bound{}, ErrUnsupported
 		}
@@ -49,6 +49,19 @@ func bind(engine, sql string, parameters []protocol.QueryParameter, generic bool
 	// array slice bounds. Only opt in to placeholder syntax with definitions.
 	if len(parameters) == 0 {
 		return Bound{SQL: sql, AssessmentSQL: sql}, nil
+	}
+	if engine == "duckdb" {
+		if len(sql) > 1<<20 {
+			return Bound{}, ErrInvalid
+		}
+		for _, parameter := range parameters {
+			if parameter.Type == "decimal" && parameter.Value != nil {
+				precision, _ := decimalShape(*parameter.Value)
+				if precision > 38 {
+					return Bound{}, ErrInvalid
+				}
+			}
+		}
 	}
 	if engine == "mysql" || engine == "mariadb" {
 		maximumScale := 30
@@ -67,6 +80,9 @@ func bind(engine, sql string, parameters []protocol.QueryParameter, generic bool
 	bound, err := scan(engine, sql, parameters, false, generic)
 	if err != nil {
 		return Bound{}, err
+	}
+	if engine == "duckdb" && len(bound.SQL) > 1<<20 {
+		return Bound{}, ErrInvalid
 	}
 	// Session SQL modes may alter backslash quoting. Accept only when both
 	// interpretations locate identical placeholders; explicit PG E strings
@@ -101,7 +117,7 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 		}
 		if c == '\'' || c == '"' || c == '`' && (engine == "mysql" || engine == "mariadb" || engine == "sqlite") {
 			quote, escape := c, escapes && c != '`'
-			if engine == "postgresql" && c == '\'' && i > 0 && (sql[i-1] == 'e' || sql[i-1] == 'E') && (i == 1 || !identifier(sql[i-2])) {
+			if (engine == "postgresql" || engine == "duckdb") && c == '\'' && i > 0 && (sql[i-1] == 'e' || sql[i-1] == 'E') && (i == 1 || !identifier(sql[i-2])) {
 				escape = true
 			}
 			i++
@@ -127,7 +143,7 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 			}
 			continue
 		}
-		if strings.HasPrefix(sql[i:], "--") && (engine == "postgresql" || engine == "sqlite" || i+2 == len(sql) || sql[i+2] <= ' ') || c == '#' && (engine == "mysql" || engine == "mariadb") {
+		if strings.HasPrefix(sql[i:], "--") && (engine == "postgresql" || engine == "duckdb" || engine == "sqlite" || i+2 == len(sql) || sql[i+2] <= ' ') || c == '#' && (engine == "mysql" || engine == "mariadb") {
 			for i < len(sql) && sql[i] != '\n' && sql[i] != '\r' {
 				i++
 			}
@@ -140,7 +156,7 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 			depth := 1
 			i += 2
 			for i < len(sql) && depth > 0 {
-				if engine == "postgresql" && strings.HasPrefix(sql[i:], "/*") {
+				if (engine == "postgresql" || engine == "duckdb") && strings.HasPrefix(sql[i:], "/*") {
 					depth++
 					i += 2
 				} else if strings.HasPrefix(sql[i:], "*/") {
@@ -155,7 +171,7 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 			}
 			continue
 		}
-		if c == '$' && engine == "postgresql" && (i == 0 || !identifier(sql[i-1])) {
+		if c == '$' && (engine == "postgresql" || engine == "duckdb") && (i == 0 || !identifier(sql[i-1])) {
 			j := i + 1
 			if j < len(sql) && sql[j] >= '0' && sql[j] <= '9' && len(parameters) > 0 {
 				return Bound{}, ErrInvalid
@@ -176,6 +192,11 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 				i = j + 1 + end + len(delimiter)
 				continue
 			}
+		}
+		// A DuckDB slot must come from a declared :name. Native positional
+		// or named slots could otherwise share an index with the generated SQL.
+		if engine == "duckdb" && (c == '?' || c == '$') {
+			return Bound{}, ErrInvalid
 		}
 		if c == '?' && (engine == "mysql" || engine == "mariadb" || engine == "sqlite") && len(parameters) > 0 {
 			return Bound{}, ErrInvalid
@@ -206,19 +227,23 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 				output.WriteString(sql[last:i])
 				assessment.WriteString(sql[last:i])
 				assessment.WriteString(strings.Repeat("0", j-i))
-				if engine == "postgresql" {
+				if engine == "postgresql" || engine == "duckdb" {
 					index := used[name]
 					if index == 0 {
 						bound.Parameters = append(bound.Parameters, p)
 						index = len(bound.Parameters)
 						used[name] = index
 					}
-					if generic {
+					if engine == "duckdb" {
+						output.WriteString("CAST(")
+					} else if generic {
 						output.WriteByte('(')
 					}
 					output.WriteByte('$')
 					output.WriteString(strconv.Itoa(index))
-					if generic {
+					if engine == "duckdb" {
+						output.WriteString(" AS " + duckDBParameterType(p) + ")")
+					} else if generic {
 						output.WriteString("::pg_catalog." + map[string]string{"text": "text", "integer": "int8", "decimal": "numeric", "boolean": "bool", "date": "date", "timestamp": "timestamp"}[p.Type] + ")")
 					}
 				} else {
@@ -270,3 +295,29 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 
 func asciiStart(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
 func identifier(c byte) bool { return asciiStart(c) || c >= '0' && c <= '9' || c == '$' || c >= 128 }
+
+func decimalShape(value string) (precision, scale int) {
+	integer, fraction, _ := strings.Cut(strings.TrimLeft(value, "+-"), ".")
+	return len(integer) + len(fraction), len(fraction)
+}
+
+func duckDBParameterType(parameter protocol.QueryParameter) string {
+	switch parameter.Type {
+	case "integer":
+		return "BIGINT"
+	case "boolean":
+		return "BOOLEAN"
+	case "date":
+		return "DATE"
+	case "timestamp":
+		return "TIMESTAMP"
+	case "decimal":
+		precision, scale := 38, 0
+		if parameter.Value != nil {
+			precision, scale = decimalShape(*parameter.Value)
+		}
+		return "DECIMAL(" + strconv.Itoa(precision) + "," + strconv.Itoa(scale) + ")"
+	default:
+		return "VARCHAR"
+	}
+}

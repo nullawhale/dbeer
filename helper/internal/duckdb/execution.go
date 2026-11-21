@@ -38,6 +38,9 @@ func (s *Session) Execute(ctx context.Context, c protocol.Command) protocol.Resp
 }
 
 func (s *Session) ExecuteWithSink(ctx context.Context, c protocol.Command, sink adapter.ResultSink) protocol.Response {
+	if c.Parameters != nil && (!s.SupportsDuckDBTypedParameters() || c.Export != nil || c.Authorization == "") {
+		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
+	}
 	return s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
 		return s.executeRead(ctx, c, sink)
 	})
@@ -48,12 +51,15 @@ func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adap
 		s.Close()
 		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), false)
 	}
-	if s.valueSearch || c.Type != "execute" || len(c.Parameters) != 0 || c.Export != nil &&
+	if s.valueSearch || c.Type != "execute" || c.Export != nil &&
 		(!s.SupportsDuckDBRunToFile() || !c.Export.ValidForDuckDBRunToFile() ||
 			c.ResultValues != protocol.NativeResultValuesFormat || sink == nil || c.Authorization == "") {
 		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
 	}
 	return s.collectRead(ctx, c, sink, func(callbacks rawReadCallbacks) (rawReadReceipt, error) {
+		if c.Parameters != nil {
+			return runRawTypedRead(ctx, s.conn, c.SQL, c.Parameters, callbacks)
+		}
 		return runRawRead(ctx, s.conn, c.SQL, callbacks)
 	})
 }

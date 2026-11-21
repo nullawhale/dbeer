@@ -111,6 +111,7 @@ actor BackendClient {
     private var duckDBReviewedRowsSupported = false
     private var duckDBAgentFileIdentitySupported = false
     private var duckDBCatalogCapabilities: Set<String> = []
+    private var duckDBCatalogMetadataSupported = false
     private var duckDBExplainSupported = false
     private var sessionDuckDBExplainSupport: [String: ExplainSupport] = [:]
     private var duckDBRunToFileSupported = false
@@ -989,8 +990,18 @@ actor BackendClient {
     func supportsDuckDBExplain(sessionId: String) -> Bool {
         duckDBExplainSupported && sessionDuckDBExplainSupport[sessionId] != nil && sessionTuningTransaction[sessionId] == .idle
     }
+    func supportsDuckDBExplainParameters(sessionId: String) -> Bool {
+        explainParametersSupported && supportsDuckDBQueryParameters(sessionId: sessionId) &&
+            supportsDuckDBExplain(sessionId: sessionId) &&
+            sessionCapabilities[sessionId]?.contains(DuckDBQueryParameters.explainCapability) == true
+    }
     func supportsEngineDiagnostics() -> Bool { engineDiagnosticsSupported }
     func supportsQueryParameters() -> Bool { queryParametersSupported }
+    func supportsDuckDBQueryParameters(sessionId: String) -> Bool {
+        let capabilities = sessionCapabilities[sessionId] ?? []
+        return queryParametersSupported && sessionEngines[sessionId] == .duckdb && sessionTuningTransaction[sessionId] == .idle &&
+            capabilities.isSuperset(of: [duckDBReadOnlyCapability, DuckDBQueryParameters.queryCapability])
+    }
     func supportsTableImport() -> Bool { tableImportSupported }
     func supportsSessionMonitor() -> Bool { sessionMonitorSupported }
     func supportsSchemaObservation() -> Bool { schemaObservationSupported }
@@ -1138,7 +1149,16 @@ actor BackendClient {
         if command.type == "monitor.schema" {
             guard schemaObservationSupported, command.validSchemaObservationCommand else { throw BackendRequestError.invalidCommand }
         } else if command.schemaObservation != nil { throw BackendRequestError.invalidCommand }
-        if ["catalog.page", "catalog.batch", "catalog.close"].contains(command.type) {
+        let isCatalogMetadata = ["catalog.page", "catalog.batch", "catalog.close"].contains(command.type)
+        if isCatalogMetadata {
+            if let session = command.sessionId, sessionEngines[session] == .duckdb {
+                let capabilities = sessionCapabilities[session] ?? []
+                guard duckDBCatalogMetadataSupported, capabilities.contains(DuckDBCatalogAdmission.metadataCapability),
+                      capabilities.contains("catalogMetadataV1"),
+                      command.catalogMetadata?.selectors.allSatisfy({
+                          DuckDBCatalogAdmission.supportsPagedMetadata($0, capabilities: capabilities)
+                      }) == true else { throw BackendRequestError.invalidCommand }
+            }
             guard command.catalogMetadata?.valid(for: command.type) == true,
                   command.sessionId.map(BackendMessage.validID) == true, command.queryId.map(BackendMessage.validID) == true,
                   command.catalog == nil, command.sql == nil, command.connection == nil, command.stream == nil,
@@ -1210,6 +1230,13 @@ actor BackendClient {
         }
         if let parameters = command.parameters {
             guard queryParametersSupported else { throw BackendRequestError.unsupportedQueryParameters }
+            if let session = command.sessionId, sessionEngines[session] == .duckdb {
+                guard supportsDuckDBQueryParameters(sessionId: session), command.export == nil,
+                      command.authorization.map(BackendMessage.validID) == true,
+                      let sql = command.sql, DuckDBQueryParameters.preparedSQL(sql, parameters) != nil else {
+                    throw BackendRequestError.invalidCommand
+                }
+            }
             guard command.type == "execute", command.catalog == nil, command.changes == nil,
                   command.explain == nil, command.structure == nil else { throw BackendRequestError.invalidCommand }
             do { try QueryParameterBinding.validate(parameters) }
@@ -1294,6 +1321,13 @@ actor BackendClient {
             }
             if let parameters = operation.parameters {
                 guard queryParametersSupported else { throw BackendRequestError.unsupportedQueryParameters }
+                if let session = command.sessionId, sessionEngines[session] == .duckdb {
+                    guard supportsDuckDBQueryParameters(sessionId: session), command.operations?.count == 1,
+                          let sql = operation.sql, operation == .init(type: "execute", sql: sql, parameters: parameters),
+                          DuckDBQueryParameters.preparedSQL(sql, parameters) != nil else {
+                        throw BackendRequestError.invalidCommand
+                    }
+                }
                 guard command.type == "operation.assess", operation.type == "execute",
                       operation.changes == nil, operation.explain == nil, operation.structure == nil else {
                     throw BackendRequestError.invalidCommand
@@ -1308,6 +1342,7 @@ actor BackendClient {
                   explain.context.map({ $0.sessionId == session }) ?? true else { throw BackendRequestError.invalidCommand }
             if sessionEngines[session] == .duckdb {
                 guard supportsDuckDBExplain(sessionId: session), DuckDBExplainAdmission.accepts(explain, sessionID: session),
+                      explain.parameters == nil || supportsDuckDBExplainParameters(sessionId: session),
                       command.type == "explain.run" && command.authorization.map(BackendMessage.validID) == true ||
                         command.type == "operation.assess" && command.operations?.count == 1 && command.operations?.first?.type == "explain.run" else {
                     throw BackendRequestError.invalidCommand
@@ -1548,7 +1583,7 @@ actor BackendClient {
                   command.operations == nil, command.authorization == nil, command.sequence == nil,
                   command.sshTrust == nil, command.insert == nil else { throw BackendRequestError.invalidCommand }
         } else if command.comparison != nil { throw BackendRequestError.invalidCommand }
-        if let session = command.sessionId, sessionEngines[session] == .duckdb,
+        if let session = command.sessionId, sessionEngines[session] == .duckdb, !isCatalogMetadata,
            command.type == "catalog" || command.type.hasPrefix("catalog.") {
             guard command.type == "catalog", let request = command.catalog,
                   DuckDBCatalogAdmission.admits(request, capabilities: sessionCapabilities[session] ?? []) else {
@@ -1797,7 +1832,19 @@ actor BackendClient {
                 capabilities == DuckDBValueSearchAdmission.ownerCapabilities && reply.transactionStatus == .idle &&
                 reply.explainSupport == nil && DuckDBCatalogAdmission.capabilities.isSubset(of: duckDBCatalogCapabilities)
         }
+        let boundQueries = capabilities.contains(DuckDBQueryParameters.queryCapability)
+        let boundPlans = capabilities.contains(DuckDBQueryParameters.explainCapability)
+        let ordinaryReadOnly = !reviewedWrites && !expectsAgentIdentity && connection?.sessionPurpose == nil &&
+            connection?.policy.readOnly == true && reply.transactionStatus == .idle
+        let pagedCatalog = capabilities.contains(DuckDBCatalogAdmission.metadataCapability)
         return !capabilities.contains(DuckDBValueSearchAdmission.capability) &&
+            (!boundQueries || queryParametersSupported && ordinaryReadOnly) &&
+            (!boundPlans || boundQueries && explains && explainParametersSupported) &&
+            pagedCatalog == capabilities.contains("catalogMetadataV1") &&
+            (!pagedCatalog || duckDBCatalogMetadataSupported && ordinaryReadOnly &&
+                capabilities.contains(DuckDBCatalogAdmission.catalogCapability)) &&
+            (!capabilities.contains(DuckDBCatalogAdmission.indexCapability) || !expectsAgentIdentity &&
+                connection?.sessionPurpose == nil && capabilities.contains(DuckDBCatalogAdmission.catalogCapability)) &&
             (!creates || duckDBStructureCreateSupported && reviewedWrites && !expectsAgentIdentity) &&
             capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
@@ -1818,7 +1865,7 @@ actor BackendClient {
             (!explains || (duckDBExplainSupported && !reviewedWrites && !expectsAgentIdentity &&
                 connection?.sessionPurpose == nil && connection?.policy.readOnly == true && reply.transactionStatus == .idle &&
                 reply.explainSupport?.engine == .duckdb && reply.explainSupport?.valid == true)) &&
-            capabilities.intersection(DuckDBCatalogAdmission.capabilities).isSubset(of: duckDBCatalogCapabilities)
+            capabilities.intersection(DuckDBCatalogAdmission.negotiatedCapabilities).isSubset(of: duckDBCatalogCapabilities)
     }
 
     @inline(never)
@@ -2034,6 +2081,7 @@ actor BackendClient {
             if command.sessionId.flatMap({ sessionEngines[$0] }) == .duckdb || result.support.engine == .duckdb {
                 guard let session = command.sessionId, let request = command.explain,
                       supportsDuckDBExplain(sessionId: session), DuckDBExplainAdmission.accepts(request, sessionID: session),
+                      request.parameters == nil || supportsDuckDBExplainParameters(sessionId: session),
                       sessionDuckDBExplainSupport[session] == result.support, reply.transactionStatus == .idle,
                       reply.connected == true, result.format == "json", result.options == nil, result.dml == nil else {
                     throw BackendTransportError(.invalidMessage)
@@ -2067,6 +2115,7 @@ actor BackendClient {
             if let session = command.sessionId, sessionEngines[session] == .duckdb,
                let request = operations.first?.explain {
                 guard operations.count == 1, supportsDuckDBExplain(sessionId: session),
+                      request.parameters == nil || supportsDuckDBExplainParameters(sessionId: session),
                       let owner = sessionDuckDBExplainSupport[session], DuckDBExplainAdmission.accepts(assessment, request: request, owner: owner) else {
                     throw BackendTransportError(.invalidMessage)
                 }
@@ -2117,7 +2166,8 @@ actor BackendClient {
             duckDBStructureCreateSupported = reply.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true
             duckDBReviewedRowsSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
-            duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.capabilities)
+            duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.negotiatedCapabilities)
+            duckDBCatalogMetadataSupported = reply.capabilities?.contains(DuckDBCatalogAdmission.metadataCapability) == true
             duckDBExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true
             duckDBRunToFileSupported = reply.capabilities?.contains(DuckDBRunToFileAdmission.capability) == true
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
@@ -2450,8 +2500,12 @@ actor BackendClient {
         if let metadata = reply.catalogMetadata {
             guard request.started, let selectors = command.catalogMetadata?.selectors else { throw BackendTransportError(.invalidMessage) }
             if command.type != "catalog.close" {
+                let duckDB = command.sessionId.flatMap { sessionEngines[$0] } == .duckdb
                 guard metadata.collections.count == selectors.count,
-                      zip(metadata.collections, selectors).allSatisfy({ $0.selector.normalizedMetadataSelector == $1.normalizedMetadataSelector }) else {
+                      zip(metadata.collections, selectors).allSatisfy({
+                          duckDB ? DuckDBCatalogAdmission.sameMetadataSelector($0.selector, $1) :
+                              $0.selector.normalizedMetadataSelector == $1.normalizedMetadataSelector
+                      }) else {
                     throw BackendTransportError(.invalidMessage)
                 }
             }

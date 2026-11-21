@@ -23,6 +23,10 @@ struct DuckDBValueSearchTests {
         untyped.resultValues = nil
         #expect(!DuckDBValueSearchAdmission.admits(untyped))
         #expect(!DuckDBValueSearchAdmission.admits(.execute(sessionId: "owner", sql: "SELECT 1")))
+        let bindings = [QueryParameterBinding(name: "input", type: .integer, value: "42")]
+        #expect(!DuckDBValueSearchAdmission.admits(.execute(sessionId: "owner", sql: "SELECT :input", parameters: bindings)))
+        #expect(!DuckDBValueSearchAdmission.admits(.assess(sessionId: "owner",
+            operations: [.init(type: "execute", sql: "SELECT :input", parameters: bindings)])))
         let predicate = try #require(fixture.browse.catalog?.filterExpression)
         #expect(DuckDBValueSearchAdmission.count(fixture.result, column: "payload", nativeType: "BLOB", predicate: predicate) == 1)
         var altered = fixture.result

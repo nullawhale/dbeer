@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	errRawAdmission   = errors.New("DuckDB accepts one read-only statement without parameters.")
+	errRawAdmission   = errors.New("DuckDB requires one supported read-only statement with any typed values bound to the original owner.")
 	errRawPrepare     = errors.New("DuckDB could not prepare the read.")
 	errRawNative      = errors.New("DuckDB reported a native read failure.")
 	errRawInterrupted = errors.New("DuckDB interrupted the native read.")
@@ -185,6 +185,13 @@ func runRawRead(ctx context.Context, conn db.Connection, sql string, callbacks r
 // Internal catalog readers use fixed single SELECTs with bound values. Both
 // callers still pass the native single-statement and prepared SELECT checks.
 func runRawSelect(ctx context.Context, conn db.Connection, sql string, args []any, callbacks rawReadCallbacks) (rawReadReceipt, error) {
+	return runRawBoundSelect(ctx, conn, sql, callbacks, func(stmt db.PreparedStatement) bool {
+		return db.NParams(stmt) == db.IdxT(len(args)) && bindRawSelect(stmt, args)
+	})
+}
+
+func runRawBoundSelect(ctx context.Context, conn db.Connection, sql string, callbacks rawReadCallbacks,
+	bind func(db.PreparedStatement) bool) (rawReadReceipt, error) {
 	var receipt rawReadReceipt
 	if err := ctx.Err(); err != nil {
 		return receipt, err
@@ -222,7 +229,7 @@ func runRawSelect(ctx context.Context, conn db.Connection, sql string, args []an
 	if err := ctx.Err(); err != nil {
 		return receipt, err
 	}
-	if db.PreparedStatementType(stmt) != db.StatementTypeSelect || db.NParams(stmt) != db.IdxT(len(args)) || !bindRawSelect(stmt, args) {
+	if db.PreparedStatementType(stmt) != db.StatementTypeSelect || !bind(stmt) {
 		return receipt, errRawAdmission
 	}
 	columns, shapes, err := rawColumns(stmt)

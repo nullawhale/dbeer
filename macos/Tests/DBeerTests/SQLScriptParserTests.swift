@@ -94,6 +94,22 @@ struct SQLScriptParserTests {
         }
     }
 
+    @Test func duckDBBoundQueryKeepsNativeLiteralAndNestedCommentBoundaries() {
+        let statement = #"""
+        SELECT $tag$é; :ignored$tag$ AS quoted, E'quote\'; :ignored' AS escaped,
+        /* outer /* :ignored; */ still ignored; */ :value AS bound_x
+        """#
+        let source = statement + ";\nSELECT 2;"
+        let parsed = SQLScriptParser.parse(source, engine: .duckdb)
+        #expect(parsed.diagnostics.isEmpty)
+        #expect(parsed.statements.map(\.sql) == [statement, "SELECT 2"])
+        #expect(parsed.statements.first?.range == NSRange(location: 0, length: statement.utf16.count))
+        let caret = (source as NSString).range(of: "still ignored").location
+        #expect(parsed.statement(atUTF16: caret)?.sql == statement)
+        let unterminated = SQLScriptParser.parse("SELECT $tag$unclosed;", engine: .duckdb)
+        #expect(unterminated.diagnostics.first?.message == "Unterminated DuckDB dollar-quoted value.")
+    }
+
     @Test func mysqlDelimiterProceduresTriggersAndQuotedDelimitersSplitIntoServerCommands() {
         let sql = #"""
         DELIMITER $$

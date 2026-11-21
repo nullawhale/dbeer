@@ -83,8 +83,8 @@ func TestDuckDBFramedFilteredBrowseIsScopedRead(t *testing.T) {
 	send(protocol.Command{Type: "connect", RequestID: "connect", Connection: &protocol.Connection{Engine: "duckdb", SSLMode: "disable", DuckDB: &protocol.DuckDBSettings{Path: path}}})
 	owner := read()
 	if owner.Type != "connect.result" || !slices.Contains(owner.Capabilities, protocol.DuckDBBrowseFiltersCapability) ||
-		!slices.Contains(owner.Capabilities, protocol.BrowseFilterTreeCapability) || slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) {
-		t.Fatal("exact native Browse capability drifted into generic parameter admission")
+		!slices.Contains(owner.Capabilities, protocol.BrowseFilterTreeCapability) {
+		t.Fatal("exact native Browse capability was lost")
 	}
 	wantText, wantBytes := "NULL", "AP8="
 	expression := protocol.CatalogFilterExpression{Kind: "and", Children: []protocol.CatalogFilterExpression{

@@ -30,7 +30,7 @@ func (s *Session) canExplain() bool {
 }
 
 func (s *Session) PrepareExplain(request protocol.ExplainRequest) (adapter.PreparedExplain, error) {
-	if !s.canExplain() || request.Context == nil || request.Context.TransactionStatus != "idle" {
+	if !s.canExplain() || request.Parameters != nil && !s.SupportsDuckDBTypedParameters() || request.Context == nil || request.Context.TransactionStatus != "idle" {
 		return adapter.PreparedExplain{}, errors.New("DuckDB Explain requires its original idle read-only owner.")
 	}
 	return adapter.PrepareExplain(s.ExplainSupport(), request)
@@ -52,12 +52,12 @@ func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) 
 	if err != nil {
 		return s.failure(ctx, command, "validation", err.Error(), false)
 	}
-	if prepared.Preview.SQL != command.PreparedExplainSQL {
+	if prepared.Preview.SQL != command.PreparedExplainSQL || prepared.Request.Parameters != nil && command.Authorization == "" {
 		return s.failure(ctx, command, "policy", "DuckDB Explain requires the exact approved preparation.", false)
 	}
 
 	start := time.Now()
-	capture, receipt, err := collectDuckDBExplain(ctx, s.conn, prepared.Preview.SQL, prepared.Request.Mode, func() error {
+	capture, receipt, err := collectDuckDBExplain(ctx, s.conn, prepared.Preview.SQL, prepared.Request.Mode, prepared.Bound.Parameters, func() error {
 		if !s.sameFile() {
 			return errDuckDBFileChanged
 		}
@@ -100,7 +100,7 @@ type nativeExplainReceipt struct {
 
 // The caller owns the already-verified read-only connection. A dedicated
 // materialized Explain path leaves ordinary native streaming SELECT-only.
-func collectDuckDBExplain(ctx context.Context, conn db.Connection, sql, mode string, beforeDispatch func() error) (
+func collectDuckDBExplain(ctx context.Context, conn db.Connection, sql, mode string, parameters []protocol.QueryParameter, beforeDispatch func() error) (
 	capture adapter.ExplainCapture, receipt nativeExplainReceipt, err error,
 ) {
 	if err := ctx.Err(); err != nil {
@@ -123,7 +123,7 @@ func collectDuckDBExplain(ctx context.Context, conn db.Connection, sql, mode str
 	}()
 	if db.ExtractStatements(conn, sql, &extracted) != 1 ||
 		db.PrepareExtractedStatement(conn, extracted, 0, &statement) != db.StateSuccess ||
-		db.PreparedStatementType(statement) != db.StatementTypeExplain || db.NParams(statement) != 0 {
+		db.PreparedStatementType(statement) != db.StatementTypeExplain || !bindTypedParameters(statement, parameters) {
 		return capture, receipt, errRawPrepare
 	}
 	if err := beforeDispatch(); err != nil {

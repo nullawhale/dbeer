@@ -139,6 +139,9 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	case "catalog":
 		_, ok := physical.(adapter.DuckDBCatalogSession)
 		return ok && command.Catalog != nil
+	case "catalog.page", "catalog.batch", "catalog.close":
+		reader, ok := physical.(adapter.DuckDBCatalogMetadataReader)
+		return ok && reader.SupportsDuckDBCatalogMetadata() && command.ValidDuckDBCatalogMetadataCommand()
 	case "explain.run":
 		_, ok := duckDBExplainSupport(physical)
 		return ok && command.Explain != nil
@@ -154,6 +157,23 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	default:
 		return false
 	}
+}
+
+func duckDBTypedParametersSupported(physical adapter.Session) bool {
+	session, ok := physical.(interface{ SupportsDuckDBTypedParameters() bool })
+	return ok && session.SupportsDuckDBTypedParameters()
+}
+
+func hasDuckDBParameterIntent(command protocol.Command) bool {
+	if command.Parameters != nil || command.Explain != nil && command.Explain.Parameters != nil {
+		return true
+	}
+	for _, operation := range command.Operations {
+		if operation.Parameters != nil || operation.Explain != nil && operation.Explain.Parameters != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func duckDBRunToFileSupported(physical adapter.Session) bool {
@@ -743,16 +763,30 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						if _, ok := physical.(adapter.DuckDBCatalogSession); ok {
 							response.Capabilities = append(response.Capabilities, "catalog", protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability)
+							if indexes, ok := physical.(interface{ SupportsDuckDBIndexCatalog() bool }); ok && indexes.SupportsDuckDBIndexCatalog() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBIndexCatalogCapability)
+							}
 							if filters, ok := physical.(adapter.DuckDBBrowseFilterSession); ok && filters.SupportsDuckDBBrowseFilters() {
 								response.Capabilities = append(response.Capabilities, protocol.BrowseFilterTreeCapability, protocol.DuckDBBrowseFiltersCapability)
 							}
 						}
+						if reader, ok := physical.(adapter.DuckDBCatalogMetadataReader); ok &&
+							ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && reader.SupportsDuckDBCatalogMetadata() {
+							response.Capabilities = append(response.Capabilities, protocol.CatalogMetadataCapability, protocol.DuckDBCatalogMetadataCapability)
+						}
 						if ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBRunToFileSupported(physical) {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBRunToFileCapability)
+						}
+						typedParameters := ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBTypedParametersSupported(physical)
+						if typedParameters {
+							response.Capabilities = append(response.Capabilities, protocol.QueryParametersCapability)
 						}
 						if support, ok := duckDBExplainSupport(physical); ok && ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" {
 							response.ExplainSupport = &support
 							response.Capabilities = append(response.Capabilities, protocol.VisualExplainCapability, protocol.DuckDBExplainCapability)
+							if typedParameters {
+								response.Capabilities = append(response.Capabilities, protocol.ExplainParametersCapability)
+							}
 						}
 						outgoing = append(outgoing, response)
 						continue
@@ -851,6 +885,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 			}
 			if engine == "duckdb" && (duckDBValueSearchOwner && !command.ValidDuckDBValueSearchCommand() ||
 				!duckDBAllowsCommand(physical, command) ||
+				hasDuckDBParameterIntent(command) &&
+					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" || !duckDBTypedParametersSupported(physical) || command.Export != nil) ||
 				command.Type == "explain.run" && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
 				command.Type == "operation.assess" && len(command.Operations) == 1 && command.Operations[0].Export != nil &&
 					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle")) {

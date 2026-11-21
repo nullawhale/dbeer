@@ -621,7 +621,7 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 	}
-	if (command.DuckDBBackup != nil || command.DuckDBLogicalBackup != nil || command.NativeCommand != nil || command.Operations != nil || command.ResultValues != "" || command.SchemaComparison != nil || command.Catalog != nil && command.Catalog.HasNativeValue() || command.Connection != nil && command.Connection.DuckDB != nil) && !JSONUnicodeValid(frame) {
+	if (command.DuckDBBackup != nil || command.DuckDBLogicalBackup != nil || command.NativeCommand != nil || command.Operations != nil || command.ResultValues != "" || command.SchemaComparison != nil || command.CatalogMetadata != nil || command.Catalog != nil && command.Catalog.HasNativeValue() || command.Connection != nil && command.Connection.DuckDB != nil) && !JSONUnicodeValid(frame) {
 		failure.RequestID, failure.SessionID, failure.QueryID = "", "", ""
 		return Command{}, failure
 	}

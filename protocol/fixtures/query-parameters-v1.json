@@ -1,5 +1,6 @@
 {
   "capability": "queryParametersV1",
+  "duckDBPreparedSQL": "SELECT CAST($1 AS VARCHAR), CAST($2 AS BIGINT), CAST($3 AS DECIMAL(29,9)), CAST($4 AS BOOLEAN), CAST($5 AS DATE), CAST($6 AS TIMESTAMP), CAST($7 AS VARCHAR), CAST($1 AS VARCHAR)",
   "execute": {
     "type": "execute",
     "requestId": "parameters-fixture",

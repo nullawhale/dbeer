@@ -22,6 +22,7 @@ const DuckDBExplainCapability = "duckdbExplainV1"
 const DuckDBStructureCreateCapability = "duckdbStructureCreateV1"
 const DuckDBRunToFileCapability = "duckdbRunToFileV1"
 const DuckDBBrowseFiltersCapability = "duckdbBrowseFiltersV1"
+const DuckDBIndexCatalogCapability = "duckdbIndexCatalogV1"
 const DuckDBBrowseFilterValueBytes = 1 << 20
 const DuckDBSchemaComparisonCapability = "duckdbSchemaComparisonV1"
 const DuckDBSchemaBundleCapability = "duckdbSchemaBundleV1"

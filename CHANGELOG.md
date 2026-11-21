@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Page persistent DuckDB table names and ordered column metadata on the
+  original read-only connection, with an explicit notice when capture is limited.
+
 - Find exact values and literal text in selected DuckDB tables on a dedicated
   read-only connection. Report up to 200 matching rows per column.
 
@@ -47,6 +50,9 @@
 - Follow confirmed DuckDB local links on the connection that loaded the row,
   and see those links in the ER diagram.
 - Compare supported table data across two distinct read-only DuckDB files.
+- Bind typed parameters for DuckDB reads and review the exact bound query for
+  Explain Analyze on its original connection.
+- Browse native DuckDB secondary-index definitions on stored tables.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

@@ -40,7 +40,7 @@ const visibleCatalogRelations = visibleCatalogSchemas + `, visible_relations AS 
 const catalogObjectList = `SELECT name, kind, schema_name AS "schema", '' AS identity, NULL::VARCHAR AS "typeKind"
 	FROM visible_relations`
 
-const catalogColumns = `SELECT c.column_name AS name, c.data_type AS "nativeType", c.is_nullable::VARCHAR AS nullable,
+const catalogColumnsOrdered = `SELECT c.column_name AS name, c.data_type AS "nativeType", c.is_nullable::VARCHAR AS nullable,
 	CASE WHEN c.is_generated THEN NULL ELSE c.column_default END AS "default",
 	COALESCE(c.generation_expression, '') AS generated,
 	COALESCE(system.main.list_position(k.constraint_column_indexes, c.column_index - 1), 0)::VARCHAR AS "primaryKey",
@@ -50,7 +50,9 @@ const catalogColumns = `SELECT c.column_name AS name, c.data_type AS "nativeType
 	  ON k.database_name = c.database_name AND k.schema_oid = c.schema_oid AND k.table_oid = c.table_oid
 	  AND k.constraint_type = 'PRIMARY KEY'
 	WHERE c.database_name = ? AND c.schema_oid = ? AND c.table_oid = ? AND NOT c.internal
-	ORDER BY c.column_index LIMIT 1001`
+	ORDER BY c.column_index`
+
+const catalogColumns = catalogColumnsOrdered + ` LIMIT 1001`
 
 const catalogKeys = `SELECT constraint_name AS name,
 	CASE constraint_type WHEN 'PRIMARY KEY' THEN 'primaryKey' WHEN 'UNIQUE' THEN 'unique' ELSE 'foreignKey' END AS kind,
@@ -213,6 +215,10 @@ func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Resp
 	})
 }
 
+func (s *Session) SupportsDuckDBIndexCatalog() bool {
+	return s.conn.Ptr != nil && !s.managedStructure && !s.agentIdentityVerified && !s.transferSourceVerified && !s.valueSearch
+}
+
 func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protocol.Response {
 	if s.conn.Ptr == nil || !s.sameFile() {
 		s.Close()
@@ -258,6 +264,11 @@ func (s *Session) catalog(ctx context.Context, c protocol.Command, request proto
 		return s.readCatalog(ctx, c, visibleCatalogRelations+catalogObjectList+`
 			WHERE system.main.instr(system.main.lower(name), system.main.lower(?)) > 0 AND (? = '' OR schema_name = ?)
 			ORDER BY schema_name, name, kind LIMIT 1001`, request.Search, request.Schema, request.Schema)
+	case "indexes":
+		if request.ObjectKind != "table" || !s.SupportsDuckDBIndexCatalog() {
+			return s.failure(ctx, c, "capability", "DuckDB index metadata requires an ordinary connection to a stored table.", false), nil
+		}
+		return s.relationCatalog(ctx, c, request)
 	case "columns", "keys", "foreignKeys", "definition", "name", "select", "browse":
 		return s.relationCatalog(ctx, c, request)
 	default:
@@ -282,6 +293,13 @@ func (s *Session) relationCatalog(ctx context.Context, c protocol.Command, reque
 		return result, err
 	case "keys":
 		return s.readCatalog(ctx, c, catalogKeys, relation.args()...)
+	case "indexes":
+		return s.readCatalog(ctx, c, `
+			SELECT index_name AS name, CAST(index_oid AS VARCHAR) AS identity, sql AS definition,
+			       CAST(is_unique AS VARCHAR) AS "unique", comment
+			FROM system.main.duckdb_indexes()
+			WHERE database_name = ? AND schema_oid = ? AND table_oid = ?
+			ORDER BY index_name COLLATE "binary" LIMIT 1001`, relation.args()...)
 	case "foreignKeys":
 		return s.readCatalog(ctx, c, catalogForeignKeys, relation.args()...)
 	case "definition":

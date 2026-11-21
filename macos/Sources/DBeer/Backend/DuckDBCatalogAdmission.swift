@@ -4,8 +4,22 @@ enum DuckDBCatalogAdmission {
     static let catalogCapability = "duckdbCatalogV1"
     static let browseCapability = "duckdbBrowseV1"
     static let filterCapability = "duckdbBrowseFiltersV1"
+    static let metadataCapability = "duckdbCatalogMetadataV1"
+    static let indexCapability = "duckdbIndexCatalogV1"
     static let capabilities: Set<String> = [catalogCapability, browseCapability, filterCapability]
+    static let negotiatedCapabilities = capabilities.union([indexCapability, metadataCapability])
 
+    static func supportsPagedMetadata(_ selector: CatalogRequest, capabilities: Set<String>) -> Bool {
+        capabilities.contains(metadataCapability) && capabilities.contains("catalogMetadataV1") &&
+            selector.supportsMetadataPaging && selector.objectKind == "table" && ["objects", "columns"].contains(selector.kind)
+    }
+
+    static func sameMetadataSelector(_ left: CatalogRequest, _ right: CatalogRequest) -> Bool {
+        let lhs = left.normalizedMetadataSelector, rhs = right.normalizedMetadataSelector
+        return lhs.kind == rhs.kind && zip([lhs.schema, lhs.object, lhs.objectKind, lhs.identity, lhs.search],
+                                           [rhs.schema, rhs.object, rhs.objectKind, rhs.identity, rhs.search])
+            .allSatisfy { a, b in (a ?? "").utf8.elementsEqual((b ?? "").utf8) }
+    }
     static func supportsFilters(_ capabilities: Set<String>) -> Bool {
         Self.capabilities.isSubset(of: capabilities) && capabilities.contains("browseFilterTreeV1")
     }
@@ -31,6 +45,9 @@ enum DuckDBCatalogAdmission {
             return validSchema && request.object == nil && request.objectKind == nil && request.page == nil
         case "objects":
             return tableOrView && request.schema?.isEmpty == false && request.object == nil && request.page == nil
+        case "indexes":
+            return capabilities.contains(indexCapability) && request.objectKind == "table" &&
+                request.schema?.isEmpty == false && request.object?.isEmpty == false && request.page == nil
         case "columns", "keys", "foreignKeys", "definition", "name", "select":
             return (tableOrView || request.kind == "columns" && request.objectKind == nil) &&
                 request.schema?.isEmpty == false && request.object?.isEmpty == false && request.page == nil

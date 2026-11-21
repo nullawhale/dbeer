@@ -8,13 +8,18 @@ enum DuckDBExplainAdmission {
     static let capability = "duckdbExplainV1"
 
     static func accepts(_ request: ExplainRequest, sessionID: String) -> Bool {
-        request.valid && request.parameters == nil && request.planKind == nil &&
+        request.valid && preparedSQL(request) != nil && request.planKind == nil &&
             request.options == nil && request.writeIntent == nil &&
             request.context?.sessionId == sessionID && request.context?.transactionStatus == "idle"
     }
 
-    static func preparedSQL(_ request: ExplainRequest) -> String {
-        (request.mode == .plan ? "EXPLAIN (FORMAT JSON)\n" : "EXPLAIN (ANALYZE, FORMAT JSON)\n") + request.sql
+    static func preparedSQL(_ request: ExplainRequest) -> String? {
+        var sql = request.sql
+        if let parameters = request.parameters {
+            guard let prepared = DuckDBQueryParameters.preparedSQL(sql, parameters) else { return nil }
+            sql = prepared
+        }
+        return (request.mode == .plan ? "EXPLAIN (FORMAT JSON)\n" : "EXPLAIN (ANALYZE, FORMAT JSON)\n") + sql
     }
 
     static func accepts(_ assessment: OperationAssessment, request: ExplainRequest, owner: ExplainSupport) -> Bool {
@@ -22,9 +27,9 @@ enum DuckDBExplainAdmission {
               operation.kind == "read", operation.statements.count == 1, operation.statements.first?.kind == "read",
               assessment.decision == (request.mode == .plan ? "allow" : "confirm"),
               assessment.authorization.map(BackendMessage.validID) == true,
-              let preview = operation.explain, preview.support == owner, preview.mode == request.mode,
+              let sql = preparedSQL(request), let preview = operation.explain, preview.support == owner, preview.mode == request.mode,
               preview.format == "json", preview.options == nil, preview.dml == nil else { return false }
-        return preview.sql.utf8.elementsEqual(preparedSQL(request).utf8)
+        return preview.sql.utf8.elementsEqual(sql.utf8)
     }
 }
 enum ExplainPlanKind: String, Codable, CaseIterable, Sendable { case custom, generic
