@@ -72,10 +72,11 @@ struct DataTransferView: View {
             }.pickerStyle(.segmented).accessibilityIdentifier("dataTransferMode")
             HStack(alignment: .top, spacing: 20) {
                 if model.mode == "table" {
-                    endpoint("Source", profiles: model.profiles, profileID: $model.sourceID, schema: $model.sourceSchema, table: $model.sourceTable)
+                    endpoint("Source", profiles: model.sourceProfiles, profileID: $model.sourceID, schema: $model.sourceSchema, table: $model.sourceTable)
                     Image(systemName: "arrow.right").appSecondaryText().padding(.top, 32).accessibilityHidden(true)
                 }
-                endpoint("Destination", profiles: model.targetProfiles, profileID: $model.targetID, schema: $model.targetSchema, table: $model.targetTable)
+                endpoint("Destination", profiles: model.targetProfiles, profileID: $model.targetID, schema: $model.targetSchema, table: $model.targetTable,
+                    fixedSchema: model.targetProfile?.engine == .duckdb)
             }
             Text("The destination table must not already exist. Review the suggested column types before Preview and Apply.")
                 .font(.caption).appSecondaryText().textSelection(.enabled)
@@ -83,9 +84,13 @@ struct DataTransferView: View {
                 Label("The destination connection is readonly. Select a writable connection before Apply.", systemImage: "lock")
                     .foregroundStyle(.orange).font(.callout)
             }
+            if model.targetProfile?.engine == .duckdb {
+                Text("Close other sessions on the selected DuckDB file before Preview and Apply.").font(.caption).appSecondaryText()
+            }
         }.disabled(!model.canEdit || readingFile)
     }
-    private func endpoint(_ title: String, profiles: [SavedConnection], profileID: Binding<UUID?>, schema: Binding<String>, table: Binding<String>) -> some View {
+    private func endpoint(_ title: String, profiles: [SavedConnection], profileID: Binding<UUID?>, schema: Binding<String>,
+                          table: Binding<String>, fixedSchema: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
             Picker("\(title) connection", selection: profileID) {
@@ -95,7 +100,7 @@ struct DataTransferView: View {
                 }
             }.labelsHidden().accessibilityIdentifier("dataTransfer\(title)Connection")
             HStack {
-                TextField("Schema / database", text: schema)
+                TextField("Schema / database", text: schema).disabled(fixedSchema)
                 TextField(title == "Source" ? "Source table" : "New table name", text: table)
             }.textFieldStyle(.roundedBorder)
             if let profile = profiles.first(where: { $0.id == profileID.wrappedValue }) {
@@ -263,7 +268,7 @@ private struct DataTransferColumnRow: View {
                 model.columns[index].precision = type == "decimal" ? (model.columns[index].precision ?? 38) : nil
                 model.columns[index].scale = type == "decimal" ? (model.columns[index].scale ?? 0) : nil
             })) {
-                ForEach(DataTransferColumn.types, id: \.self) { type in
+                ForEach(model.targetTypes, id: \.self) { type in
                     Text(type == "json" && model.targetProfile?.engine.usesMySQLSyntax == true ? "JSON (validated text)" : type).tag(type)
                 }
             }.labelsHidden().frame(width: 130)

@@ -5,7 +5,24 @@ enum DuckDBTransferSourceAdmission {
 
     static func allows(_ connection: ConnectionSettings) -> Bool {
         connection.engine == .duckdb && connection.hasValidNativeFields && connection.policy.readOnly &&
-            connection.duckdb?.reviewedWrites == false && connection.duckdbFileIdentity == nil
+            connection.duckdb?.reviewedWrites == false && connection.duckdbFileIdentity == nil && connection.sessionPurpose == nil
+    }
+}
+
+enum DuckDBTransferTargetAdmission {
+    static let capability = "duckdbTransferTargetV1"
+    static let types = ["text", "integer", "decimal", "binary"]
+
+    static func allows(_ connection: ConnectionSettings) -> Bool {
+        connection.engine == .duckdb && connection.hasValidNativeFields && !connection.policy.readOnly &&
+            connection.duckdb?.reviewedWrites == true && connection.duckdbFileIdentity == nil && connection.sessionPurpose == nil
+    }
+
+    static func allowsColumns(_ columns: [DataTransferColumn]) -> Bool {
+        guard (1...16).contains(columns.count),
+              columns.allSatisfy({ $0.valid && types.contains($0.type) && ($0.precision ?? 0) <= 38 }) else { return false }
+        let names = columns.map { Data($0.name.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }) }
+        return Set(names).count == names.count
     }
 }
 
@@ -14,12 +31,16 @@ struct DataTransferEndpoint: Codable, Equatable, Sendable {
     var schema: String
     var table: String
     var valid: Bool {
-        [.postgresql, .mysql, .mariadb].contains(connection.engine) && connection.sessionPurpose == nil &&
-        DataTransferColumn.validName(schema) && DataTransferColumn.validName(table)
+        if connection.engine == .duckdb {
+            return DuckDBTransferTargetAdmission.allows(connection) && schema == "main" && DataTransferColumn.validName(table)
+        }
+        return [.postgresql, .mysql, .mariadb].contains(connection.engine) && connection.sessionPurpose == nil &&
+            DataTransferColumn.validName(schema) && DataTransferColumn.validName(table)
     }
     var validSource: Bool {
-        valid || (DuckDBTransferSourceAdmission.allows(connection) &&
-            DataTransferColumn.validName(schema) && DataTransferColumn.validName(table))
+        guard connection.engine == .duckdb else { return valid }
+        return DuckDBTransferSourceAdmission.allows(connection) &&
+            DataTransferColumn.validName(schema) && DataTransferColumn.validName(table)
     }
 }
 struct DataTransferColumn: Codable, Equatable, Sendable, Identifiable {
@@ -71,6 +92,7 @@ struct DataTransferRequest: Codable, Equatable, Sendable {
         }
         guard ["transfer.describe", "transfer.preview"].contains(kind), jobId == nil, planDigest == nil,
               confirmed == nil, target?.valid == true else { return false }
+        let duckDBTarget = target?.connection.engine == .duckdb
         let width: Int
         if mode == "csv" {
             guard source == nil, sourceDigest == nil, let headers, let rows,
@@ -91,11 +113,13 @@ struct DataTransferRequest: Codable, Equatable, Sendable {
             }
         } else if mode == "table" {
             guard source?.validSource == true, headers == nil, rows == nil,
+                  !duckDBTarget || source?.connection.engine != .duckdb,
                   kind == "transfer.preview" ? Self.validDigest(sourceDigest) : sourceDigest == nil else { return false }
             width = 256
         } else { return false }
         if kind == "transfer.describe" { return columns == nil }
         guard let columns, (1...256).contains(columns.count), columns.allSatisfy({ $0.valid && $0.sourceIndex < width }),
+              !duckDBTarget || DuckDBTransferTargetAdmission.allowsColumns(columns),
               Set(columns.map(\.sourceIndex)).count == columns.count,
               Set(columns.map { Data($0.name.utf8) }).count == columns.count else { return false }
         return true

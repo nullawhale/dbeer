@@ -179,6 +179,8 @@ type ObservedColumn struct {
 	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
+	DuckDBARTIndexCreate         bool   `json:"-"`
+	DuckDBARTIndexTableIdentity  string `json:"duckDBARTIndexTableIdentity,omitempty"`
 	DuckDBCatalog                string `json:"duckDBCatalog,omitempty"`
 	CandidateMariaDBMixedRebuild bool   `json:"-"`
 	MariaDBMixedRebuildAvailable bool   `json:"mariaDBMixedRebuildAvailable,omitempty"`
@@ -295,12 +297,20 @@ type Request struct {
 	Apply                              *Apply            `json:"apply,omitempty"`
 }
 
-// ValidDuckDBCreate excludes options for other engines from the dedicated
-// DuckDB structure route; the adapter validates the retained typed draft.
 func (r Request) ValidDuckDBCreate(command string) bool {
+	return r.validDuckDBStructure(command, true)
+}
+
+func (r Request) ValidDuckDBARTIndex(command string) bool {
+	return r.validDuckDBStructure(command, false)
+}
+
+// The dedicated owner chooses whether to load a new or an existing table.
+// The adapter validates the retained operation-specific draft.
+func (r Request) validDuckDBStructure(command string, create bool) bool {
 	switch command {
 	case "structure.load":
-		return r.Valid(command) && r.Target != nil && r.Target.Schema == "main" && r.Target.Create && !r.Target.Reconcile && r == (Request{Target: r.Target})
+		return r.Valid(command) && r.Target != nil && r.Target.Schema == "main" && r.Target.Create == create && !r.Target.Reconcile && r == (Request{Target: r.Target})
 	case "structure.preview":
 		return r.Valid(command) && r == (Request{BaselineID: r.BaselineID, Draft: r.Draft})
 	case "structure.apply":
@@ -638,7 +648,9 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 		observedTarget.Create = false
 		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
 			fresh := *executions[0].Observation
-			if b.Target.Create && fresh.Engine == b.Engine && fresh.Target == observedTarget && fresh.Scope == b.Scope && ValidBaseline(fresh) {
+			indexCreate := b.DuckDBARTIndexCreate && fresh.DuckDBARTIndexCreate && b.NativeTargetID != "" &&
+				fresh.NativeTargetID == b.NativeTargetID && len(b.Indexes) == 0 && len(fresh.Indexes) == 1
+			if (b.Target.Create || indexCreate) && fresh.Engine == b.Engine && fresh.Target == observedTarget && fresh.Scope == b.Scope && ValidBaseline(fresh) {
 				fresh.ID = Token()
 				s.outcome.Observed = &fresh
 			}

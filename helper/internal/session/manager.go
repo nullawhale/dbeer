@@ -115,16 +115,31 @@ func (manager *Manager) forgetPending(command protocol.Command) {
 
 type duckDBStructureCreator interface {
 	SupportsReviewedStructureCreate() bool
+	SupportsReviewedARTIndexCreate() bool
 	SupportsRetainedStructureStatus() bool
+}
+
+func duckDBStructureCapability(physical adapter.Session) string {
+	if structure, ok := physical.(duckDBStructureCreator); ok {
+		if structure.SupportsReviewedStructureCreate() {
+			return protocol.DuckDBStructureCreateCapability
+		}
+		if structure.SupportsReviewedARTIndexCreate() {
+			return protocol.DuckDBARTIndexCreateCapability
+		}
+	}
+	return ""
 }
 
 func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) bool {
 	if structure, ok := physical.(duckDBStructureCreator); ok && structure.SupportsRetainedStructureStatus() {
 		switch command.Type {
 		case "operation.assess":
-			return len(command.Operations) == 1 && command.Operations[0].Type == "structure.apply" && structure.SupportsReviewedStructureCreate()
+			return len(command.Operations) == 1 && command.Operations[0].Type == "structure.apply" && duckDBStructureCapability(physical) != ""
 		case "structure.load", "structure.preview", "structure.apply":
-			return command.Structure != nil && command.Structure.ValidDuckDBCreate(command.Type) && structure.SupportsReviewedStructureCreate()
+			return command.Structure != nil &&
+				(structure.SupportsReviewedStructureCreate() && command.Structure.ValidDuckDBCreate(command.Type) ||
+					structure.SupportsReviewedARTIndexCreate() && command.Structure.ValidDuckDBARTIndex(command.Type))
 		case "structure.status", "structure.close":
 			return command.Structure != nil && command.Structure.ValidDuckDBCreate(command.Type)
 		case "cancel", "disconnect":
@@ -341,7 +356,7 @@ func (manager *Manager) run() {
 					continue
 				}
 				id := hex.EncodeToString(randomID[:])
-				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure", importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
+				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure" || command.Connection.SessionPurpose == protocol.DuckDBARTIndexPurpose, importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
 				if command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose {
 					source := owners[command.Connection.DuckDBSchemaWatchSource]
 					identity := source.schemaWatchSourceIdentity(command.Connection.DuckDB.Path)
@@ -627,9 +642,12 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					err = &adapter.ConnectionError{Category: "capability", Message: "Native DuckDB reviewed writes are unavailable."}
 				}
 				if owner.structureOnly {
-					creator, ok := physical.(duckDBStructureCreator)
-					if !ok || !creator.SupportsReviewedStructureCreate() {
-						err = &adapter.ConnectionError{Category: "capability", Message: "Native DuckDB reviewed table creation is unavailable."}
+					want := protocol.DuckDBStructureCreateCapability
+					if connection.SessionPurpose == protocol.DuckDBARTIndexPurpose {
+						want = protocol.DuckDBARTIndexCreateCapability
+					}
+					if duckDBStructureCapability(physical) != want {
+						err = &adapter.ConnectionError{Category: "capability", Message: "The dedicated native DuckDB structure operation is unavailable."}
 					}
 				}
 			}
@@ -770,7 +788,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					if engine == "duckdb" {
 						if owner.structureOnly {
 							response.Capabilities = []string{"cancel", "executionPolicy", "operationAssessment", tableedit.Capability,
-								protocol.DuckDBReviewedWriteCapability, protocol.DuckDBStructureCreateCapability}
+								protocol.DuckDBReviewedWriteCapability, duckDBStructureCapability(physical)}
 							outgoing = append(outgoing, response)
 							continue
 						}
@@ -809,7 +827,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							})
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, "gridEditing")
 							if _, ok := physical.(duckDBStructureCreator); ok {
-								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability)
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability)
 							}
 						}
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {

@@ -47,7 +47,12 @@ final class DataTransferModel: ObservableObject, Identifiable {
     let presets: TransferMappingPresetStore
     @Published var mode = "csv" { didSet { invalidateSource() } }
     @Published var sourceID: UUID? { didSet { invalidateSource() } }
-    @Published var targetID: UUID? { didSet { invalidate() } }
+    @Published var targetID: UUID? {
+        didSet {
+            if targetID != oldValue, targetProfile?.engine == .duckdb { targetSchema = "main" }
+            invalidate()
+        }
+    }
     @Published var sourceSchema = "public" { didSet { invalidateSource() } }
     @Published var sourceTable = "" { didSet { invalidateSource() } }
     @Published var targetSchema = "public" { didSet { invalidate() } }
@@ -90,21 +95,35 @@ final class DataTransferModel: ObservableObject, Identifiable {
          cancelPreparation: @escaping @MainActor (SavedConnection, UUID) -> Void = { _, _ in },
          presets: TransferMappingPresetStore? = nil, changed: @escaping @MainActor (SavedConnection) -> Void = { _ in }) {
         self.profiles = profiles.filter {
-            [.postgresql, .mysql, .mariadb].contains($0.engine) || DuckDBTransferSourceAdmission.allows($0.settings(password: ""))
+            [.postgresql, .mysql, .mariadb].contains($0.engine) || DuckDBTransferSourceAdmission.allows($0.settings(password: "")) ||
+                DuckDBTransferTargetAdmission.allows($0.settings(password: ""))
         }
         self.resolve = resolve; self.current = current; self.authorize = authorize; self.factory = factory; self.changed = changed
         self.cancelPreparation = cancelPreparation
         self.presets = presets ?? TransferMappingPresetStore()
     }
-    var sourceProfile: SavedConnection? { profiles.first { $0.id == sourceID } }
-    var targetProfiles: [SavedConnection] { profiles.filter { $0.engine != .duckdb } }
+    var sourceProfiles: [SavedConnection] {
+        profiles.filter { $0.engine != .duckdb || DuckDBTransferSourceAdmission.allows($0.settings(password: "")) }
+    }
+    var sourceProfile: SavedConnection? { sourceProfiles.first { $0.id == sourceID } }
+    var targetProfiles: [SavedConnection] {
+        profiles.filter {
+            $0.engine != .duckdb || (mode == "csv" || sourceProfile?.engine != .duckdb) &&
+                DuckDBTransferTargetAdmission.allows($0.settings(password: ""))
+        }
+    }
     var targetProfile: SavedConnection? { targetProfiles.first { $0.id == targetID } }
+    var targetTypes: [String] { targetProfile?.engine == .duckdb ? DuckDBTransferTargetAdmission.types : DataTransferColumn.types }
     var canEdit: Bool { !isBusy && !isStopping && !closing && !uncertain && reply?.state != "completed" }
     var canDescribe: Bool {
-        guard canEdit, let target = targetProfile, current(target), !targetTable.isEmpty else { return false }
+        guard canEdit, let target = targetProfile, current(target), !targetTable.isEmpty,
+              target.engine != .duckdb || targetSchema == "main" else { return false }
         return mode == "csv" ? fileData != nil : sourceProfile.map { current($0) } == true && !sourceTable.isEmpty
     }
-    var canPreview: Bool { canDescribe && !columns.isEmpty && columns.allSatisfy(\.valid) }
+    var canPreview: Bool {
+        canDescribe && !columns.isEmpty && columns.allSatisfy(\.valid) &&
+            (targetProfile?.engine != .duckdb || DuckDBTransferTargetAdmission.allowsColumns(columns))
+    }
     var canApply: Bool { canEdit && reply?.state == "ready" && reviewedRevision == revision && targetProfile?.policy.readOnly == false && targetProfile.map { current($0) } == true }
     var headers: [String] { mode == "csv" ? parsed?.headers ?? [] : sourceHeaders }
     var hasUnknownOutcome: Bool { uncertain }

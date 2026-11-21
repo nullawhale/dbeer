@@ -296,6 +296,7 @@ struct StructureBaseline: Codable, Equatable, Sendable {
     var indexes: [StructureIndex]?
     var dependencyProof: Bool?
     var duckDBCatalog: String? = nil
+    var duckDBARTIndexTableIdentity: String? = nil
     var advanced: StructureAdvancedKindSupport? = nil
     var mariaDBNumericRebuildAvailable: Bool? = nil
     var mariaDBMixedRebuildAvailable: Bool? = nil
@@ -303,10 +304,10 @@ struct StructureBaseline: Codable, Equatable, Sendable {
     var mariaDBTimestampHistoryAppendAvailable: Bool? = nil
 }
 extension StructureBaseline {
-    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, duckDBCatalog, advanced, mariaDBNumericRebuildAvailable, mariaDBMixedRebuildAvailable, mariaDBTimestampHistory, mariaDBTimestampHistoryAppendAvailable }
+    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, duckDBCatalog, duckDBARTIndexTableIdentity, advanced, mariaDBNumericRebuildAvailable, mariaDBMixedRebuildAvailable, mariaDBTimestampHistory, mariaDBTimestampHistoryAppendAvailable }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "duckDBCatalog", "advanced", "mariaDBNumericRebuildAvailable", "mariaDBMixedRebuildAvailable", "mariaDBTimestampHistory", "mariaDBTimestampHistoryAppendAvailable"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "duckDBCatalog", "duckDBARTIndexTableIdentity", "advanced", "mariaDBNumericRebuildAvailable", "mariaDBMixedRebuildAvailable", "mariaDBTimestampHistory", "mariaDBTimestampHistoryAppendAvailable"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         target = try c.decode(StructureTarget.self, forKey: .target)
@@ -321,6 +322,7 @@ extension StructureBaseline {
         if c.contains(.dependencyProof), try c.decodeNil(forKey: .dependencyProof) { throw BackendTransportError(.invalidMessage) }
         dependencyProof = try c.decodeIfPresent(Bool.self, forKey: .dependencyProof)
         if c.contains(.duckDBCatalog) { duckDBCatalog = try c.decode(String.self, forKey: .duckDBCatalog) }
+        if c.contains(.duckDBARTIndexTableIdentity) { duckDBARTIndexTableIdentity = try c.decode(String.self, forKey: .duckDBARTIndexTableIdentity) }
         if c.contains(.advanced), try c.decodeNil(forKey: .advanced) { throw BackendTransportError(.invalidMessage) }
         advanced = try c.decodeIfPresent(StructureAdvancedKindSupport.self, forKey: .advanced)
         if c.contains(.mariaDBTimestampHistoryAppendAvailable) {
@@ -868,9 +870,15 @@ extension StructureBaseline {
     var requiresIndexAuthoring: Bool { (indexes ?? []).contains { $0.definition != nil } }
     static func digest(_ s: String) -> Bool { s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
     var valid: Bool {
-        (advanced?.valid(engine: engine) ?? true) && BackendMessage.validID(id) && target.valid && target.reconcile != true &&
-            (engine == "duckdb" ? DuckDBStructureCreateAdmission.validBaselineShape(self) :
-                duckDBCatalog == nil && ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine)) && (engine != "sqlite" || !requiresIndexAuthoring) && Self.digest(fingerprint) && columns.count <= 128 && limitations.count <= 64 && limitations.allSatisfy { $0.utf8.count <= 4096 } && columns.allSatisfy {
+        let validEngineShape: Bool
+        if engine == "duckdb" {
+            validEngineShape = DuckDBStructureCreateAdmission.validBaselineShape(self) || DuckDBARTIndexAdmission.validBaselineShape(self)
+        } else {
+            validEngineShape = duckDBCatalog == nil && duckDBARTIndexTableIdentity == nil &&
+                ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine)
+        }
+        return (advanced?.valid(engine: engine) ?? true) && BackendMessage.validID(id) && target.valid && target.reconcile != true &&
+            validEngineShape && (engine != "sqlite" || !requiresIndexAuthoring) && Self.digest(fingerprint) && columns.count <= 128 && limitations.count <= 64 && limitations.allSatisfy { $0.utf8.count <= 4096 } && columns.allSatisfy {
             StructureTarget.identifier($0.name) && $0.nativeType.utf8.count <= 4096 && ($0.defaultExpression?.utf8.count ?? 0) <= 65_536 && ($0.mariaDBVirtualExpression.map { !$0.isEmpty && $0.utf8.count <= 4096 && !$0.contains("\0") } ?? true) && ($0.editableType?.valid ?? true) && ($0.editableType?.scale ?? 0) <= (engine == "mariadb" ? 38 : 30) && ($0.charset.map(StructureTarget.identifier) ?? true) && ($0.collation.map { StructureTarget.identifier($0.name) && ($0.schema.isEmpty || StructureTarget.identifier($0.schema)) } ?? true)
         } && (keys?.count ?? 0) <= 256 && (indexes?.count ?? 0) <= 256 && (keys ?? []).allSatisfy {
             StructureTarget.identifier($0.name) && ["primary", "unique", "foreign", "unsupported"].contains($0.kind) && $0.columns.count <= 32 && $0.columns.allSatisfy(StructureTarget.identifier) && ($0.reference?.valid ?? true) && ($0.referenceColumns?.count ?? 0) <= 32

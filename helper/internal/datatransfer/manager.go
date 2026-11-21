@@ -24,6 +24,7 @@ type Options struct {
 	QuotaBytes       int64
 	Timeout          time.Duration
 	OpenDuckDBSource adapter.OpenFunc
+	OpenDuckDBTarget func(context.Context, protocol.Connection, bool) (adapter.Session, error)
 }
 type plan struct {
 	target         protocol.TransferEndpoint
@@ -94,7 +95,7 @@ func (m *Manager) Close() {
 	close(m.closeDone)
 }
 func safeError(err error) string {
-	for _, known := range []error{ErrInvalid, ErrChanged, ErrExists, ErrQuota} {
+	for _, known := range []error{ErrInvalid, ErrChanged, ErrExists, ErrQuota, ErrDuckDBTargetLimit} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -173,7 +174,12 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 			return transferFailure(c)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		j := &job{id: id, dir: dir, ctx: ctx, cancel: cancel, active: true, reply: protocol.TransferReply{JobID: id, State: "pending", Phase: "preparing", Notices: []string{OmissionNotice(), "The private transfer workspace is limited to 4 GiB; no displayed-row limit is used for table copying."}}}
+		limit := "The private transfer workspace is limited to 4 GiB; no displayed-row limit is used for table copying."
+		if r.Target.Connection.DatabaseEngine() == "duckdb" {
+			limit = "The DuckDB destination accepts up to 16 mapped columns, 10,000 rows and 8 MiB of typed values."
+		}
+		j := &job{id: id, dir: dir, ctx: ctx, cancel: cancel, active: true, reply: protocol.TransferReply{
+			JobID: id, State: "pending", Phase: "preparing", Notices: []string{OmissionNotice(), limit}}}
 		m.jobs[id] = j
 		m.workers.Add(1)
 		go m.prepare(j, *r, c.Type == "transfer.describe")
@@ -331,9 +337,26 @@ func (m *Manager) openSource(ctx context.Context, endpoint protocol.TransferEndp
 }
 
 func (m *Manager) openTarget(ctx context.Context, endpoint protocol.TransferEndpoint, readonly bool) (adapter.Session, Target, error) {
-	session, err := openSession(ctx, endpoint, readonly, m.open)
+	var session adapter.Session
+	var err error
+	if endpoint.Connection.DatabaseEngine() == "duckdb" {
+		if m.options.OpenDuckDBTarget == nil {
+			return nil, nil, ErrInvalid
+		}
+		opening, stop := context.WithTimeout(ctx, 45*time.Second)
+		session, err = m.options.OpenDuckDBTarget(opening, endpoint.Connection, readonly)
+		stop()
+	} else {
+		session, err = openSession(ctx, endpoint, readonly, m.open)
+	}
 	if err != nil {
+		if session != nil {
+			session.Close()
+		}
 		return nil, nil, err
+	}
+	if session == nil {
+		return nil, nil, ErrInvalid
 	}
 	writer, ok := session.(Target)
 	if !ok {
@@ -451,12 +474,17 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 	hasher := sha256.New()
 	writer := bufio.NewWriterSize(io.MultiWriter(file, hasher), 256<<10)
 	var count int64
+	var targetBytes int
+	duckDBTarget := r.Target.Connection.DatabaseEngine() == "duckdb"
 	diagnostics := []protocol.TransferDiagnostic{}
 	consume := func(row []protocol.CellValue) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		count++
+		if duckDBTarget && count > protocol.MaxTransferInputRows {
+			return ErrDuckDBTargetLimit
+		}
 		if count%1000 == 0 {
 			j.mu.Lock()
 			j.reply.RowsRead = count
@@ -472,6 +500,12 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 		data, err := json.Marshal(mapped)
 		if err != nil || len(data) > MaxRowBytes {
 			return ErrInvalid
+		}
+		if duckDBTarget {
+			targetBytes += len(data)
+			if targetBytes > protocol.MaxDuckDBTransferTargetBytes {
+				return ErrDuckDBTargetLimit
+			}
 		}
 		amount := int64(len(data) + 1)
 		if m.used.Add(amount) > m.options.QuotaBytes {

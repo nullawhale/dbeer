@@ -20,6 +20,8 @@ const (
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 const DuckDBExplainCapability = "duckdbExplainV1"
 const DuckDBStructureCreateCapability = "duckdbStructureCreateV1"
+const DuckDBARTIndexCreateCapability = "duckdbARTIndexCreateV1"
+const DuckDBARTIndexPurpose = "duckdbARTIndex"
 const DuckDBRunToFileCapability = "duckdbRunToFileV1"
 const DuckDBParquetRunToFileCapability = "duckdbParquetRunToFileV1"
 const DuckDBBrowseFiltersCapability = "duckdbBrowseFiltersV1"

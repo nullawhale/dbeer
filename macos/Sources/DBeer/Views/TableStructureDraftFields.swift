@@ -35,6 +35,14 @@ struct TableStructureDraftFields: View {
             }
             if model.isDuckDBCreate {
                 duckDBCreateFields
+            } else if model.isDuckDBARTIndex {
+                if let column = model.duckDBARTIndexColumn {
+                    LabeledContent("Column", value: column)
+                    TextField("Index name", text: Binding(get: { model.draft.indexes?.first?.name ?? "" }, set: {
+                        guard canEdit else { return }
+                        model.setDuckDBARTIndexName($0)
+                    })).textFieldStyle(.roundedBorder).disabled(!canEdit)
+                }
             } else if model.mariaDBTimestampHistoryAppendAvailable {
                 mariaDBTimestampHistoryAppendFields
             } else if model.mariaDBNativeStorageAppendAvailable {

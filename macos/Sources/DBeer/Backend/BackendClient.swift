@@ -107,6 +107,7 @@ actor BackendClient {
     private var duckDBValueSearchSupported = false
     private var duckDBReviewedWritesSupported = false
     private var duckDBStructureCreateSupported = false
+    private var duckDBARTIndexSupported = false
     private var duckDBStructureCreateOwners: [String: DuckDBStructureCreateOwner] = [:]
     private var duckDBReviewedRowsSupported = false
     private var duckDBAgentFileIdentitySupported = false
@@ -163,6 +164,7 @@ actor BackendClient {
     private var databaseToolsSupported = false
     private var dataTransferSupported = false
     private var duckDBTransferSourceSupported = false
+    private var duckDBTransferTargetSupported = false
     private var nativeCommandsSupported = false
     private var nativeResultValuesSupported = false
     private var destructiveStructureSupported = false
@@ -1199,6 +1201,9 @@ actor BackendClient {
                 if command.transfer?.source?.connection.engine == .duckdb, !duckDBTransferSourceSupported {
                     throw BackendRequestError.invalidCommand
                 }
+                if command.transfer?.target?.connection.engine == .duckdb, !duckDBTransferTargetSupported {
+                    throw BackendRequestError.invalidCommand
+                }
                 settings = command.transfer?.transportConnections ?? []
             }
             for connection in settings {
@@ -1666,9 +1671,16 @@ actor BackendClient {
                 guard duckDBValueSearchSupported else { throw BackendRequestError.unsupportedDuckDB }
             }
         } else if let purpose = command.connection?.sessionPurpose {
-            let localCreate = command.connection?.engine == .duckdb && purpose == "structure" && command.type == "connect" &&
-                command.connection?.duckdb?.reviewedWrites == true && duckDBStructureCreateSupported
-            guard localCreate || ["structure", "import", "monitor"].contains(purpose) && ["connect", "ssh.probe", "ssh.trust"].contains(command.type) &&
+            let localStructure = command.connection?.engine == .duckdb && command.type == "connect" &&
+                command.connection?.duckdb?.reviewedWrites == true &&
+                (DuckDBStructureScope(rawValue: purpose).map(supportsDuckDBStructure) ?? false)
+            if purpose == DuckDBStructureScope.artIndex.rawValue {
+                guard localStructure, let connection = command.connection,
+                      command == BackendCommand(type: "connect", requestId: command.requestId, connection: connection) else {
+                    throw BackendRequestError.invalidCommand
+                }
+            }
+            guard localStructure || ["structure", "import", "monitor"].contains(purpose) && ["connect", "ssh.probe", "ssh.trust"].contains(command.type) &&
                 command.connection.map({ (purpose == "monitor" ? [.postgresql, .mysql, .mariadb] : [.postgresql, .mysql, .mariadb, .sqlite]).contains($0.engine) }) == true else {
                 throw BackendRequestError.invalidCommand
             }
@@ -1836,6 +1848,10 @@ actor BackendClient {
         }
     }
 
+    private func supportsDuckDBStructure(_ scope: DuckDBStructureScope) -> Bool {
+        scope == .table ? duckDBStructureCreateSupported : duckDBARTIndexSupported
+    }
+
     @inline(never)
     private func validateDuckDBConnect(_ reply: BackendMessage, connection: ConnectionSettings?) -> Bool {
         let capabilities = Set(reply.capabilities ?? [])
@@ -1843,11 +1859,11 @@ actor BackendClient {
         let expectsAgentIdentity = connection?.duckdbFileIdentity != nil
         let explains = capabilities.contains(DuckDBExplainAdmission.capability)
         let creates = capabilities.contains(DuckDBStructureCreateAdmission.capability)
-        if connection?.sessionPurpose == "structure" {
-            return duckDBStructureCreateSupported && duckDBReviewedWritesSupported && reviewedWrites && !expectsAgentIdentity &&
-                reply.capabilities?.count == DuckDBStructureCreateAdmission.dedicatedCapabilities.count &&
-                capabilities == DuckDBStructureCreateAdmission.dedicatedCapabilities && reply.transactionStatus == .idle &&
-                reply.explainSupport == nil
+        let indexCreate = capabilities.contains(DuckDBARTIndexAdmission.capability)
+        if let purpose = connection?.sessionPurpose, let scope = DuckDBStructureScope(rawValue: purpose) {
+            return supportsDuckDBStructure(scope) && duckDBReviewedWritesSupported && reviewedWrites && !expectsAgentIdentity &&
+                reply.capabilities?.count == scope.dedicatedCapabilities.count &&
+                capabilities == scope.dedicatedCapabilities && reply.transactionStatus == .idle && reply.explainSupport == nil
         }
         if connection?.sessionPurpose == DuckDBValueSearchAdmission.purpose {
             return duckDBValueSearchSupported && duckDBReadOnlySupported && nativeResultValuesSupported &&
@@ -1866,6 +1882,8 @@ actor BackendClient {
         let ordinaryReadOnly = !reviewedWrites && !expectsAgentIdentity && connection?.sessionPurpose == nil &&
             connection?.policy.readOnly == true && reply.transactionStatus == .idle
         let pagedCatalog = capabilities.contains(DuckDBCatalogAdmission.metadataCapability)
+        let allowsARTIndexEntry = !indexCreate || duckDBARTIndexSupported && reviewedWrites && !expectsAgentIdentity &&
+            connection?.sessionPurpose == nil && connection?.policy.readOnly == false && reply.transactionStatus == .idle
         return !capabilities.contains(DuckDBSchemaWatchAdmission.capability) &&
             !capabilities.contains(DuckDBValueSearchAdmission.capability) &&
             (!boundQueries || queryParametersSupported && ordinaryReadOnly) &&
@@ -1876,6 +1894,7 @@ actor BackendClient {
             (!capabilities.contains(DuckDBCatalogAdmission.indexCapability) || !expectsAgentIdentity &&
                 connection?.sessionPurpose == nil && capabilities.contains(DuckDBCatalogAdmission.catalogCapability)) &&
             (!creates || duckDBStructureCreateSupported && reviewedWrites && !expectsAgentIdentity) &&
+            allowsARTIndexEntry &&
             capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
@@ -2012,7 +2031,7 @@ actor BackendClient {
         try validateTerminalTuningAndExplain(reply, request: request)
         try validateDuckDBRunToFilePayload(reply, request: request)
         try validateDuckDBLogicalRestoreTerminal(reply, command: request.command)
-        try validateDuckDBCreateTerminal(reply, request: request)
+        try validateDuckDBStructureTerminal(reply, request: request)
         try updateTerminalSession(reply, command: request.command)
         try validateOwnedTerminalPayload(reply, request: request)
         retainTerminalStructureReceipts(reply, command: request.command, admission: structureReceipt)
@@ -2042,7 +2061,7 @@ actor BackendClient {
     }
 
     @inline(never)
-    private func validateDuckDBCreateTerminal(_ reply: BackendMessage, request: Pending) throws {
+    private func validateDuckDBStructureTerminal(_ reply: BackendMessage, request: Pending) throws {
         guard let session = request.command.sessionId else { return }
         if let owner = duckDBStructureCreateOwners[session] {
             var updated = owner
@@ -2196,6 +2215,7 @@ actor BackendClient {
             duckDBValueSearchSupported = reply.capabilities?.contains(DuckDBValueSearchAdmission.capability) == true
             duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
             duckDBStructureCreateSupported = reply.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true
+            duckDBARTIndexSupported = reply.capabilities?.contains(DuckDBARTIndexAdmission.capability) == true
             duckDBReviewedRowsSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.negotiatedCapabilities)
@@ -2233,6 +2253,7 @@ actor BackendClient {
             databaseToolsSupported = reply.capabilities?.contains("databaseToolsV1") == true
             dataTransferSupported = reply.capabilities?.contains("dataTransferV1") == true
             duckDBTransferSourceSupported = reply.capabilities?.contains(DuckDBTransferSourceAdmission.capability) == true
+            duckDBTransferTargetSupported = reply.capabilities?.contains(DuckDBTransferTargetAdmission.capability) == true
             nativeCommandsSupported = reply.capabilities?.contains(NativeCommand.capability) == true
             nativeResultValuesSupported = reply.capabilities?.contains(NativeValue.capability) == true
             destructiveStructureSupported = reply.capabilities?.contains("tableStructureDestructiveV1") == true
@@ -2323,8 +2344,8 @@ actor BackendClient {
                 sessionExplainOptionSupport[session] = support
             } else { sessionExplainOptionSupport.removeValue(forKey: session) }
             let capabilities = Set(reply.capabilities ?? [])
-            if reply.engine == .duckdb && command.connection?.sessionPurpose == "structure" {
-                duckDBStructureCreateOwners[session] = DuckDBStructureCreateOwner()
+            if reply.engine == .duckdb, let purpose = command.connection?.sessionPurpose, let scope = DuckDBStructureScope(rawValue: purpose) {
+                duckDBStructureCreateOwners[session] = DuckDBStructureCreateOwner(scope: scope)
             }
             var structureCapabilities = capabilities.intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
             if mariaDBStoredAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&

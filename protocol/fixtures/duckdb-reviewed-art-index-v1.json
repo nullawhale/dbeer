@@ -1,0 +1,189 @@
+{
+  "version": 1,
+  "capability": "duckdbARTIndexCreateV1",
+  "connection": {
+    "type": "connect",
+    "requestId": "connect-art",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "sessionPurpose": "duckdbARTIndex",
+      "duckdb": {
+        "path": "/synthetic/native art.duckdb",
+        "reviewedWrites": true
+      },
+      "policy": {
+        "environment": "development",
+        "readOnly": false
+      }
+    }
+  },
+  "load": {
+    "type": "structure.load",
+    "requestId": "load",
+    "sessionId": "reviewed-art-owner",
+    "queryId": "q-load",
+    "structure": {
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      }
+    }
+  },
+  "preview": {
+    "type": "structure.preview",
+    "requestId": "preview",
+    "sessionId": "reviewed-art-owner",
+    "queryId": "q-preview",
+    "structure": {
+      "baselineId": "baseline",
+      "draft": {
+        "indexes": [
+          {
+            "action": "add",
+            "name": "payload_idx",
+            "columns": [
+              "payload"
+            ]
+          }
+        ],
+        "columns": []
+      }
+    }
+  },
+  "baseline": {
+    "id": "baseline",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "engine": "duckdb",
+    "duckDBCatalog": "native art",
+    "duckDBARTIndexTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111",
+    "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+    "columns": [
+      {
+        "name": "id",
+        "nativeType": "BIGINT",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "payload",
+        "nativeType": "BIGINT",
+        "nullable": false,
+        "canModify": false
+      }
+    ],
+    "keys": [
+      {
+        "name": "PRIMARY",
+        "kind": "primary",
+        "columns": [
+          "id"
+        ],
+        "supported": false
+      }
+    ],
+    "indexes": [],
+    "dependencyProof": false,
+    "limitations": [
+      "Create one nonunique ART index on the non-key BIGINT column. The original table and up to 1,000 rows are checked before and after creation."
+    ]
+  },
+  "plan": {
+    "id": "plan",
+    "baselineId": "baseline",
+    "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "sql": [
+      "CREATE INDEX \"payload_idx\" ON \"native art\".\"main\".\"witness\" USING ART (\"payload\");"
+    ],
+    "risks": [
+      "Create one nonunique ART index on the non-key BIGINT column. The original table and up to 1,000 rows are checked before and after creation."
+    ],
+    "destructive": false
+  },
+  "outcome": {
+    "executionId": "create-index",
+    "planId": "plan",
+    "state": "applied",
+    "steps": [
+      {
+        "state": "applied"
+      }
+    ],
+    "observed": {
+      "id": "observed",
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native art",
+      "duckDBARTIndexTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111",
+      "fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "payload",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "name": "PRIMARY",
+          "kind": "primary",
+          "columns": [
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "payload_idx",
+          "columns": [
+            "payload"
+          ],
+          "unique": false,
+          "supported": false
+        }
+      ],
+      "dependencyProof": false,
+      "limitations": [
+        "Create one nonunique ART index on the non-key BIGINT column. The original table and up to 1,000 rows are checked before and after creation."
+      ]
+    }
+  },
+  "unknown": {
+    "executionId": "create-index",
+    "planId": "plan",
+    "state": "outcomeUnknown",
+    "steps": [
+      {
+        "state": "unknown"
+      }
+    ],
+    "refreshError": "Inspect the current DuckDB table separately to reconcile this retained result."
+  }
+}

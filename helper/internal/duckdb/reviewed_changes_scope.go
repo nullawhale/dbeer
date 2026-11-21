@@ -13,7 +13,7 @@ import (
 	"dbeer/helper/internal/protocol"
 )
 
-const reviewedChangeShape = visibleCatalogRelations + `, target AS (
+const reviewedBigintTableColumns = visibleCatalogRelations + `, target AS (
 	SELECT * FROM visible_relations WHERE schema_name = ? AND name = ? AND kind = 'table' AND has_primary_key
 ), target_constraints AS (
     SELECT k.constraint_type, k.constraint_column_indexes
@@ -30,26 +30,31 @@ const reviewedChangeShape = visibleCatalogRelations + `, target AS (
 	FROM target t JOIN system.main.duckdb_columns() c
 	  ON c.database_oid = t.database_oid AND c.schema_oid = t.schema_oid AND c.table_oid = t.oid
 	CROSS JOIN primary_column p
-	WHERE NOT c.internal
-	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
-	                  WHERE k.constraint_type <> 'PRIMARY KEY' AND NOT
-                      (k.constraint_type = 'NOT NULL' AND system.main.len(k.constraint_column_indexes) = 1
-                       AND system.main.array_extract(k.constraint_column_indexes, 1) = p.ordinal))
-	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_indexes() i
-	                  WHERE i.database_oid = t.database_oid AND i.schema_oid = t.schema_oid AND i.table_oid = t.oid)
+	WHERE NOT c.internal`
+
+const reviewedBigintNoForeignReferences = `
 	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_constraints() k
 	                  WHERE k.database_oid = t.database_oid AND k.schema_oid = t.schema_oid
 	                    AND k.constraint_type = 'FOREIGN KEY'
 	                    AND system.main.lower(k.referenced_table) = system.main.lower(t.name))
 	ORDER BY c.column_index LIMIT 3`
 
+const reviewedChangeShape = reviewedBigintTableColumns + `
+	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
+	                  WHERE k.constraint_type <> 'PRIMARY KEY' AND NOT
+                      (k.constraint_type = 'NOT NULL' AND system.main.len(k.constraint_column_indexes) = 1
+                       AND system.main.array_extract(k.constraint_column_indexes, 1) = p.ordinal))
+	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_indexes() i
+	                  WHERE i.database_oid = t.database_oid AND i.schema_oid = t.schema_oid AND i.table_oid = t.oid)` + reviewedBigintNoForeignReferences
+
 var errReviewedChangeShape = errors.New("This DuckDB table is outside the reviewed two-column BIGINT edit scope.")
 
 type reviewedChangeTable struct {
-	target   reviewedWriteTarget
-	columns  [2]string
-	key      int
-	identity string
+	target                           reviewedWriteTarget
+	columns                          [2]string
+	key                              int
+	identity                         string
+	databaseOID, schemaOID, tableOID int64
 }
 
 func validReviewedChangeName(name string) bool {
@@ -57,11 +62,15 @@ func validReviewedChangeName(name string) bool {
 }
 
 func (s *Session) reviewedChangeTable(ctx context.Context, schema, table string) (reviewedChangeTable, error) {
+	return s.reviewedBigintTable(ctx, schema, table, reviewedChangeShape, true)
+}
+
+func (s *Session) reviewedBigintTable(ctx context.Context, schema, table, shape string, nullableValue bool) (reviewedChangeTable, error) {
 	var proof reviewedChangeTable
 	if !s.SupportsReviewedChanges() || !validReviewedChangeName(schema) || !validReviewedChangeName(table) {
 		return proof, errReviewedChangeShape
 	}
-	_, rows, err := s.catalogQuery(ctx, reviewedChangeShape, schema, table)
+	_, rows, err := s.catalogQuery(ctx, shape, schema, table)
 	if err != nil {
 		return proof, err
 	}
@@ -75,14 +84,18 @@ func (s *Session) reviewedChangeTable(ctx context.Context, schema, table string)
 		}
 	}
 	catalog, ok := a[0].(string)
-	if !ok || a[2] != schema || a[4] != table || a[6] == nil {
+	databaseOID, hasDatabase := a[1].(int64)
+	schemaOID, hasSchema := a[3].(int64)
+	tableOID, hasTable := a[5].(int64)
+	if !ok || !hasDatabase || !hasSchema || !hasTable || a[2] != schema || a[4] != table || a[6] == nil {
 		return proof, errReviewedChangeShape
 	}
+	proof.databaseOID, proof.schemaOID, proof.tableOID = databaseOID, schemaOID, tableOID
 	proof.key = -1
 	for i, row := range rows {
 		name, ok := row[7].(string)
 		isKey, keyKnown := row[11].(bool)
-		if !ok || !validReviewedChangeName(name) || row[8] != "BIGINT" || row[9] != !isKey || row[10] != true || !keyKnown {
+		if !ok || !validReviewedChangeName(name) || row[8] != "BIGINT" || row[9] != (nullableValue && !isKey) || row[10] != true || !keyKnown {
 			return proof, errReviewedChangeShape
 		}
 		proof.columns[i] = name

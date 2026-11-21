@@ -1052,9 +1052,10 @@ final class ApplicationWorkspace: ObservableObject {
 
     func showDataTransfer(_ profile: SavedConnection, mode: String = "csv", schema: String? = nil, table: String? = nil) {
         let duckDBSource = mode == "table" && DuckDBTransferSourceAdmission.allows(profile.settings(password: ""))
+        let duckDBTarget = mode == "csv" && DuckDBTransferTargetAdmission.allows(profile.settings(password: ""))
         guard canManageWorkspace, dataTransfer == nil, databaseTools == nil, tableImporter == nil,
               structureEditor == nil, migrationComposer == nil, physicalStructure == nil,
-              duckDBSource || [.postgresql, .mysql, .mariadb].contains(profile.engine) else { return }
+              duckDBSource || duckDBTarget || [.postgresql, .mysql, .mariadb].contains(profile.engine) else { return }
         let store = credentialStore
         let model = DataTransferModel(profiles: library.savedConnections, resolve: { profile, attempt in
             if profile.engine == .duckdb { return profile.settings(password: "") }
@@ -1074,7 +1075,7 @@ final class ApplicationWorkspace: ObservableObject {
             if self.services[target.id]?.connectionState == .connected { Task { await self.loadSchemas(target.id, refresh: true) } }
         })
         if !duckDBSource { model.targetID = profile.id }
-        model.targetSchema = profile.engine.usesMySQLSyntax ? profile.database : "public"
+        model.targetSchema = duckDBTarget ? "main" : profile.engine.usesMySQLSyntax ? profile.database : "public"
         model.mode = mode
         if mode == "table" {
             model.sourceID = profile.id

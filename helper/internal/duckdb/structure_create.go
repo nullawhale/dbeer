@@ -20,7 +20,7 @@ func (s *Session) SupportsReviewedStructureCreate() bool {
 }
 
 func (s *Session) SupportsRetainedStructureStatus() bool {
-	return s.managedStructure
+	return s.managedStructure || s.managedARTIndex
 }
 
 func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (tableedit.Baseline, error) {
@@ -128,18 +128,18 @@ func (s *Session) applyDuckDBCreate(ctx context.Context, base tableedit.Baseline
 	tx := &reviewedTransaction{owner: s.conn, catalog: base.DuckDBCatalog, plan: []reviewedStatement{{sql: sql, kind: db.StatementTypeCreate}},
 		receipt: reviewedTxReceipt{State: reviewedTxArmed}, loseAck: loseAck}
 	if err = tx.Begin(ctx); err != nil {
-		return s.finishDuckDBCreate(ctx, tx, refused)
+		return s.finishDuckDBStructureTransaction(ctx, tx, refused)
 	}
 	fresh, err := s.StructureLoad(ctx, base.Target)
 	if err != nil || fresh.Fingerprint != base.Fingerprint || !s.sameFile() {
-		return s.finishDuckDBCreate(ctx, tx, refused)
+		return s.finishDuckDBStructureTransaction(ctx, tx, refused)
 	}
 	if err = tx.ApplyNext(ctx); err != nil {
-		return s.finishDuckDBCreate(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB refused the reviewed CREATE TABLE."})
+		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB refused the reviewed CREATE TABLE."})
 	}
 	proof, err := s.reviewedChangeTable(ctx, base.Target.Schema, base.Target.Table)
 	if err != nil || proof.target.Catalog != base.DuckDBCatalog || proof.key != primary || proof.columns != [2]string{draft.Columns[0].Name, draft.Columns[1].Name} || !s.sameFile() {
-		return s.finishDuckDBCreate(ctx, tx, tableedit.Execution{State: "failed", Message: "The created DuckDB table did not match the reviewed definition."})
+		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: "The created DuckDB table did not match the reviewed definition."})
 	}
 	observation := fresh
 	observation.Target.Create = false
@@ -150,10 +150,10 @@ func (s *Session) applyDuckDBCreate(ctx context.Context, base tableedit.Baseline
 	}
 	observation.Keys = []tableedit.Key{{Name: "PRIMARY", Kind: "primary", Columns: []string{proof.columns[primary]}}}
 	if !tableedit.ValidBaseline(observation) || !s.sameFile() {
-		return s.finishDuckDBCreate(ctx, tx, refused)
+		return s.finishDuckDBStructureTransaction(ctx, tx, refused)
 	}
 	if err = tx.Commit(ctx); err != nil {
-		return s.finishDuckDBCreate(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB could not confirm CREATE TABLE."})
+		return s.finishDuckDBStructureTransaction(ctx, tx, tableedit.Execution{State: "failed", Message: "DuckDB could not confirm CREATE TABLE."})
 	}
 	if !s.sameFile() {
 		s.Close()
@@ -162,7 +162,7 @@ func (s *Session) applyDuckDBCreate(ctx context.Context, base tableedit.Baseline
 	return tableedit.Execution{State: "applied", Observation: &observation}
 }
 
-func (s *Session) finishDuckDBCreate(ctx context.Context, tx *reviewedTransaction, result tableedit.Execution) tableedit.Execution {
+func (s *Session) finishDuckDBStructureTransaction(ctx context.Context, tx *reviewedTransaction, result tableedit.Execution) tableedit.Execution {
 	receipt := tx.Status()
 	if receipt.State == reviewedTxActive || receipt.State == reviewedTxRollbackOnly {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)

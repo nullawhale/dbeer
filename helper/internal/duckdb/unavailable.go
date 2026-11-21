@@ -35,4 +35,8 @@ func OpenTransferSource(ctx context.Context, settings protocol.Connection) (adap
 	return Open(ctx, settings)
 }
 
+func OpenTransferTarget(ctx context.Context, settings protocol.Connection, _ bool) (adapter.Session, error) {
+	return Open(ctx, settings)
+}
+
 func ParquetRunToFileAvailable() bool { return false }

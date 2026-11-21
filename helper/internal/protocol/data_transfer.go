@@ -10,6 +10,9 @@ import (
 
 const DataTransferCapability = "dataTransferV1"
 const DuckDBTransferSourceCapability = "duckdbTransferSourceV1"
+const DuckDBTransferTargetCapability = "duckdbTransferTargetV1"
+const MaxDuckDBTransferTargetColumns = 16
+const MaxDuckDBTransferTargetBytes = 8 << 20
 const MaxTransferColumns = 256
 const MaxTransferInputRows = 10000
 const MaxTransferInputBytes = 4 << 20
@@ -81,6 +84,11 @@ func (column TransferColumn) Valid() bool {
 }
 func (endpoint TransferEndpoint) Valid() bool {
 	engine := endpoint.Connection.DatabaseEngine()
+	if engine == "duckdb" {
+		c := endpoint.Connection
+		return c.Valid() && c.Policy != nil && !c.Policy.ReadOnly && c.DuckDB.ReviewedWrites &&
+			c.DuckDBFileIdentity == nil && c.SessionPurpose == "" && endpoint.Schema == "main" && changeNameValid(endpoint.Table)
+	}
 	return (engine == "postgresql" || engine == "mysql" || engine == "mariadb") && endpoint.Connection.Valid() &&
 		endpoint.Connection.SessionPurpose == "" && changeNameValid(endpoint.Schema) && changeNameValid(endpoint.Table)
 }
@@ -117,6 +125,7 @@ func (request TransferRequest) Valid(kind string) bool {
 		return false
 	}
 	width := 0
+	duckDBTarget := request.Target.Connection.DatabaseEngine() == "duckdb"
 	switch request.Mode {
 	case "csv":
 		if request.Source != nil || request.SourceDigest != "" || len(request.Headers) == 0 || len(request.Headers) > MaxTransferColumns || len(request.Rows) > MaxTransferInputRows {
@@ -155,6 +164,9 @@ func (request TransferRequest) Valid(kind string) bool {
 		if request.Source == nil || !request.Source.ValidSource() || request.Headers != nil || request.Rows != nil {
 			return false
 		}
+		if duckDBTarget && request.Source.Connection.DatabaseEngine() == "duckdb" {
+			return false
+		}
 		width = MaxTransferColumns
 		if kind == "transfer.preview" && !transferDigest(request.SourceDigest) || kind == "transfer.describe" && request.SourceDigest != "" {
 			return false
@@ -165,17 +177,30 @@ func (request TransferRequest) Valid(kind string) bool {
 	if kind == "transfer.describe" {
 		return request.Columns == nil
 	}
-	if len(request.Columns) == 0 || len(request.Columns) > MaxTransferColumns {
+	if len(request.Columns) == 0 || len(request.Columns) > MaxTransferColumns ||
+		duckDBTarget && len(request.Columns) > MaxDuckDBTransferTargetColumns {
 		return false
 	}
 	names, sources := map[string]bool{}, map[int]bool{}
 	for _, column := range request.Columns {
-		if !column.Valid() || column.SourceIndex >= width || names[column.Name] || sources[column.SourceIndex] {
+		if !column.Valid() || duckDBTarget && !column.ValidDuckDBTarget() ||
+			column.SourceIndex >= width || names[column.Name] || sources[column.SourceIndex] {
 			return false
 		}
 		names[column.Name], sources[column.SourceIndex] = true, true
 	}
 	return true
+}
+
+func (column TransferColumn) ValidDuckDBTarget() bool {
+	switch column.Type {
+	case "integer", "text", "binary":
+		return column.Valid()
+	case "decimal":
+		return column.Valid() && column.Precision <= 38
+	default:
+		return false
+	}
 }
 
 // ParseTransfer has a closed shape; file contents and connection settings may
@@ -213,7 +238,9 @@ func ParseTransfer(raw json.RawMessage, kind string) (*TransferRequest, bool) {
 			if !valid {
 				return nil, false
 			}
-			connection, valid := parseConnection(parts["connection"])
+			// Only a destination may offer the managed DuckDB field.
+			// Endpoint validation still excludes process-local owner options.
+			connection, valid := parseConnectionFields(parts["connection"], pair.name == "target")
 			if !valid || *pair.endpoint == nil {
 				return nil, false
 			}

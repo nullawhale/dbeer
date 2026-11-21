@@ -33,8 +33,10 @@ struct DuckDBTransferSourceTests {
         let destination = SavedConnection(name: "Server fixture", settings: target)
         let model = DataTransferModel(profiles: [selected, reviewedWriter, destination], resolve: { profile, _ in profile.settings(password: "") },
             current: { _ in true }, authorize: { _, _ in false })
-        #expect(model.profiles.map(\.id) == [selected.id, destination.id] && model.targetProfiles.map(\.id) == [destination.id])
+        #expect(model.sourceProfiles.map(\.id) == [selected.id, destination.id])
+        #expect(model.targetProfiles.map(\.id) == [reviewedWriter.id, destination.id])
         model.mode = "table"; model.sourceID = selected.id; model.sourceSchema = "main"; model.sourceTable = "reviewed_rows"
+        #expect(model.targetProfiles.map(\.id) == [destination.id])
         model.targetID = selected.id; model.targetTable = "new_rows"
         #expect(!model.canDescribe)
         model.targetID = destination.id

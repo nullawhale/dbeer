@@ -20,7 +20,7 @@ struct TableStructureEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(model.create ? "Create Table" : "Edit Structure").font(.title2)
+                Text(model.isDuckDBARTIndex ? "Create ART Index" : (model.create ? "Create Table" : "Edit Structure")).font(.title2)
                 Spacer()
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
@@ -29,7 +29,7 @@ struct TableStructureEditorView: View {
                 TextField("Exact table name", text: Binding(get: { model.table }, set: {
                     guard canEditTarget else { return }; model.table = $0
                 })).textFieldStyle(.roundedBorder).disabled(!canEditTarget)
-                if !model.isDuckDBCreate || model.outcome == nil {
+                if model.duckDBStructureScope == nil || model.outcome == nil {
                     Button(model.outcome != nil ? "Reconcile" : model.baseline == nil ? "Load Structure" : "Reload Structure") {
                         guard canLoad else { return }; Task { await model.load() }
                     }.controlHover().disabled(!canLoad)
@@ -41,7 +41,7 @@ struct TableStructureEditorView: View {
                     .controlHover().disabled(!canLoad)
                     .help("Read the intended resulting table without retrying SQL or changing the historical unknown outcome.")
             }
-            if !model.isDuckDBCreate { HStack {
+            if model.duckDBStructureScope == nil { HStack {
                 Menu("Draft") {
                     Button("Open Draft…") {
                         if model.hasDraft { confirmReplace.wrappedValue = true }
@@ -59,8 +59,9 @@ struct TableStructureEditorView: View {
             } }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(model.isDuckDBCreate ? "Name the two columns, then preview and review the CREATE TABLE statement." :
-                        "Prepare local column, index and key changes. Preview reads metadata and shows the complete SQL; only Apply executes the reviewed plan.")
+                    Text(model.isDuckDBARTIndex ? "Name the index, then preview and review the CREATE INDEX statement." :
+                        (model.isDuckDBCreate ? "Name the two columns, then preview and review the CREATE TABLE statement." :
+                            "Prepare local column, index and key changes. Preview reads metadata and shows the complete SQL; only Apply executes the reviewed plan."))
                         .font(.caption).appSecondaryText()
                     if let baseline = model.baseline {
                         DisclosureGroup("Current loaded structure") { TableStructureBaselineDetails(baseline: baseline) }
@@ -90,7 +91,7 @@ struct TableStructureEditorView: View {
                         TableStructureValidationView(checks: preview.validationChecks, outcome: model.validation)
                     }
                     if let review = model.outcomeReview {
-                        if !model.isDuckDBCreate, let saveEvidence {
+                        if model.duckDBStructureScope == nil, let saveEvidence {
                             Button("Save Outcome Evidence", action: saveEvidence).controlHover().disabled(model.closing || evidenceModel?.isBusy == true)
                                 .help("Save the retained reviewed SQL, intended changes and step outcome as immutable local evidence.")
                         }

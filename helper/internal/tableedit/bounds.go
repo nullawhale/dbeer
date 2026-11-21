@@ -12,7 +12,7 @@ func ValidBaseline(b Baseline) bool {
 		return false
 	}
 	if b.Engine == "duckdb" {
-		if !validDuckDBCreateBaseline(b) {
+		if !validDuckDBStructureBaseline(b) {
 			return false
 		}
 	} else if b.DuckDBCatalog != "" {
@@ -62,14 +62,20 @@ func ValidBaseline(b Baseline) bool {
 	return true
 }
 
-func validDuckDBCreateBaseline(b Baseline) bool {
+func validDuckDBStructureBaseline(b Baseline) bool {
 	if b.Target.Schema != "main" || !IsDigest(b.Scope) || b.DuckDBCatalog == "" || len(b.DuckDBCatalog) > 256 ||
-		!utf8.ValidString(b.DuckDBCatalog) || strings.ContainsRune(b.DuckDBCatalog, 0) || len(b.Indexes) != 0 ||
+		!utf8.ValidString(b.DuckDBCatalog) || strings.ContainsRune(b.DuckDBCatalog, 0) ||
 		b.Advanced != nil || b.DependencyProof {
 		return false
 	}
 	if b.Target.Create {
-		return b.NativeTargetID == "" && len(b.Columns)+len(b.Keys) == 0
+		return !b.DuckDBARTIndexCreate && b.NativeTargetID == "" && len(b.Columns)+len(b.Keys)+len(b.Indexes) == 0
+	}
+	if b.DuckDBARTIndexCreate {
+		return validDuckDBARTIndexBaseline(b)
+	}
+	if len(b.Indexes) != 0 {
+		return false
 	}
 	if !IsDigest(b.NativeTargetID) || len(b.Columns) != 2 || len(b.Keys) != 1 || b.Columns[0].Name == b.Columns[1].Name {
 		return false
@@ -85,4 +91,36 @@ func validDuckDBCreateBaseline(b Baseline) bool {
 		}
 	}
 	return b.Columns[0].Nullable != b.Columns[1].Nullable
+}
+
+func validDuckDBARTIndexBaseline(b Baseline) bool {
+	if !IsDigest(b.NativeTargetID) || len(b.Columns) != 2 || len(b.Keys) != 1 || len(b.Indexes) > 1 ||
+		b.Columns[0].Name == b.Columns[1].Name {
+		return false
+	}
+	key := b.Keys[0]
+	if key.Kind != "primary" || key.Name != "PRIMARY" || key.Supported || len(key.Columns) != 1 ||
+		key.Reference != nil || len(key.ReferenceColumns) != 0 || key.OnDelete != "" || key.OnUpdate != "" {
+		return false
+	}
+	value := ""
+	foundPrimary := false
+	for _, column := range b.Columns {
+		if !reflect.DeepEqual(column, ObservedColumn{Name: column.Name, NativeType: "BIGINT"}) {
+			return false
+		}
+		if column.Name == key.Columns[0] {
+			foundPrimary = true
+		} else {
+			value = column.Name
+		}
+	}
+	if !foundPrimary || value == "" {
+		return false
+	}
+	if len(b.Indexes) == 0 {
+		return true
+	}
+	index := b.Indexes[0]
+	return Identifier(index.Name) && reflect.DeepEqual(index, Index{Name: index.Name, Columns: []string{value}})
 }

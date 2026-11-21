@@ -28,7 +28,7 @@ enum DuckDBStructureCreateAdmission {
 
     static func validBaselineShape(_ baseline: StructureBaseline) -> Bool {
         guard let catalog = baseline.duckDBCatalog, (1...256).contains(catalog.utf8.count), !catalog.contains("\0"),
-              baseline.target.schema == "main", baseline.target.reconcile == nil, baseline.advanced == nil, baseline.indexes == [],
+              baseline.duckDBARTIndexTableIdentity == nil, baseline.target.schema == "main", baseline.target.reconcile == nil, baseline.advanced == nil, baseline.indexes == [],
               baseline.dependencyProof == false, baseline.limitations == [limitation],
               baseline.mariaDBNumericRebuildAvailable == nil, baseline.mariaDBMixedRebuildAvailable == nil,
               baseline.mariaDBTimestampHistory == nil, baseline.mariaDBTimestampHistoryAppendAvailable == nil else { return false }
@@ -69,6 +69,7 @@ private extension Array {
 }
 
 struct DuckDBStructureCreateOwner {
+    let scope: DuckDBStructureScope
     private var baseline: StructureBaseline?
     private var draft: StructureDraft?
     private var plan: StructurePlan?
@@ -107,11 +108,11 @@ struct DuckDBStructureCreateOwner {
         guard let payload = command.structure, payload.valid(for: command.type) else { throw BackendRequestError.invalidCommand }
         switch command.type {
         case "structure.load":
-            guard live, !dispatched, let target = payload.target, DuckDBStructureCreateAdmission.target(target),
+            guard live, !dispatched, let target = payload.target, scope.target(target),
                   payload == .init(target: target) else { throw BackendRequestError.invalidCommand }
         case "structure.preview":
             guard live, !dispatched, let baseline, let draft = payload.draft,
-                  payload.baselineId?.utf8.elementsEqual(baseline.id.utf8) == true, DuckDBStructureCreateAdmission.validDraft(draft),
+                  payload.baselineId?.utf8.elementsEqual(baseline.id.utf8) == true, scope.validDraft(draft, for: baseline),
                   payload == .init(baselineId: baseline.id, draft: draft) else { throw BackendRequestError.invalidCommand }
         case "structure.apply":
             guard live, !dispatched, let invocation, let requestedApply = payload.apply, let grant,
@@ -147,12 +148,12 @@ struct DuckDBStructureCreateOwner {
             grant = assessment.authorization
         case "structure.load":
             guard started, reply.connected == true, reply.transactionStatus == .idle, let value = reply.structure?.baseline,
-                  value.engine == "duckdb", value.target == command.structure?.target else { throw BackendTransportError(.invalidMessage) }
+                  value.engine == "duckdb", value.target == command.structure?.target, scope.admitsLoad(value) else { throw BackendTransportError(.invalidMessage) }
             baseline = value
         case "structure.preview":
             guard started, reply.connected == true, reply.transactionStatus == .idle, let baseline,
                   let draft = command.structure?.draft, let plan = reply.structure?.plan,
-                  DuckDBStructureCreateAdmission.matchesPlan(plan, draft, baseline) else { throw BackendTransportError(.invalidMessage) }
+                  scope.matchesPlan(plan, draft, baseline) else { throw BackendTransportError(.invalidMessage) }
             self.draft = draft; self.plan = plan
         case "structure.apply", "structure.status":
             guard reply.structure?.validation == nil,
@@ -176,7 +177,7 @@ struct DuckDBStructureCreateOwner {
                 guard next.state == "applied", next.refreshError == nil, next.steps[0].message == nil,
                       observed.duckDBCatalog.map({ StructureTarget.sameIdentifier($0, baseline.duckDBCatalog ?? "") }) == true,
                       observed.fingerprint != baseline.fingerprint,
-                      DuckDBStructureCreateAdmission.observes(observed, target: plan.target, draft: draft) else {
+                      scope.observes(observed, target: plan.target, draft: draft, original: baseline) else {
                     throw BackendTransportError(.invalidMessage)
                 }
             } else if next.state != "applying", next.refreshError?.isEmpty != false {

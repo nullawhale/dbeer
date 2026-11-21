@@ -55,6 +55,10 @@
 - Follow confirmed DuckDB local links on the connection that loaded the row,
   and see those links in the ER diagram.
 - Compare supported table data across two distinct read-only DuckDB files.
+- Review and import bounded CSV data or supported server-table values into
+  a new table in an opted-in DuckDB file.
+- Review creation of a nonunique ART index on an eligible DuckDB table and
+  check the original table and its rows after commit.
 - Bind typed parameters for DuckDB reads and review the exact bound query for
   Explain Analyze on its original connection.
 - Browse native DuckDB secondary-index definitions on stored tables.

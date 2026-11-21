@@ -25,6 +25,7 @@ var ErrInvalid = errors.New("Transfer definitions or values are incompatible.")
 var ErrChanged = errors.New("The source structure changed. Describe and review the transfer again.")
 var ErrExists = errors.New("The destination already exists. Choose a new table name.")
 var ErrQuota = errors.New("The private transfer workspace exceeded its 4 GiB limit.")
+var ErrDuckDBTargetLimit = errors.New("This DuckDB destination accepts up to 10,000 rows and 8 MiB of mapped values.")
 
 type Description struct {
 	Columns []protocol.TransferColumn
@@ -216,6 +217,10 @@ func Normalize(value protocol.CellValue, column protocol.TransferColumn, engine 
 func Infer(headers []string, rows [][]protocol.CellValue, engine string) ([]protocol.TransferColumn, []string) {
 	columns := make([]protocol.TransferColumn, len(headers))
 	notices := []string{}
+	kinds := []string{"integer", "decimal", "boolean", "date", "timestampTZ", "timestamp", "json", "binary", "text"}
+	if engine == "duckdb" {
+		kinds = []string{"integer", "decimal", "binary", "text"}
+	}
 	for index, header := range headers {
 		name := strings.TrimSpace(header)
 		if name == "" {
@@ -263,7 +268,7 @@ func Infer(headers []string, rows [][]protocol.CellValue, engine string) ([]prot
 				nonnull = append(nonnull, row[index])
 			}
 		}
-		for _, kind := range []string{"integer", "decimal", "boolean", "date", "timestampTZ", "timestamp", "json", "binary", "text"} {
+		for _, kind := range kinds {
 			candidate := column
 			candidate.Type = kind
 			if kind == "decimal" {
@@ -322,7 +327,8 @@ func Infer(headers []string, rows [][]protocol.CellValue, engine string) ([]prot
 }
 
 func ValidateColumns(columns []protocol.TransferColumn, engine string) error {
-	if len(columns) == 0 || len(columns) > protocol.MaxTransferColumns {
+	if len(columns) == 0 || len(columns) > protocol.MaxTransferColumns ||
+		engine == "duckdb" && len(columns) > protocol.MaxDuckDBTransferTargetColumns {
 		return ErrInvalid
 	}
 	seen := map[string]bool{}
@@ -331,7 +337,7 @@ func ValidateColumns(columns []protocol.TransferColumn, engine string) error {
 		if engine == "mariadb" {
 			key = strings.ToLower(key)
 		}
-		if !column.Valid() || seen[key] || (engine == "mysql" || engine == "mariadb") && utf8.RuneCountInString(column.Name) > 64 || engine == "postgresql" && len([]byte(column.Name)) > 63 || column.Type == "decimal" && !transferDecimalFits(engine, column.Precision, column.Scale) {
+		if !column.Valid() || engine == "duckdb" && !column.ValidDuckDBTarget() || seen[key] || (engine == "mysql" || engine == "mariadb") && utf8.RuneCountInString(column.Name) > 64 || engine == "postgresql" && len([]byte(column.Name)) > 63 || column.Type == "decimal" && !transferDecimalFits(engine, column.Precision, column.Scale) {
 			return ErrInvalid
 		}
 		seen[key] = true
@@ -369,6 +375,8 @@ func transferDecimalFits(engine string, precision, scale int) bool {
 		return precision <= 65 && scale <= 30
 	case "mariadb":
 		return precision <= 65 && scale <= 38
+	case "duckdb":
+		return precision <= 38
 	}
 	return true
 }

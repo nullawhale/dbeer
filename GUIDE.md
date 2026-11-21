@@ -103,6 +103,11 @@ operation previews the exact SQL and verifies the new table inside its native
 transaction before committing. DBeer retains the result on the original
 operation owner.
 
+Use **Create ART Index** on an eligible `main` table in an opted-in DuckDB
+file. The table has a BIGINT primary key, one other NOT NULL BIGINT column,
+and up to 1,000 rows. The action previews a nonunique index on the value
+column and verifies the original table and its rows after commit.
+
 Compare the schema of two ordinary read-only DuckDB profiles in **Schema
 Comparison**. Basic numeric and Boolean columns and their primary and unique
 keys are compared in native ordinal order. The report shows incomplete evidence
@@ -147,6 +152,14 @@ copy a persistent table to a new PostgreSQL, MySQL, or MariaDB table. The
 reviewed transfer supports BIGINT, DECIMAL, BLOB, VARCHAR and SQL NULL within
 the destination's type limits. Preview freezes the reviewed values. Review
 the destination column mappings and omissions before applying.
+
+With **Allow Reviewed Changes** enabled, use **Create Table from CSV** on a
+DuckDB profile or choose that profile as the destination for a server-table
+copy. Disconnect other sessions and use a checkpointed local file. The new
+table goes in `main` and can contain up to 16 mapped BIGINT, DECIMAL, VARCHAR
+or BLOB columns. Preview stages up to 10,000 rows and 8 MiB of mapped values.
+Apply creates the table and checks its exact rows within one native
+transaction.
 
 You can also share a DuckDB profile with a connected MCP client. DBeer limits
 the grant to the approved file and allows single read-only SQL queries and

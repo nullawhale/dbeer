@@ -1,0 +1,31 @@
+{
+  "version": 6,
+  "capability": "duckdbTransferTargetV1",
+  "preview": {
+    "type": "transfer.preview",
+    "requestId": "managed-csv-preview",
+    "transfer": {
+      "mode": "csv",
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "policy": {"environment": "development", "readOnly": false},
+          "duckdb": {"path": "/fixtures/destination.duckdb", "reviewedWrites": true}
+        },
+        "schema": "main",
+        "table": "reviewed"
+      },
+      "headers": ["value"],
+      "rows": [[{"kind": "text", "value": "12345678901234567890123456789.012345678"}], [{"kind": "null"}]],
+      "columns": [
+        {"sourceIndex": 0, "name": "value", "type": "decimal", "precision": 38, "scale": 9, "nullable": true}
+      ]
+    }
+  }
+}

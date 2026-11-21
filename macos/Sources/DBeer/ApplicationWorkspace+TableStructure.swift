@@ -34,17 +34,29 @@ extension ApplicationWorkspace {
     func canCreateTableStructure(_ node: CatalogNode) -> Bool {
         guard node.kind == .schema || node.kind == .group && node.objectKind == "table" else { return false }
         guard let service = services[node.profileID], service.engine == .duckdb else { return canEditTableStructure(node) }
+        return canStartDuckDBStructure(node, scope: .table)
+    }
+
+    func canCreateDuckDBARTIndex(_ node: CatalogNode) -> Bool {
+        node.kind == .object && node.objectKind == "table" && DuckDBARTIndexAdmission.identifier(node.name) &&
+            canStartDuckDBStructure(node, scope: .artIndex)
+    }
+
+    private func canStartDuckDBStructure(_ node: CatalogNode, scope: DuckDBStructureScope) -> Bool {
+        guard let service = services[node.profileID], service.engine == .duckdb else { return false }
         return canManageWorkspace && structureEditor == nil && tableImporter == nil && migrationComposer == nil &&
             physicalStructure == nil && canStartTableStructure(node.profileID) && service.connectionState == .connected &&
             service.duckdb?.reviewedWrites == true && !service.policy.readOnly && node.schema == "main" &&
-            service.capabilities.contains(DuckDBStructureCreateAdmission.capability)
+            service.capabilities.contains(scope.capability)
     }
 
-    func openTableStructure(_ node: CatalogNode, create: Bool, bindingIsCurrent: @escaping () -> Bool = { true },
+    func openTableStructure(_ node: CatalogNode, create: Bool, artIndex: Bool = false, bindingIsCurrent: @escaping () -> Bool = { true },
                             initialDraft: StructureDraft? = nil, changed: @escaping (TableStructureExecutionReview) -> Void = { _ in }) async {
-        guard structureEditor == nil, create ? canCreateTableStructure(node) : canEditTableStructure(node),
+        let admitted = artIndex ? !create && canCreateDuckDBARTIndex(node) : (create ? canCreateTableStructure(node) : canEditTableStructure(node))
+        guard structureEditor == nil, admitted, !artIndex || initialDraft == nil,
               let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
               let service = services[profile.id], let originSession = service.sessionId else { return }
+        let duckDBScope: DuckDBStructureScope? = profile.engine == .duckdb ? (artIndex ? .artIndex : .table) : nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var profileIdentity = profile; profileIdentity.name = ""
@@ -79,7 +91,7 @@ extension ApplicationWorkspace {
                 var settings = profile.settings(password: password)
                 guard sshSnapshot?.configuration == profile.ssh else { throw ExecutionPolicyError(message: "The SSH configuration changed. Reconnect the profile.") }
                 settings.ssh = sshSnapshot
-                settings.sessionPurpose = "structure"
+                settings.sessionPurpose = duckDBScope?.rawValue ?? "structure"
                 try await SSHConnectionReview.prepare(settings, client: client)
                 guard current() else { throw ExecutionPolicyError(message: "The connection changed during SSH preparation.") }
                 let response = try await client.request(.connect(settings))
@@ -88,10 +100,12 @@ extension ApplicationWorkspace {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed or the helper does not support structure editing.")
                 }
-                if profile.engine == .duckdb {
-                    guard response.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true else {
+                if let duckDBScope {
+                    guard response.capabilities?.contains(duckDBScope.capability) == true else {
                         _ = try? await client.request(.disconnect(sessionId: session))
-                        throw ExecutionPolicyError(message: "The helper does not support reviewed DuckDB table creation.")
+                        throw ExecutionPolicyError(message: duckDBScope == .artIndex ?
+                            "The helper does not support reviewed DuckDB ART index creation." :
+                            "The helper does not support reviewed DuckDB table creation.")
                     }
                     lease.client = client
                     return session
@@ -220,15 +234,15 @@ extension ApplicationWorkspace {
                 return await client.hasExited()
             }, changed: { [weak self] review in
                 guard let self else { return }
-                let observedCreate = profile.engine == .duckdb && review.outcome.state == "applied" && current() &&
-                    review.outcome.observed.map { DuckDBStructureCreateAdmission.observes($0, target: review.plan.target, draft: review.draft) } == true
-                let refresh = profile.engine != .duckdb || observedCreate
+                let observedDuckDB = review.outcome.state == "applied" && current() &&
+                    review.outcome.observed.map { duckDBScope?.observes($0, target: review.plan.target, draft: review.draft) == true } == true
+                let refresh = duckDBScope == nil || observedDuckDB
                 if refresh {
                     for document in self.documents where document.profileID == profile.id { document.markQueryResultStale() }
                 }
                 self.recordStructureOutcome(profile.id, schema: review.plan.target.schema, table: review.plan.target.table,
-                    review: review, refreshMetadata: refresh, preserveSchemaObservation: observedCreate)
-                if observedCreate {
+                    review: review, refreshMetadata: refresh, preserveSchemaObservation: observedDuckDB)
+                if observedDuckDB {
                     Task { @MainActor [weak self] in
                         guard current() else { return }
                         await self?.loadSchemas(profile.id)

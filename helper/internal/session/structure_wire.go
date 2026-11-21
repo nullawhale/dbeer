@@ -15,6 +15,11 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		if b == nil {
 			return nil
 		}
+		if b.Engine == "duckdb" && b.DuckDBARTIndexCreate {
+			projected := *b
+			projected.DuckDBARTIndexTableIdentity = b.NativeTargetID
+			return &projected
+		}
 		capabilities := adapter.Capabilities(b.Engine)
 		timestampHistory = timestampHistory && b.ObservedMariaDBTimestampHistory() &&
 			slices.Contains(capabilities, protocol.StructureMariaDBTimestampHistoryCapability)

@@ -142,6 +142,9 @@ struct ProfileCatalogRow: View {
             }
         }
         if profile.engine == .duckdb {
+            if DuckDBTransferTargetAdmission.allows(profile.settings(password: "")) {
+                menu.addCatalogAction("Create Table from CSV…", enabled: workspace.canManageWorkspace) { workspace.showDataTransfer(profile) }
+            }
             if DuckDBTransferSourceAdmission.allows(profile.settings(password: "")) {
                 menu.addCatalogAction("Copy Table to Connection…", enabled: workspace.canManageWorkspace) {
                     workspace.showDataTransfer(profile, mode: "table")
@@ -207,6 +210,10 @@ struct CatalogBranchView: View {
         }
         if workspace.canCreateTableStructure(node) {
             menu.addCatalogAction("Create Table…") { Task { await workspace.openTableStructure(node, create: true) } }
+        } else if workspace.canCreateDuckDBARTIndex(node) {
+            menu.addCatalogAction("Create ART Index…") {
+                Task { await workspace.openTableStructure(node, create: false, artIndex: true) }
+            }
         } else if node.kind == .object, workspace.canEditTableStructure(node) {
             menu.addCatalogAction("Edit Structure…") { Task { await workspace.openTableStructure(node, create: false) } }
         }
