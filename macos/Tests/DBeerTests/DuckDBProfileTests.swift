@@ -210,6 +210,17 @@ struct DuckDBProfileTests {
             #expect(values[0].value == exactJSON && values[0].nativeType == "JSON")
             #expect(values[1].entries?.map { $0.key.value } == ["3", "1"])
             #expect(values[1].entries?.last?.value.kind == "null")
+            let temporal = "SELECT TIMESTAMPTZ_NS '1970-01-01 05:44:59.999999999+05:45', " +
+                "[DATE '0001-01-01 (BC)', DATE 'infinity', NULL]::DATE[]"
+            nested.text = temporal
+            await workspace.run(nested, sql: temporal)
+            let captured = try #require(nestedRuntime.result?.nativeValues?.first)
+            try #require(nestedRuntime.queryFailure == nil && captured.count == 2)
+            #expect(captured[0] == NativeValue(kind: "native", value: "1969-12-31 23:59:59.999999999+00",
+                                               engine: "duckdb", nativeType: "TIMESTAMPTZ_NS"))
+            #expect(nestedRuntime.result?.rows?.first?.first == "1969-12-31 23:59:59.999999999+00")
+            #expect(captured[1].items?.map(\.value) == ["0001-01-01 (BC)", "infinity", nil])
+            #expect(captured[1].items?.last?.kind == "null")
             restoredId = first.id
         } catch {
             await workspace.shutdown()

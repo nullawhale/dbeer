@@ -45,6 +45,9 @@ var rawScalarNames = map[db.Type]string{
 	db.TypeHugeInt: "HUGEINT", db.TypeUHugeInt: "UHUGEINT", db.TypeBigNum: "BIGNUM",
 	db.TypeFloat: "FLOAT", db.TypeDouble: "DOUBLE", db.TypeVarchar: "VARCHAR", db.TypeBlob: "BLOB",
 	db.TypeUUID: "UUID", db.TypeInterval: "INTERVAL", db.TypeBit: "BIT",
+	db.TypeDate: "DATE", db.TypeTime: "TIME", db.TypeTimeNS: "TIME_NS", db.TypeTimeTZ: "TIME WITH TIME ZONE",
+	db.TypeTimestamp: "TIMESTAMP", db.TypeTimestampS: "TIMESTAMP_S", db.TypeTimestampMS: "TIMESTAMP_MS",
+	db.TypeTimestampNS: "TIMESTAMP_NS", db.TypeTimestampTZ: "TIMESTAMP WITH TIME ZONE", db.TypeTimestampTZNS: "TIMESTAMPTZ_NS",
 }
 
 func describeRawType(typ db.LogicalType, depth int) (*rawShape, error) {
@@ -239,6 +242,10 @@ func decodeRawNonNull(vec db.Vector, typ *rawShape, index, extent uint64, budget
 		return rawObject(vec, typ, index, extent, budget)
 	case db.TypeVarchar, db.TypeBlob, db.TypeBigNum, db.TypeBit:
 		return rawStringValue(vec, typ, index, extent, budget)
+	case db.TypeDate, db.TypeTime, db.TypeTimeNS, db.TypeTimeTZ, db.TypeTimestamp, db.TypeTimestampS,
+		db.TypeTimestampMS, db.TypeTimestampNS, db.TypeTimestampTZ, db.TypeTimestampTZNS:
+		text, err := rawTemporalValue(vec, typ.kind, index, extent)
+		return protocol.NativeScalar("native", text), err
 	case db.TypeUUID:
 		value, err := rawAt[db.HugeInt](vec, index, extent)
 		if err != nil {

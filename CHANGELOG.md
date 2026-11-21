@@ -9,6 +9,10 @@
   catalog, inspect definitions and keys, and open bounded table or view data.
 - Stream DuckDB query results with client backpressure and preserve original
   JSON text, variable-length lists and ordered maps within the result limits.
+- Preserve DuckDB date and time values, temporal infinity, nanosecond precision,
+  and stored time-of-day offsets in streamed results.
+- Build DuckDB ER diagrams from declared foreign keys, including composite and
+  self-referencing keys, bound to the selected local file.
 - Read explicitly shared DuckDB files through MCP with a native file identity
   check and read-only catalog and query scopes.
 - Save a standalone DuckDB file backup, including committed WAL data, to a

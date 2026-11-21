@@ -149,7 +149,6 @@ func TestDuckDBNativeReadOnlyBoundaries(t *testing.T) {
 		"enable":   "SET enable_external_access = true",
 		"load":     "LOAD httpfs",
 		"read CSV": "SELECT * FROM read_csv_auto('" + foreign + "')",
-		"raw time": `SELECT '24:00:00'::TIME`,
 	} {
 		r := query(t.Context(), physical, sql)
 		if r.Type != "error" || !r.SQLNotExecuted || !r.Connected || strings.Contains(r.Message, foreign) {

@@ -194,8 +194,7 @@ struct CatalogBranchView: View {
 
     private var contextMenu: NSMenu {
         let menu = NSMenu()
-        if (node.kind == .schema || (node.kind == .object && node.objectKind == "table")),
-           workspace.library.savedConnections.contains(where: { $0.id == node.profileID && [.postgresql, .mysql, .mariadb, .sqlite].contains($0.engine) }) {
+        if workspace.canOpenERDiagram(node) {
             menu.addCatalogAction("Open ER Diagram…") { workspace.openERDiagram(node) }
         }
         if workspace.canEditTableStructure(node) {

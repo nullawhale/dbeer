@@ -12,8 +12,11 @@ enum DuckDBCatalogAdmission {
               (request.kind == "search") == (request.search?.isEmpty == false) else { return false }
         let tableOrView = request.objectKind == "table" || request.objectKind == "view"
         switch request.kind {
-        case "schemas", "search":
+        case "schemas":
             return request.schema == nil && request.object == nil && request.objectKind == nil && request.page == nil
+        case "search":
+            let validSchema = request.schema.map { !$0.isEmpty && $0.utf8.count <= 1_024 && !$0.contains("\0") } ?? true
+            return validSchema && request.object == nil && request.objectKind == nil && request.page == nil
         case "objects":
             return tableOrView && request.schema?.isEmpty == false && request.object == nil && request.page == nil
         case "columns", "keys", "foreignKeys", "definition", "name", "select":

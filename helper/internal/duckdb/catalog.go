@@ -43,7 +43,7 @@ const catalogObjectList = `SELECT name, kind, schema_name AS "schema", '' AS ide
 const catalogColumns = `SELECT c.column_name AS name, c.data_type AS "nativeType", c.is_nullable::VARCHAR AS nullable,
 	CASE WHEN c.is_generated THEN NULL ELSE c.column_default END AS "default",
 	COALESCE(c.generation_expression, '') AS generated,
-	COALESCE(system.main.list_position(k.constraint_column_names, c.column_name), 0)::VARCHAR AS "primaryKey",
+	COALESCE(system.main.list_position(k.constraint_column_indexes, c.column_index - 1), 0)::VARCHAR AS "primaryKey",
 	'false' AS editable, 'DuckDB connections are read-only.' AS "editReason", NULL::VARCHAR AS comparison
 	FROM system.main.duckdb_columns() c
 	LEFT JOIN system.main.duckdb_constraints() k
@@ -61,24 +61,36 @@ const catalogKeys = `SELECT constraint_name AS name,
 	ORDER BY constraint_index LIMIT 1001`
 
 // Native DuckDB requires a referenced table to be in the source schema and
-// catalog. Both lists retain the declared order. Native names can repeat,
-// while the shared catalog groups by name. Coalesce identical mappings and
-// reject a name that identifies different mappings.
+// catalog. Constraints retain the spelling used in DDL, while the diagram
+// identifies endpoints by exact catalog names. Resolve the stored zero-based
+// source indexes and fold only ASCII when looking up a referenced identifier.
+// Coalesce identical mappings and reject ambiguous native constraint names.
 const catalogForeignKeys = `WITH mappings AS (
-	SELECT DISTINCT constraint_name, schema_name, referenced_table,
-	       constraint_column_names, referenced_column_names
+	SELECT DISTINCT constraint_name, database_name, schema_oid, table_oid, schema_name, referenced_table,
+	       constraint_column_indexes, referenced_column_names
 	FROM system.main.duckdb_constraints()
 	WHERE database_name = ? AND schema_oid = ? AND table_oid = ? AND constraint_type = 'FOREIGN KEY'
 ), named AS (
 	SELECT *, count(*) OVER (PARTITION BY constraint_name) AS name_count FROM mappings
 )
-	SELECT CASE WHEN k.name_count = 1 THEN k.constraint_name
-	       ELSE system.main.error('Ambiguous DuckDB foreign key name.') END AS name,
-	k.schema_name AS "targetSchema", k.referenced_table AS "targetTable", part.source AS "sourceColumn",
-	system.main.array_extract(k.referenced_column_names, part.position) AS "targetColumn",
+	SELECT CASE WHEN k.name_count = 1 AND sc.column_name IS NOT NULL AND tc.column_name IS NOT NULL
+	                 AND system.main.array_length(k.constraint_column_indexes) = system.main.array_length(k.referenced_column_names)
+	       THEN k.constraint_name ELSE system.main.error('Unresolved or ambiguous DuckDB foreign key.') END AS name,
+	k.schema_name AS "targetSchema", t.table_name AS "targetTable", sc.column_name AS "sourceColumn",
+	tc.column_name AS "targetColumn",
 	part.position::VARCHAR AS position
 	FROM named k
-	CROSS JOIN LATERAL system.main.unnest(k.constraint_column_names) WITH ORDINALITY AS part(source, position)
+	LEFT JOIN LATERAL system.main.unnest(k.constraint_column_indexes) WITH ORDINALITY AS part(source_index, position) ON true
+	LEFT JOIN system.main.duckdb_columns() sc ON sc.database_name = k.database_name AND sc.schema_oid = k.schema_oid
+	  AND sc.table_oid = k.table_oid AND sc.column_index = part.source_index + 1 AND NOT sc.internal
+	LEFT JOIN system.main.duckdb_tables() t ON t.database_name = k.database_name AND t.schema_oid = k.schema_oid
+	  AND NOT t.internal AND NOT t.temporary
+	  AND system.main.translate(t.table_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+	      system.main.translate(k.referenced_table, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+	LEFT JOIN system.main.duckdb_columns() tc ON tc.database_name = t.database_name AND tc.schema_oid = t.schema_oid
+	  AND tc.table_oid = t.table_oid AND NOT tc.internal
+	  AND system.main.translate(tc.column_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+	      system.main.translate(system.main.array_extract(k.referenced_column_names, part.position), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
 	ORDER BY k.constraint_name, part.position LIMIT 1001`
 
 var errDuckDBCatalogLimit = errors.New("The DuckDB catalog result exceeds the supported size.")

@@ -33,8 +33,10 @@ filename, and importing a profile requires choosing the local file again.
 The preview supports `SELECT`, `VALUES`, read-only CTEs and simple `SHOW` and
 `DESCRIBE` statements. Native streaming retains exact integers and decimals,
 binary values, original JSON text, ordered maps, lists, fixed arrays, structs and
-unions within its decoding limits. Cast temporal and ENUM values to `VARCHAR`
-for display in this preview. The grid retains up to 1,000 rows within its result
+unions within its decoding limits. Dates and times retain their native precision,
+including nanosecond timestamps and temporal infinity. Zoned timestamps display
+in UTC. Times with a stored offset retain it, including offset seconds. Cast ENUM
+values to `VARCHAR` for display. The grid retains up to 1,000 rows within its result
 size limits. DuckDB runs with read-only
 file access, external data reads and extension loading disabled, and no disk
 spill. The preview accepts single read statements without parameters. The
@@ -43,6 +45,11 @@ Inspect a relation to see column metadata, keys and its definition. The data
 grid displays up to 200 rows per page. Tables with an eligible primary key can
 open additional pages. Views and keyless tables display their first page.
 Custom browse filters are outside this preview.
+
+Open **ER Diagram** from a connected DuckDB schema or table to build a diagram
+from declared foreign keys. The table picker searches the selected schema.
+Each source is bound to its saved local file and must be confirmed after a
+profile change.
 
 Use **Explain** on an ordinary read-only DuckDB query to see its estimated
 plan. **Analyze** asks for confirmation before running the query on that same

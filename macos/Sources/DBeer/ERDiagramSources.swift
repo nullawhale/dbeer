@@ -13,8 +13,11 @@ struct ERDiagramSource: Codable, Equatable, Identifiable, Sendable {
         profileID = profile.id; engine = profile.engine; database = profile.database
         fingerprint = LogicalRelationshipEndpoint.fingerprint(profile); name = profile.name
     }
+    static func supportsEngine(_ engine: DatabaseEngine) -> Bool {
+        [.postgresql, .mysql, .mariadb, .sqlite, .duckdb].contains(engine)
+    }
     var isValid: Bool {
-        [.postgresql, .mysql, .mariadb, .sqlite].contains(engine) && database.utf8.count <= 1_024 && !database.contains("\0") &&
+        Self.supportsEngine(engine) && database.utf8.count <= 1_024 && !database.contains("\0") &&
             name.utf8.count <= 1_024 && fingerprint.utf8.count == 64 &&
             fingerprint.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }

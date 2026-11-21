@@ -1,10 +1,17 @@
 import Foundation
 
 extension ApplicationWorkspace {
+    func canOpenERDiagram(_ node: CatalogNode) -> Bool {
+        guard canManageWorkspace, node.kind == .schema || (node.kind == .object && node.objectKind == "table"),
+              let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
+              ERDiagramSource.supportsEngine(profile.engine) else { return false }
+        return profile.engine != .duckdb || canReadCatalog(profile.id)
+    }
+
     @discardableResult
     func openERDiagram(_ node: CatalogNode) -> SQLDocument? {
-        guard canManageWorkspace, let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
-              [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine), node.kind == .schema || (node.kind == .object && node.objectKind == "table") else { return nil }
+        guard canOpenERDiagram(node),
+              let profile = library.savedConnections.first(where: { $0.id == node.profileID }) else { return nil }
         var stored = StoredERDiagram(profileID: profile.id, engine: profile.engine, database: profile.database)
         stored.sources = [.init(profile)]
         if node.kind == .object {
@@ -29,7 +36,11 @@ extension ApplicationWorkspace {
             user: service.user, password: "", sslMode: service.sslMode,
             sslRootCert: service.sslRootCert.isEmpty ? nil : service.sslRootCert, engine: service.engine,
             policy: service.policy, contactPoints: service.contactPoints, localDatacenter: service.localDatacenter,
-            consistency: service.consistency, ssh: service.ssh, passwordCommand: service.passwordCommand, mongodb: service.mongodb, sqlite: service.sqlite)
+            consistency: service.consistency, ssh: service.ssh, passwordCommand: service.passwordCommand,
+            mongodb: service.mongodb, sqlite: service.sqlite, duckdb: service.duckdb)
+        if profile.engine == .duckdb {
+            guard canReadCatalog(profile.id), settings.hasValidNativeFields, profile.matches(settings) else { return nil }
+        }
         let connected = SavedConnection(id: profile.id, name: profile.name, settings: settings)
         guard LogicalRelationshipEndpoint.fingerprint(profile) == LogicalRelationshipEndpoint.fingerprint(connected) else { return nil }
         return .init(profileID: profile.id, sessionID: sessionID, serviceGeneration: serviceGeneration,

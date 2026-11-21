@@ -249,3 +249,61 @@ func TestDuckDBNativeCatalogDeduplicatesForeignKeysAndBoundsMetadata(t *testing.
 		t.Fatal("an oversized definition escaped the catalog response budget")
 	}
 }
+
+func TestDuckDBNativeCatalogResolvesDeclaredCompositeAndSelfReferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ER specimen.duckdb")
+	db, err := sql.Open("duckdb", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries := []string{
+		`CREATE SCHEMA "ER odd"`,
+		`CREATE SCHEMA "Other Site"`,
+		`CREATE TABLE "ER odd"."Parent Record"("A" BIGINT, "B" BIGINT, PRIMARY KEY("b","a"))`,
+		`CREATE TABLE "ER odd"."Child Record"("Ref A" BIGINT, "Ref B" BIGINT, FOREIGN KEY("ref b","ref a") REFERENCES "parent record"("b","a"))`,
+		`CREATE TABLE "ER odd"."Thread Node"("ID" BIGINT PRIMARY KEY, "Parent" BIGINT, FOREIGN KEY("parent") REFERENCES "thread node"("id"))`,
+		`CREATE TABLE "Other Site"."Child Record"("Shadow" BIGINT)`,
+	}
+	for _, query := range queries {
+		if _, err := db.ExecContext(t.Context(), query); err != nil {
+			_ = db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	session := open(t, path)
+	const schema = "ER odd"
+	lookup := func(kind, object string) []map[string]string {
+		return expectCatalog(t, session, protocol.CatalogRequest{Kind: kind, Schema: schema, Object: object, ObjectKind: "table"})
+	}
+	parent := lookup("columns", "Parent Record")
+	if len(parent) != 2 || parent[0]["name"] != "A" || parent[0]["primaryKey"] != "2" || parent[0]["nullable"] != "false" ||
+		parent[1]["name"] != "B" || parent[1]["primaryKey"] != "1" || parent[1]["nullable"] != "false" {
+		t.Fatalf("exact native column identities and PK order = %#v", parent)
+	}
+	composite := lookup("foreignKeys", "Child Record")
+	if len(composite) != 2 || composite[0]["name"] != composite[1]["name"] {
+		t.Fatalf("expected one ordered composite FK, got %#v", composite)
+	}
+	want := []map[string]string{
+		{"name": composite[0]["name"], "targetSchema": schema, "targetTable": "Parent Record", "sourceColumn": "Ref B", "targetColumn": "B", "position": "1"},
+		{"name": composite[0]["name"], "targetSchema": schema, "targetTable": "Parent Record", "sourceColumn": "Ref A", "targetColumn": "A", "position": "2"},
+	}
+	if composite[0]["name"] == "" || !reflect.DeepEqual(composite, want) {
+		t.Fatalf("composite FK resolution = %#v", composite)
+	}
+	self := lookup("foreignKeys", "Thread Node")
+	if len(self) != 1 || self[0]["name"] == "" || self[0]["targetSchema"] != schema || self[0]["targetTable"] != "Thread Node" ||
+		self[0]["sourceColumn"] != "Parent" || self[0]["targetColumn"] != "ID" || self[0]["position"] != "1" {
+		t.Fatalf("self-reference resolution = %#v", self)
+	}
+	if rows := lookup("foreignKeys", "Parent Record"); len(rows) != 0 {
+		t.Fatalf("an incoming reference became an outgoing key: %#v", rows)
+	}
+	matches := expectCatalog(t, session, protocol.CatalogRequest{Kind: "search", Schema: schema, Search: "child"})
+	if len(matches) != 1 || matches[0]["schema"] != schema || matches[0]["name"] != "Child Record" {
+		t.Fatalf("selected schema search escaped its namespace: %#v", matches)
+	}
+}

@@ -62,13 +62,13 @@ struct LogicalRelationshipEndpoint: Codable, Hashable, Sendable {
         struct SSHRoute: Encodable { let host: String; let port: Int; let user: String; let authMethod: String; let configFile: String? }
         struct Identity: Encodable {
             let id: UUID; let engine: DatabaseEngine; let host: String; let port: Int; let database: String; let user: String
-            let sslMode: String; let sslRootCert: String?; let policy: ExecutionPolicy; let sqlite: SQLiteSettings?; let ssh: SSHRoute?
+            let sslMode: String; let sslRootCert: String?; let policy: ExecutionPolicy; let sqlite: SQLiteSettings?; let duckdb: DuckDBSettings?; let ssh: SSHRoute?
         }
         // Credential providers, their arguments, key files, human labels and
         // all resolved secrets are deliberately outside the identity DTO.
         let identity = Identity(id: profile.id, engine: profile.engine, host: profile.host, port: profile.port,
             database: profile.database, user: profile.user, sslMode: profile.sslMode, sslRootCert: profile.sslRootCert,
-            policy: profile.policy, sqlite: profile.sqlite,
+            policy: profile.policy, sqlite: profile.sqlite, duckdb: profile.engine == .duckdb ? profile.duckdb : nil,
             ssh: profile.ssh.map { .init(host: $0.host, port: $0.port, user: $0.user, authMethod: $0.authMethod.rawValue, configFile: $0.configFile) })
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
         guard let data = try? encoder.encode(identity) else { return "" }
