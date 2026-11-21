@@ -189,7 +189,7 @@ func TestMariaDBNormalStructureStoreNativeKeysAndRichIndexesLive(t *testing.T) {
 	dataRun(t, s, "INSERT INTO "+q(child)+" VALUES(1,1,'first',ST_GeomFromText('POINT(1 2)')),(2,2,'second',ST_GeomFromText('POINT(3 4)'))")
 	var store tableedit.Store
 	target := tableedit.Target{Schema: settings.Database, Table: child}
-	run := func(d tableedit.Draft) {
+	run := func(d tableedit.Draft) *tableedit.Baseline {
 		t.Helper()
 		loaded, e := store.Load(context.Background(), s, target)
 		if e != nil || loaded.Baseline == nil || !loaded.Baseline.DependencyProof {
@@ -246,14 +246,48 @@ func TestMariaDBNormalStructureStoreNativeKeysAndRichIndexesLive(t *testing.T) {
 				t.Fatalf("native key/index preservation refused: %s", step.Message)
 			}
 		}
+		return result.Outcome.Observed
 	}
 	run(tableedit.Draft{AuthoringVersion: 2, Keys: []tableedit.KeyEdit{{Action: "add", Kind: "primary", Name: "PRIMARY", Columns: []string{"id"}}}})
 	run(tableedit.Draft{AuthoringVersion: 2, Keys: []tableedit.KeyEdit{{Action: "add", Kind: "foreign", Name: "owned_fk", Columns: []string{"pid"}, Reference: &tableedit.Target{Schema: settings.Database, Table: parent}, ReferenceColumns: []string{"id"}, OnDelete: "RESTRICT", OnUpdate: "CASCADE"}}})
-	note := "note"
+	note, id := "note", "id"
 	prefixLength := int64(5)
 	desc, ignored := true, false
-	run(tableedit.Draft{AuthoringVersion: 3, Indexes: []tableedit.IndexEdit{{Action: "add", Name: "ignored_prefix", Definition: &tableedit.IndexDefinition{Method: "btree", Terms: []tableedit.IndexTerm{{Column: &note, PrefixLength: &prefixLength, Descending: &desc}}, Visible: &ignored, Options: []tableedit.IndexOption{{Name: "comment", Value: "exact native comment"}}}}}})
-	run(tableedit.Draft{AuthoringVersion: 3, AllowDestructive: true, Indexes: []tableedit.IndexEdit{{Action: "drop", Name: "ignored_prefix"}}})
+	definition := tableedit.IndexDefinition{Method: "btree", Terms: []tableedit.IndexTerm{{Column: &note, PrefixLength: &prefixLength, Descending: &desc}, {Column: &id}}, Visible: &ignored, Options: []tableedit.IndexOption{{Name: "comment", Value: "Exact é"}}}
+	observe := func(b *tableedit.Baseline, expectDefinition bool, direction, visible bool, comment string) {
+		t.Helper()
+		if b == nil {
+			t.Fatal("the rich-index outcome did not retain a native observation")
+		}
+		for _, index := range b.Indexes {
+			if index.Name != "ignored_prefix" {
+				continue
+			}
+			d := index.Definition
+			if !expectDefinition || !index.Supported || index.Owner != "" || d == nil || d.Method != "btree" ||
+				d.Visible == nil || *d.Visible != visible || len(d.Terms) != 2 || d.Terms[0].Column == nil || *d.Terms[0].Column != note ||
+				d.Terms[0].PrefixLength == nil || *d.Terms[0].PrefixLength != 5 ||
+				d.Terms[0].Descending == nil || *d.Terms[0].Descending != direction ||
+				d.Terms[1].Column == nil || *d.Terms[1].Column != id ||
+				!reflect.DeepEqual(d.Options, []tableedit.IndexOption{{Name: "comment", Value: comment}}) {
+				t.Fatalf("the selected rich index retained an unexpected definition")
+			}
+			return
+		}
+		if expectDefinition {
+			t.Fatal("the selected rich index is absent from the retained observation")
+		}
+	}
+	added := run(tableedit.Draft{AuthoringVersion: 3, Indexes: []tableedit.IndexEdit{{Action: "add", Name: "ignored_prefix", Definition: &definition}}})
+	observe(added, true, true, false, "Exact é")
+	asc, visible := false, true
+	definition.Terms[0].Descending = &asc
+	definition.Visible = &visible
+	definition.Options[0].Value = "Replaced é"
+	replaced := run(tableedit.Draft{AuthoringVersion: 3, AllowDestructive: true, Indexes: []tableedit.IndexEdit{{Action: "replace", Name: "ignored_prefix", Definition: &definition}}})
+	observe(replaced, true, false, true, "Replaced é")
+	dropped := run(tableedit.Draft{AuthoringVersion: 3, AllowDestructive: true, Indexes: []tableedit.IndexEdit{{Action: "drop", Name: "ignored_prefix"}}})
+	observe(dropped, false, false, false, "")
 	run(tableedit.Draft{AuthoringVersion: 2, AllowDestructive: true, Keys: []tableedit.KeyEdit{{Action: "drop", Kind: "foreign", Name: "owned_fk"}}})
 	rows := dataRun(t, s, "SELECT id,pid,note,HEX(g) FROM "+q(child)+" ORDER BY id")
 	if len(rows.Rows) != 2 || *rows.Rows[0][0] != "1" || *rows.Rows[0][1] != "1" || *rows.Rows[0][2] != "first" || *rows.Rows[1][0] != "2" || *rows.Rows[1][2] != "second" || rows.Rows[0][3] == nil || *rows.Rows[0][3] == "" {

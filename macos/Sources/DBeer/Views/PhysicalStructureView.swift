@@ -25,7 +25,8 @@ struct PhysicalStructureView: View {
                     if !model.objects.isEmpty { PhysicalObjectInspectionView(objects: model.objects) }
                     if model.report == nil {
                         PhysicalIntentEditor(intent: $model.intent, kinds: model.operationKinds, engine: model.profile.engine,
-                            schema: model.target.schema, columns: model.columnNames, partitions: model.objects.first?.partitions.map(\.name) ?? [])
+                            schema: model.target.schema, columns: model.columnNames, partitions: model.objects.first?.partitions.map(\.name) ?? [],
+                            storageDestination: model.mariaDBStorageDestination)
                             .disabled(!model.editable)
                     }
                     if let plan = model.preview { PhysicalPlanReviewView(plan: plan) }
@@ -132,11 +133,12 @@ private struct PhysicalIntentEditor: View {
     let schema: String
     let columns: [String]
     let partitions: [String]
+    let storageDestination: String?
     var body: some View {
         GroupBox("Selected operation") {
             VStack(alignment: .leading, spacing: 10) {
                 Picker("Operation", selection: Binding(get: { intent.kind }, set: { kind in
-                    var selected = PhysicalStructureModel.emptyIntent(kind, engine: engine, schema: schema)
+                    var selected = PhysicalStructureModel.emptyIntent(kind, engine: engine, schema: schema, storageDestination: storageDestination)
                     if kind == structureMariaDBRangeTailDropOperation {
                         selected.partitions = partitions.last.map { [$0] }
                     }
@@ -154,6 +156,8 @@ private struct PhysicalIntentEditor: View {
                 } else if intent.kind == structureMariaDBRangeTailDropOperation {
                     Text("Apply checks that the final partition is empty under an exclusive table write lock. Values outside the remaining ranges will be rejected.")
                         .font(.caption).appSecondaryText()
+                } else if engine == .mariadb && intent.kind == "storageEngine" {
+                    Text("ALGORITHM=COPY and LOCK=EXCLUSIVE").font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {
@@ -208,10 +212,13 @@ private struct PhysicalIntentEditor: View {
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Partition count")
         }
         if intent.kind == "storageEngine" {
-            Picker("Destination storage engine", selection: Binding(get: { intent.engine ?? "InnoDB" }, set: { intent.engine = $0 })) {
-                Text("InnoDB").tag("InnoDB"); Text("MyISAM").tag("MyISAM")
-                    if engine == .mariadb { Text("Aria").tag("Aria") }
-            }.controlHover()
+            if engine == .mariadb {
+                if let storageDestination { LabeledContent("Destination storage engine", value: storageDestination).textSelection(.enabled) }
+            } else {
+                Picker("Destination storage engine", selection: Binding(get: { intent.engine ?? "InnoDB" }, set: { intent.engine = $0 })) {
+                    Text("InnoDB").tag("InnoDB"); Text("MyISAM").tag("MyISAM")
+                }.controlHover()
+            }
         }
         if intent.kind == "reorderColumns" {
             StructureOrderedColumnsEditor(title: "Complete destination physical column order", options: columns.isEmpty ? nil : columns,

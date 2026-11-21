@@ -105,6 +105,55 @@ private final class PhysicalIntegrationFixture {
 struct PhysicalStructureIntegrationTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
         ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
+    func mariaDBReviewedStorageConversionRetainsRowsAndOriginalStatus() async throws {
+        let f = try await PhysicalIntegrationFixture.make(.mariadb)
+        do {
+            let table = f.own("maria_storage")
+            let service = try #require(f.workspace.services[f.profile.id])
+            #expect(!service.capabilities.contains(structureMariaDBStorageConversionCapability))
+            try await f.run("CREATE TABLE \(table)(z INT NOT NULL, n BIGINT) ENGINE=InnoDB ROW_FORMAT=DYNAMIC")
+            try await f.run("INSERT INTO \(table) VALUES (7,NULL),(7,NULL),(7,9007199254740993),(7,-9223372036854775808)")
+            try await f.run("SELECT z,n FROM \(table) ORDER BY z,n")
+            let originals = try #require(f.rows)
+            for (source, destination, operations) in [
+                ("InnoDB", "MyISAM", ["onlineIndex", "storageEngine"]),
+                ("MyISAM", "InnoDB", ["storageEngine"]),
+            ] {
+                let model = try f.open(table)
+                #expect(!model.operationKinds.contains("storageEngine"))
+                await model.inspect()
+                try #require(model.error == nil && model.operationKinds == operations && model.objects.first?.storageEngine == source)
+                #expect(model.mariaDBStorageDestination == destination)
+                if source == "MyISAM" { #expect(model.intent.kind == "storageEngine" && model.intent.engine == destination) }
+                model.intent = .init(kind: "storageEngine", engine: destination, algorithm: "COPY", lock: "SHARED")
+                #expect(!model.canPreview)
+                model.intent.lock = "EXCLUSIVE"
+                await model.preparePreview()
+                let plan = try #require(model.preview)
+                #expect(plan.matchesMariaDBStorageConversion && plan.transactionMode == "implicitCommit")
+                f.decisions.approve = false
+                await model.apply()
+                #expect(model.report == nil && model.preview == plan)
+                f.decisions.approve = true
+                await model.apply()
+                let receipt = try #require(model.report)
+                try #require(receipt.outcome.state == "applied" && receipt.outcome.reconciled &&
+                    receipt.outcome.observed?.first?.storageEngine == destination)
+                await model.checkStatus()
+                #expect(model.error == nil && model.report?.outcome == receipt.outcome && !model.canApply)
+                try await f.run("SELECT z,n FROM \(table) ORDER BY z,n")
+                #expect(f.rows == originals)
+                await f.close()
+            }
+            await f.finish()
+        } catch {
+            await f.finish()
+            throw error
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+        ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil))
     func mariaDBReviewedPlainOnlineIndexUsesDedicatedOwner() async throws {
         let f = try await PhysicalIntegrationFixture.make(.mariadb)
         do {

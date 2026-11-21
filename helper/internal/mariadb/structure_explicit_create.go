@@ -13,6 +13,9 @@ import (
 )
 
 func mariaDBExplicitCreateSuffix(engine string) string {
+	if engine == "InnoDB" {
+		return "ENGINE=InnoDB ROW_FORMAT=DYNAMIC"
+	}
 	if engine == "MyISAM" {
 		return "ENGINE=MyISAM ROW_FORMAT=FIXED"
 	}
@@ -80,7 +83,7 @@ func mariaDBExplicitCreatePreserved(before, after tableedit.Baseline, c tableedi
 }
 
 func mariaDBPlainStorageDefinition(after tableedit.Baseline, engine string, columns []tableedit.Column, charset, collation string) bool {
-	if !after.ObservedExplicitMariaDBCreate(engine) ||
+	if (engine == "InnoDB" && after.Advanced != nil || engine != "InnoDB" && !after.ObservedExplicitMariaDBCreate(engine)) ||
 		after.Facts == nil || after.Facts.Table.Storage.Value == nil || *after.Facts.Table.Storage.Value != engine ||
 		!after.Facts.Table.Columns.Complete || !after.Facts.Table.Indexes.Complete || !after.Facts.Table.Constraints.Complete ||
 		len(after.Facts.Table.Constraints.Items) != 0 || len(after.Columns) != len(columns) {

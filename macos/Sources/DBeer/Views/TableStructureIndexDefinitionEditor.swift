@@ -53,7 +53,7 @@ private struct StructureIndexTermEditor: View {
     let method: String
     let ordinal: Int
     private var isBtree: Bool { method.lowercased() == "btree" }
-    private var allowsExpression: Bool { engine == .postgresql || isBtree }
+    private var allowsExpression: Bool { engine == .postgresql || engine != .mariadb && isBtree }
     let remove: () -> Void
     var body: some View {
         GroupBox("Term \(ordinal)") {
@@ -61,13 +61,19 @@ private struct StructureIndexTermEditor: View {
                 HStack {
                     if allowsExpression || term.expression != nil {
                         Picker("Source", selection: Binding(get: { term.expression != nil ? "expression" : "column" }, set: {
-                            if $0 == "expression" { term.expression = ""; term.column = nil }
-                            else { term.column = ""; term.expression = nil }
+                            if $0 == "expression" {
+                                guard allowsExpression else { return }
+                                term.expression = ""; term.column = nil
+                            } else { term.column = ""; term.expression = nil }
                         })) { Text("Column").tag("column"); Text("Expression").tag("expression").disabled(!allowsExpression) }.controlHover()
                     }
-                    if term.expression != nil {
-                        TextField("Exact index expression", text: Binding(get: { term.expression ?? "" }, set: { term.expression = $0 }))
-                            .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                    if let expression = term.expression {
+                        if engine == .mariadb {
+                            Text(expression).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        } else {
+                            TextField("Exact index expression", text: Binding(get: { term.expression ?? "" }, set: { term.expression = $0 }))
+                                .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                        }
                     } else {
                         StructureExactNamePicker(title: "Column", placeholder: "Choose column", names: names,
                             selection: Binding(get: { term.column ?? "" }, set: { term.column = $0 }))

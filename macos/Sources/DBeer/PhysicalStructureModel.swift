@@ -44,6 +44,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     private let bindingIsCurrent: () -> Bool
     private let supportsRangeTailInspection: (String) async -> Bool
     private let supportsRangeTailDropInspection: (String) async -> Bool
+    private let supportsStorageConversionInspection: (String) async -> Bool
     private let operationsAllowed: () -> Bool
     private let helperIsClosed: () async -> Bool
     private let changed: (PhysicalStructureReport) -> Void
@@ -54,11 +55,13 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
          bindingIsCurrent: @escaping () -> Bool, operationsAllowed: @escaping () -> Bool = { true },
          helperIsClosed: @escaping () async -> Bool = { false }, supportsRangeTailInspection: @escaping (String) async -> Bool = { _ in false },
          supportsRangeTailDropInspection: @escaping (String) async -> Bool = { _ in false },
+         supportsStorageConversionInspection: @escaping (String) async -> Bool = { _ in false },
          changed: @escaping (PhysicalStructureReport) -> Void = { _ in }) {
         self.profile = profile; self.target = target; self.history = history; self.connect = connect; self.send = send; self.authorize = authorize
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.helperIsClosed = helperIsClosed; self.changed = changed
         self.supportsRangeTailInspection = supportsRangeTailInspection
         self.supportsRangeTailDropInspection = supportsRangeTailDropInspection
+        self.supportsStorageConversionInspection = supportsStorageConversionInspection
         let initial = Self.emptyIntent(profile.engine == .postgresql ? "concurrentIndex" : "onlineIndex", engine: profile.engine, schema: target.schema)
         intent = initial; initialIntent = initial
     }
@@ -70,7 +73,8 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     var canPreview: Bool {
         canInspect && draft.valid(for: profile.engine) && supportsIntent(intent) && (inspection == nil || operationKinds.contains(intent.kind)) &&
             (intent.kind != structureMariaDBRangeTailOperation || inspection?.objects.first?.acceptsMariaDBRangeTail(draft) == true) &&
-            (intent.kind != structureMariaDBRangeTailDropOperation || inspection?.objects.first?.acceptsMariaDBRangeTailDrop(draft) == true)
+            (intent.kind != structureMariaDBRangeTailDropOperation || inspection?.objects.first?.acceptsMariaDBRangeTailDrop(draft) == true) &&
+            (profile.engine != .mariadb || intent.kind != "storageEngine" || inspection?.mariaDBStorageConversionSource?.acceptsMariaDBStorageConversion(draft) == true)
     }
     var canApply: Bool { editable && operationsAllowed() && preview != nil && !profile.policy.readOnly && !sessionUnavailable }
     var canCheckStatus: Bool { !checkingStatus && !closing && executionID != nil && sessionID != nil }
@@ -78,6 +82,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     var hasIntent: Bool { preview != nil || intent != initialIntent }
     var outcomeUnknown: Bool { report?.outcome.state == "outcomeUnknown" || report?.outcome.state == "partiallyApplied" }
     var columnNames: [String] { objects.first?.columns.map(\.name) ?? [] }
+    var mariaDBStorageDestination: String? { inspection?.mariaDBStorageConversionSource?.mariaDBStorageConversionDestination }
     var operationKinds: [String] {
         if let inspection { return inspection.operations }
         if profile.engine == .mariadb { return ["onlineIndex"] }
@@ -88,11 +93,12 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
     private func supportsIntent(_ intent: StructurePhysicalIntent) -> Bool {
         guard profile.engine == .mariadb else { return true }
         if intent.kind == structureMariaDBRangeTailOperation || intent.kind == structureMariaDBRangeTailDropOperation { return intent.valid }
+        if intent.kind == "storageEngine" { return intent.isMariaDBStorageConversion }
         guard let index = intent.index else { return false }
         return intent.kind == "onlineIndex" && intent.algorithm == "INPLACE" && intent.lock == "NONE" &&
             ["add", "drop"].contains(index.action) && index.unique != true && index.definition == nil
     }
-    static func emptyIntent(_ kind: String, engine: DatabaseEngine, schema: String) -> StructurePhysicalIntent {
+    static func emptyIntent(_ kind: String, engine: DatabaseEngine, schema: String, storageDestination: String? = nil) -> StructurePhysicalIntent {
         var value = StructurePhysicalIntent(kind: kind)
         if engine.usesMySQLSyntax { value.algorithm = "INPLACE"; value.lock = "NONE" }
         switch kind {
@@ -112,7 +118,10 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             if kind == "reorganizePartition" { value.partitions = [""] }
         case "partitionTable": value.method = "range"; value.columns = [""]; value.definitions = [.init(name: "", bound: .init(kind: "range", to: [.init(kind: "integer", value: "1")]))]
         case "addHashPartitions", "coalescePartitions": value.count = 1
-        case "storageEngine": value.engine = "InnoDB"; value.algorithm = "COPY"; value.lock = "SHARED"
+        case "storageEngine":
+            value.engine = engine == .mariadb ? storageDestination : "InnoDB"
+            value.algorithm = "COPY"
+            value.lock = engine == .mariadb ? "EXCLUSIVE" : "SHARED"
         case "reorderColumns": value.columnOrder = [""]; value.algorithm = "COPY"; value.lock = "SHARED"
         default: break
         }
@@ -163,10 +172,15 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             try await ensureSession()
             let rangeTail = if let sessionID, profile.engine == .mariadb { await supportsRangeTailInspection(sessionID) } else { false }
             let dropTail = if let sessionID, profile.engine == .mariadb { await supportsRangeTailDropInspection(sessionID) } else { false }
+            let storage = if let sessionID, profile.engine == .mariadb { await supportsStorageConversionInspection(sessionID) } else { false }
             let value = try await request("inspect", payload: .init(mariaDBRangeTail: rangeTail ? true : nil,
-                mariaDBRangeTailDrop: dropTail ? true : nil, target: target))
+                mariaDBRangeTailDrop: dropTail ? true : nil, mariaDBStorageConversion: storage ? true : nil, target: target))
             try requireBinding()
             guard let inspected = value.inspection, inspected.engine == profile.engine.rawValue, inspected.objects.first?.target == target else { throw BackendTransportError(.invalidMessage) }
+            if !inspected.operations.contains(intent.kind), intent == initialIntent,
+               inspected.operations == ["storageEngine"], let destination = inspected.mariaDBStorageConversionSource?.mariaDBStorageConversionDestination {
+                intent = Self.emptyIntent("storageEngine", engine: profile.engine, schema: target.schema, storageDestination: destination)
+            }
             inspection = inspected; objects = inspected.objects
         } catch { self.error = error.localizedDescription }
     }
@@ -180,6 +194,9 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             let value = try await request("preview", payload: .init(draft: frozen))
             try requireBinding()
             guard draft == frozen, let plan = value.plan, plan.draft == frozen, plan.engine == profile.engine.rawValue else { throw BackendTransportError(.invalidMessage) }
+            if profile.engine == .mariadb && frozen.intent.kind == "storageEngine" {
+                guard plan.matchesMariaDBStorageConversion, plan.objects.first == inspection?.mariaDBStorageConversionSource else { throw BackendTransportError(.invalidMessage) }
+            }
             preview = plan; objects = plan.objects
         } catch { self.error = error.localizedDescription }
     }
@@ -266,7 +283,7 @@ final class PhysicalStructureModel: ObservableObject, Identifiable {
             let value = try PhysicalStructureIntentDocument.decode(loaded.text)
             guard portableIntent == expected, sessionID == nil, value.engine == profile.engine, value.draft.target == target else { throw StructureDraftFileError.changedDraft }
             guard supportsIntent(value.draft.intent) else {
-                throw ExecutionPolicyError(message: "MariaDB supports adding and removing plain non-unique indexes with ALGORITHM=INPLACE and LOCK=NONE in this workspace.")
+                throw ExecutionPolicyError(message: "Choose a physical intent supported by this database and inspect the current object before Preview.")
             }
             intent = value.draft.intent; inspection = nil; objects = []; preview = nil
             notice = "Portable intent is loaded without a dedicated connection or execution authority. Inspect and Preview explicitly before a new review."
@@ -339,9 +356,18 @@ enum PhysicalTransportAdmission {
            command.structure?.physical?.mariaDBRangeTailDrop != true { throw BackendTransportError(.invalidMessage) }
         if let plan = value.plan, plan.draft.intent.kind == structureMariaDBRangeTailDropOperation,
            !plan.matchesMariaDBRangeTailDrop { throw BackendTransportError(.invalidMessage) }
+        if let inspection = value.inspection, inspection.engine == "mariadb", inspection.operations.contains("storageEngine") {
+            guard command.structure?.physical?.mariaDBStorageConversion == true,
+                  inspection.mariaDBStorageConversionSource != nil else { throw BackendTransportError(.invalidMessage) }
+        }
+        if let plan = value.plan, plan.engine == "mariadb", plan.draft.intent.kind == "storageEngine",
+           !plan.matchesMariaDBStorageConversion { throw BackendTransportError(.invalidMessage) }
     }
     static func matches(_ outcome: StructurePhysicalOutcome, plan: StructurePhysicalPlan) -> Bool {
         guard outcome.valid, outcome.planId == plan.id, outcome.steps.count == plan.sql.count else { return false }
+        if plan.engine == "mariadb" && plan.draft.intent.kind == "storageEngine" {
+            return plan.matchesMariaDBStorageConversionReceipt(outcome)
+        }
         guard plan.draft.intent.kind == structureMariaDBRangeTailDropOperation else { return true }
         return plan.matchesMariaDBRangeTailDrop && (outcome.observed?.allSatisfy { $0.target == plan.draft.target } ?? true)
     }
@@ -357,7 +383,7 @@ enum PhysicalTransportAdmission {
 
 enum PhysicalOperationLabels {
     static func title(for engine: DatabaseEngine?) -> String {
-        engine == .mariadb ? "Indexes & Partitions" : "Partitions, Storage & Online DDL"
+        engine == .mariadb ? "Indexes, Partitions & Storage" : "Partitions, Storage & Online DDL"
     }
     static func outcome(_ state: String) -> String {
         switch state {
@@ -416,7 +442,7 @@ enum PhysicalOperationLabels {
         case "truncatePartition": "Truncate selected partition data"
         case "addHashPartitions": "Add HASH / KEY partitions"
         case "coalescePartitions": "Coalesce HASH / KEY partitions"
-        case "storageEngine": "Convert MySQL storage engine"
+        case "storageEngine": "Convert storage engine"
         case "reorderColumns": "Reorder MySQL columns with COPY"
         default: kind
         }

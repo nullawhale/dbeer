@@ -206,6 +206,8 @@ func (d PhysicalDraft) Valid() bool {
 }
 
 type PhysicalRequest struct {
+	MariaDBStorageConversion *bool `json:"mariaDBStorageConversion,omitempty"`
+
 	MariaDBRangeTailDrop *bool          `json:"mariaDBRangeTailDrop,omitempty"`
 	MariaDBRangeTail     *bool          `json:"mariaDBRangeTail,omitempty"`
 	Target               *Target        `json:"target,omitempty"`
@@ -216,9 +218,9 @@ type PhysicalRequest struct {
 func (r PhysicalRequest) Valid(c string) bool {
 	if c == "structure.physical.inspect" {
 		return r.Target != nil && r.Target.Valid() && !r.Target.Create && !r.Target.Reconcile && r.Draft == nil && r.Apply == nil && (r.MariaDBRangeTail == nil || *r.MariaDBRangeTail) &&
-			(r.MariaDBRangeTailDrop == nil || *r.MariaDBRangeTailDrop)
+			(r.MariaDBRangeTailDrop == nil || *r.MariaDBRangeTailDrop) && (r.MariaDBStorageConversion == nil || *r.MariaDBStorageConversion)
 	}
-	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil {
+	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil || r.MariaDBStorageConversion != nil {
 		return false
 	}
 	switch c {
@@ -431,8 +433,9 @@ func (s *PhysicalStore) Apply(ctx context.Context, a PhysicalAdapter, r Apply) (
 	}
 	s.outcome.Phase = "finished"
 	s.active = false
+	storageCopy := p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine"
 	if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Message == "" {
-		if object := executions[0].PhysicalObservation; object != nil && object.Target == p.Draft.Target {
+		if object := executions[0].PhysicalObservation; object != nil && object.Target == p.Draft.Target && (!storageCopy || object.StorageEngine == p.Draft.Intent.Engine) {
 			s.outcome.Observed = []PhysicalObject{*object}
 			s.outcome.Reconciled = true
 			s.reconcile = false
@@ -440,6 +443,12 @@ func (s *PhysicalStore) Apply(ctx context.Context, a PhysicalAdapter, r Apply) (
 			s.mu.Unlock()
 			return result, nil
 		}
+	}
+	if storageCopy {
+		s.outcome.RefreshError = "Reconcile the current storage explicitly. The original MariaDB COPY acknowledgement remains unchanged."
+		result := s.statusLocked()
+		s.mu.Unlock()
+		return result, nil
 	}
 	s.mu.Unlock()
 	// The acknowledgement is authoritative. Observation cannot convert an unknown write to applied.
@@ -468,6 +477,10 @@ func (s *PhysicalStore) Reconcile(ctx context.Context, a PhysicalAdapter) (Physi
 	objects, e := a.PhysicalObserve(ctx, p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if e == nil && p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine" && s.outcome.State == "applied" &&
+		(len(objects) != 1 || objects[0].StorageEngine != p.Draft.Intent.Engine) {
+		e = ErrStale
+	}
 	if e != nil {
 		s.outcome.RefreshError = "Catalog observation is unavailable. Retained acknowledgement is unchanged; reconnecting must not replay this operation."
 		return s.statusLocked(), nil

@@ -9,6 +9,7 @@ import (
 const StructurePhysicalCapability = tableedit.PhysicalCapability
 const StructureMariaDBRangeTailCapability = "tableStructureMariaDBRangeTailV1"
 const StructureMariaDBRangeTailDropCapability = "tableStructureMariaDBRangeTailDropV1"
+const StructureMariaDBStorageConversionCapability = "tableStructureMariaDBStorageConversionV1"
 
 func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, bool) {
 	var r tableedit.Request
@@ -19,7 +20,7 @@ func parsePhysicalStructure(raw json.RawMessage, c string) (tableedit.Request, b
 	if !ok {
 		return r, false
 	}
-	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop")
+	f, ok := changesObject(o["physical"], "target|draft|apply|mariaDBRangeTail|mariaDBRangeTailDrop|mariaDBStorageConversion")
 	if !ok {
 		return r, false
 	}

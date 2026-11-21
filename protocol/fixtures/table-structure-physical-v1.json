@@ -1,6 +1,24 @@
 {
   "valid": [
     {
+      "type": "structure.physical.inspect",
+      "requestId": "storage-req",
+      "sessionId": "storage-owner",
+      "queryId": "storage-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "app",
+            "table": "amounts",
+            "create": false
+          },
+          "mariaDBRangeTail": true,
+          "mariaDBRangeTailDrop": true,
+          "mariaDBStorageConversion": true
+        }
+      }
+    },
+    {
       "type": "structure.physical.preview",
       "requestId": "range-req",
       "sessionId": "range-owner",
@@ -995,6 +1013,9 @@
     }
   ],
   "invalid": [
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"storage-req\",\"sessionId\":\"storage-owner\",\"queryId\":\"storage-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"app\",\"table\":\"amounts\",\"create\":false},\"mariaDBStorageConversion\":false}}}",
+    "{\"type\":\"structure.physical.inspect\",\"requestId\":\"storage-req\",\"sessionId\":\"storage-owner\",\"queryId\":\"storage-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"app\",\"table\":\"amounts\",\"create\":false},\"mariaDBStorageConversion\":null}}}",
+    "{\"type\":\"structure.physical.status\",\"requestId\":\"storage-req\",\"sessionId\":\"storage-owner\",\"queryId\":\"storage-query\",\"structure\":{\"physical\":{\"mariaDBStorageConversion\":true}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"range-req\",\"sessionId\":\"range-owner\",\"queryId\":\"range-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTailDrop\",\"partitions\":[\"p_high\"],\"lock\":\"EXCLUSIVE\"}}}}}",
     "{\"type\":\"structure.physical.inspect\",\"requestId\":\"range-req\",\"sessionId\":\"range-owner\",\"queryId\":\"range-query\",\"structure\":{\"physical\":{\"target\":{\"schema\":\"app\",\"table\":\"ranges\",\"create\":false},\"mariaDBRangeTail\":false}}}",
     "{\"type\":\"structure.physical.preview\",\"requestId\":\"range-req\",\"sessionId\":\"range-owner\",\"queryId\":\"range-query\",\"structure\":{\"physical\":{\"draft\":{\"version\":1,\"target\":{\"schema\":\"app\",\"table\":\"ranges\",\"create\":false},\"intent\":{\"kind\":\"mariaDBRangeTailAppend\",\"algorithm\":\"INPLACE\",\"definitions\":[{\"name\":\"p_tail\",\"bound\":{\"kind\":\"range\",\"to\":[{\"kind\":\"integer\",\"value\":\"30\"}]}}]}}}}}",

@@ -36,21 +36,33 @@ func mariaDBPhysicalObject(b tableedit.Baseline) tableedit.PhysicalObject {
 }
 
 func (s *Session) PhysicalInspect(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, false, false)
+	return s.inspectMariaDBPhysical(ctx, target, false, false, false)
 }
 
 func (s *Session) PhysicalInspectMariaDBRangeTail(ctx context.Context, target tableedit.Target) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, true, false)
+	return s.inspectMariaDBPhysical(ctx, target, true, false, false)
 }
 
 func (s *Session) PhysicalInspectMariaDBRangeTailDrop(ctx context.Context, target tableedit.Target, appendTail bool) (tableedit.PhysicalInspection, error) {
-	return s.inspectMariaDBPhysical(ctx, target, appendTail, true)
+	return s.inspectMariaDBPhysical(ctx, target, appendTail, true, false)
 }
 
-func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.Target, appendTail, dropTail bool) (tableedit.PhysicalInspection, error) {
+func (s *Session) PhysicalInspectMariaDBStorageConversion(ctx context.Context, target tableedit.Target, appendTail, dropTail bool) (tableedit.PhysicalInspection, error) {
+	return s.inspectMariaDBPhysical(ctx, target, appendTail, dropTail, true)
+}
+
+func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.Target, appendTail, dropTail, storageConversion bool) (tableedit.PhysicalInspection, error) {
 	b, err := s.StructureLoad(ctx, target)
 	if err != nil {
 		return tableedit.PhysicalInspection{}, err
+	}
+	if storageConversion && s.mariaDBStorageConversionInspectable(ctx, b) {
+		operations := []string{"storageEngine"}
+		if mariaDBOnlineIndexEligible(b) {
+			operations = append([]string{"onlineIndex"}, operations...)
+		}
+		return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
+			Objects: []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, Operations: operations}, nil
 	}
 	if appendTail || dropTail {
 		if d, ok := mariaDBPhysicalRangeLayout(b); ok {
@@ -89,6 +101,9 @@ func (s *Session) inspectMariaDBPhysical(ctx context.Context, target tableedit.T
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
+	if d.Intent.Kind == "storageEngine" {
+		return s.prepareMariaDBStorageConversion(ctx, d)
+	}
 	if d.Intent.Kind == tableedit.MariaDBRangeTailOperation || d.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 		return s.prepareMariaDBRangeTail(ctx, d)
 	}
@@ -156,6 +171,9 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	if p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine" {
+		return []tableedit.Execution{s.applyMariaDBStorageConversion(ctx, p, progress)}
+	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation || p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 		return []tableedit.Execution{s.applyMariaDBRangeTail(ctx, p, progress)}
 	}
@@ -171,6 +189,23 @@ func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan)
 	b, err := s.StructureLoad(ctx, p.Draft.Target)
 	if err != nil {
 		return nil, err
+	}
+	if p.Engine == "mariadb" && p.Draft.Intent.Kind == "storageEngine" {
+		evidence, ok := p.Evidence.(mariaDBStorageConversionEvidence)
+		if !ok || p.EvidenceDigest != tableedit.Fingerprint(evidence) {
+			return nil, tableedit.ErrStale
+		}
+		columns, ok := mariaDBStorageConversionColumns(evidence.Baseline)
+		if !ok || b.Facts == nil || b.Facts.Table.Storage.Value == nil {
+			return nil, tableedit.ErrStale
+		}
+		engine := *b.Facts.Table.Storage.Value
+		facts := evidence.Baseline.Facts.Table
+		if engine != *facts.Storage.Value && engine != p.Draft.Intent.Engine ||
+			!mariaDBPlainStorageDefinition(b, engine, columns, *facts.Charset.Value, facts.Collation.Value.Name) {
+			return nil, tableedit.ErrStale
+		}
+		return []tableedit.PhysicalObject{mariaDBPhysicalObject(b)}, nil
 	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeTailOperation || p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation {
 		if layout, ok := mariaDBPhysicalRangeLayout(b); ok {

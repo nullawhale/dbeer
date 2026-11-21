@@ -74,6 +74,9 @@ extension ApplicationWorkspace {
             }, supportsRangeTailDropInspection: { session in
                 guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeTailDropCapability) else { return false }
                 return await client.supportsMariaDBRangeTailDrop(sessionId: session)
+            }, supportsStorageConversionInspection: { session in
+                guard let client = lease.client else { return false }
+                return await client.supportsMariaDBStorageConversion(sessionId: session)
             },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }

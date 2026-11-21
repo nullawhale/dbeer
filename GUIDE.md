@@ -97,6 +97,11 @@ metadata locks and may scan the table to build the index. Removal requires an
 independent index and complete evidence that no foreign key or dependent object
 needs it.
 
+For reviewed MariaDB BTREE indexes, select direct column terms. The index
+editor retains native prefix lengths, direction, comments and IGNORED state
+through review and saved evidence. An expression-based index can reference an
+explicit generated column.
+
 Structure Preview supports removing one independent ordinary column from an
 InnoDB table with complete catalog visibility. Apply requires a standalone
 server and `LOCK TABLES` permission. It checks dependencies and retained values

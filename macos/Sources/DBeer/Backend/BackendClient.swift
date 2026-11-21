@@ -174,6 +174,11 @@ actor BackendClient {
     private var physicalStructureSupported = false
     private var mariaDBRangeTailSupported = false
     private var mariaDBRangeTailDropSupported = false
+    private var mariaDBStorageConversionSupported = false
+    private var mariaDBPhysicalOwners: Set<String> = []
+    private var mariaDBStorageSources: [String: StructurePhysicalObject] = [:]
+    private var mariaDBStoragePlans: [String: StructurePhysicalPlan] = [:]
+    private var mariaDBStorageExecutions: [String: MariaDBStorageConversionReceipt] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
     private var sessionEngines: [String: DatabaseEngine] = [:]
@@ -286,6 +291,101 @@ actor BackendClient {
     private func supportsPhysicalStructure(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         physicalStructureSupported && sessionId.flatMap { retainedStatus ? retainedStructureCapabilities[$0] : sessionCapabilities[$0] }?.contains(structurePhysicalCapability) == true
     }
+    func supportsMariaDBStorageConversion(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBStorageConversionSupported, mariaDBPhysicalOwners.contains(sessionId),
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBStorageConversionCapability) == true else { return false }
+        return retainedStatus || sessionCapabilities[sessionId]?.contains(structureMariaDBStorageConversionCapability) == true
+    }
+
+    private func mariaDBStorageInvocation(_ invocation: StructureApply?, session: String) -> MariaDBStorageConversionReceipt? {
+        guard let invocation, let plan = mariaDBStoragePlans[session],
+              invocation.planId.utf8.elementsEqual(plan.id.utf8), invocation.digest == plan.digest else { return nil }
+        return .init(invocation: invocation, plan: plan)
+    }
+
+    private func admitMariaDBStorageCommand(_ command: BackendCommand) throws {
+        guard let session = command.sessionId, let request = command.structure?.physical else { return }
+        if request.mariaDBStorageConversion != nil {
+            guard request.mariaDBStorageConversion == true, supportsMariaDBStorageConversion(sessionId: session) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+        if let draft = request.draft, draft.intent.kind == "storageEngine",
+           sessionEngines[session] == .mariadb || mariaDBPhysicalOwners.contains(session) {
+            guard supportsMariaDBStorageConversion(sessionId: session),
+                  mariaDBStorageSources[session]?.acceptsMariaDBStorageConversion(draft) == true else { throw BackendRequestError.invalidCommand }
+        }
+        if let apply = request.apply, command.type == "structure.physical.apply" {
+            if mariaDBStoragePlans[session] != nil {
+                guard supportsMariaDBStorageConversion(sessionId: session), mariaDBStorageInvocation(apply, session: session) != nil,
+                      !pending.values.contains(where: { $0.command.sessionId == session && $0.command.type == command.type }) else {
+                    throw BackendRequestError.invalidCommand
+                }
+            }
+            if let previous = mariaDBStorageExecutions[session], apply.planId.utf8.elementsEqual(previous.invocation.planId.utf8) {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+    }
+
+    private func retireMariaDBStorageConversion(_ session: String) {
+        mariaDBPhysicalOwners.remove(session)
+        clearMariaDBStorageReview(session)
+    }
+
+    private func clearMariaDBStorageReview(_ session: String) {
+        mariaDBStorageSources.removeValue(forKey: session)
+        mariaDBStoragePlans.removeValue(forKey: session)
+        mariaDBStorageExecutions.removeValue(forKey: session)
+    }
+
+    private func retainMariaDBStorageConversion(_ command: BackendCommand, reply: BackendMessage) {
+        guard let session = command.sessionId, mariaDBPhysicalOwners.contains(session) else { return }
+        switch command.type {
+        case "structure.physical.inspect":
+            mariaDBStorageSources[session] = reply.structure?.physical?.inspection?.mariaDBStorageConversionSource
+        case "structure.physical.preview":
+            if reply.type == "structure.physical.preview.result" {
+                let plan = reply.structure?.physical?.plan
+                mariaDBStoragePlans[session] = plan?.draft.intent.kind == "storageEngine" ? plan : nil
+                mariaDBStorageExecutions.removeValue(forKey: session)
+            }
+        case "structure.physical.apply":
+            let receipt = mariaDBStorageInvocation(command.structure?.physical?.apply, session: session)
+            if reply.type == "structure.physical.apply.result" || reply.outcomeUnknown == true && receipt != nil {
+                mariaDBStorageExecutions[session] = receipt
+                mariaDBStoragePlans.removeValue(forKey: session)
+            }
+        case "structure.physical.close":
+            if reply.type == "structure.physical.close.result" { clearMariaDBStorageReview(session) }
+        default: break
+        }
+    }
+
+    @inline(never)
+    private func validateMariaDBStorageReply(_ physical: StructurePhysicalReply?, command: BackendCommand) throws {
+        guard let physical, let session = command.sessionId else { return }
+        let storageInspection = physical.inspection?.engine == "mariadb" && physical.inspection?.operations.contains("storageEngine") == true
+        let storagePlan = physical.plan?.engine == "mariadb" && physical.plan?.draft.intent.kind == "storageEngine"
+        if storageInspection || storagePlan {
+            guard supportsMariaDBStorageConversion(sessionId: session) else { throw BackendTransportError(.invalidMessage) }
+        }
+        if storagePlan {
+            guard physical.plan?.objects.first == mariaDBStorageSources[session],
+                  physical.plan?.matchesMariaDBStorageConversion == true else { throw BackendTransportError(.invalidMessage) }
+        }
+        if mariaDBPhysicalOwners.contains(session), physical.draft?.intent.kind == "storageEngine", physical.outcome != nil {
+            let applying = command.structure?.physical?.apply ?? pending.values.first(where: {
+                $0.command.sessionId == session && $0.command.type == "structure.physical.apply"
+            })?.command.structure?.physical?.apply
+            let receipt = mariaDBStorageExecutions[session] ?? mariaDBStorageInvocation(applying, session: session)
+            guard supportsMariaDBStorageConversion(sessionId: session, retainedStatus: command.type == "structure.physical.status"),
+                  receipt?.matches(physical) == true else { throw BackendTransportError(.invalidMessage) }
+        } else if command.type == "structure.physical.status" || command.type == "structure.physical.reconcile" {
+            guard mariaDBStorageExecutions[session] == nil else { throw BackendTransportError(.invalidMessage) }
+        }
+    }
+
     func supportsMariaDBRangeTailDrop(sessionId: String, retainedStatus: Bool = false) -> Bool {
         guard mariaDBRangeTailDropSupported else { return false }
         if retainedStatus { return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBRangeTailDropCapability) == true }
@@ -750,6 +850,11 @@ actor BackendClient {
                       operation.structure?.valid == true, operation.sql == nil, operation.export == nil,
                       operation.changes == nil, operation.explain == nil, operation.parameters == nil,
                       operation.tableImport == nil, operation.nativeCommand == nil, operation.queryId == nil else { throw BackendRequestError.invalidCommand }
+                if let session = command.sessionId, mariaDBStoragePlans[session] != nil {
+                    guard command.operations?.count == 1, mariaDBStorageInvocation(operation.structure, session: session) != nil else {
+                        throw BackendRequestError.invalidCommand
+                    }
+                }
             } else if operation.type == "structure.migration.apply" {
                 guard command.type == "operation.assess", supportsMigrations(sessionId: command.sessionId),
                       operation.structure?.valid == true, operation.sql == nil, operation.export == nil,
@@ -888,6 +993,7 @@ actor BackendClient {
             }
             if command.type.hasPrefix("structure.physical.") {
                 guard supportsPhysicalStructure(sessionId: command.sessionId, retainedStatus: ["structure.physical.status", "structure.physical.close"].contains(command.type)) else { throw BackendRequestError.invalidCommand }
+                try admitMariaDBStorageCommand(command)
                 if let physical = command.structure?.physical, physical.mariaDBRangeTail != nil || physical.draft?.intent.kind == structureMariaDBRangeTailOperation {
                     guard let session = command.sessionId, supportsMariaDBRangeTail(sessionId: session) else { throw BackendRequestError.invalidCommand }
                 }
@@ -1361,8 +1467,10 @@ actor BackendClient {
             physicalStructureSupported = reply.capabilities?.contains(structurePhysicalCapability) == true
             mariaDBRangeTailSupported = reply.capabilities?.contains(structureMariaDBRangeTailCapability) == true
             mariaDBRangeTailDropSupported = reply.capabilities?.contains(structureMariaDBRangeTailDropCapability) == true
+            mariaDBStorageConversionSupported = reply.capabilities?.contains(structureMariaDBStorageConversionCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
+            retireMariaDBStorageConversion(session)
             retireMariaDBNativeStorageAppend(session)
             mariaDBDropTablePlans.removeValue(forKey: session)
             mariaDBDropTableExecutions.removeValue(forKey: session)
@@ -1398,6 +1506,12 @@ actor BackendClient {
             } else { sessionExplainOptionSupport.removeValue(forKey: session) }
             let capabilities = Set(reply.capabilities ?? [])
             var structureCapabilities = capabilities.intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
+            if reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" && capabilities.contains(structurePhysicalCapability) {
+                mariaDBPhysicalOwners.insert(session)
+                if mariaDBStorageConversionSupported && capabilities.contains(structureMariaDBStorageConversionCapability) {
+                    structureCapabilities.insert(structureMariaDBStorageConversionCapability)
+                }
+            }
             if reply.engine == .mariadb {
                 structureCapabilities.formUnion(capabilities.intersection([structureMariaDBRequiredBackfillCapability, structureMariaDBRangeTailCapability, structureMariaDBRangeTailDropCapability, structureMariaDBExplicitCreateEngineCapability]))
             }
@@ -1439,6 +1553,7 @@ actor BackendClient {
             } else { sessionDiagnosticSupport.removeValue(forKey: session) }
         }
         if reply.type == "disconnect.ack", let session = reply.sessionId {
+            retireMariaDBStorageConversion(session)
             retireMariaDBNativeStorageAppend(session)
             mariaDBStructureBaselines.removeValue(forKey: session)
             mariaDBSignednessPlans.removeValue(forKey: session)
@@ -1561,6 +1676,7 @@ actor BackendClient {
             mariaDBNumericRebuildPlans.removeValue(forKey: session)
             mariaDBNumericRebuildExecutions[session] = structureReceipt.numericRebuildInvocation
         }
+        retainMariaDBStorageConversion(command, reply: reply)
         pending.removeValue(forKey: reply.requestId)
         if terminal.type == "error" {
             request.continuation.resume(throwing: BackendRemoteError(reply: terminal))
@@ -1878,6 +1994,7 @@ actor BackendClient {
             }
         }
         try PhysicalTransportAdmission.validate(reply.structure?.physical, command: command)
+        try validateMariaDBStorageReply(reply.structure?.physical, command: command)
     }
 
     private func validateMigrationStructureReply(_ reply: BackendMessage, command: BackendCommand, started: Bool) throws {
@@ -2241,6 +2358,10 @@ actor BackendClient {
 
     private func outputEnded() {
         retainedStructureCapabilities.removeAll()
+        mariaDBPhysicalOwners.removeAll()
+        mariaDBStorageSources.removeAll()
+        mariaDBStoragePlans.removeAll()
+        mariaDBStorageExecutions.removeAll()
         reconstructionSessions.removeAll()
         mariaDBStructureBaselines.removeAll()
         mariaDBSignednessPlans.removeAll()
@@ -2288,6 +2409,10 @@ actor BackendClient {
         failure = error
         ready = false
         retainedStructureCapabilities.removeAll()
+        mariaDBPhysicalOwners.removeAll()
+        mariaDBStorageSources.removeAll()
+        mariaDBStoragePlans.removeAll()
+        mariaDBStorageExecutions.removeAll()
         reconstructionSessions.removeAll()
         mariaDBStructureBaselines.removeAll()
         mariaDBSignednessPlans.removeAll()

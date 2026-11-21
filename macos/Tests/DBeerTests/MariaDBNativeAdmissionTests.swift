@@ -301,9 +301,9 @@ struct MariaDBNativeAdmissionTests {
             try await client.start()
             _ = try await client.request(.connect(settings(engine == .mariadb ? .mysql : .mariadb)))
             let session = try #require(await client.request(.connect(settings(engine))).sessionId)
-            try await expectPreview(client, physical("preview", session: session, draft: physicalDraft()), admitted: true)
+            try await expectPreview(client, physical("preview", session: session, draft: physicalDraft()), admitted: engine != .mariadb)
             for draft in [physicalDraft(algorithm: "NOCOPY"), physicalDraft(engine: "Aria"), physicalDraft(engine: "Aria", algorithm: "NOCOPY")] {
-                try await expectPreview(client, physical("preview", session: session, draft: draft), admitted: engine == .mariadb)
+                try await expectPreview(client, physical("preview", session: session, draft: draft), admitted: false)
             }
             #expect(await client.shutdown().acknowledged)
         } catch { _ = await client.shutdown(); throw error }

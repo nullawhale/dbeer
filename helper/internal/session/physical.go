@@ -6,6 +6,7 @@ import (
 	"dbeer/helper/internal/protocol"
 	"dbeer/helper/internal/tableedit"
 	"encoding/json"
+	"slices"
 )
 
 func (o *owner) physicalStatus(c protocol.Command) protocol.Response {
@@ -34,14 +35,26 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 	}
 	var reply tableedit.PhysicalReply
 	var e error
+	request := c.Structure.Physical
+	storageInspector, mariaDB := a.(tableedit.MariaDBStorageConversionInspector)
 	switch c.Type {
 	case "structure.physical.inspect":
+		o.mariaDBStorageConversionSource = nil
 		inspector, ok := a.(tableedit.PhysicalInspector)
 		if !ok {
 			return reject("Physical catalog inspection is unavailable.")
 		}
 		var inspection tableedit.PhysicalInspection
-		if c.Structure.Physical.MariaDBRangeTailDrop != nil {
+		if request.MariaDBStorageConversion != nil {
+			if !mariaDB {
+				return reject("MariaDB storage conversion inspection is unavailable on this owner.")
+			}
+			inspection, e = storageInspector.PhysicalInspectMariaDBStorageConversion(ctx, *request.Target, request.MariaDBRangeTail != nil, request.MariaDBRangeTailDrop != nil)
+			if e == nil && inspection.Engine == "mariadb" && len(inspection.Objects) == 1 && slices.Contains(inspection.Operations, "storageEngine") {
+				source := inspection.Objects[0]
+				o.mariaDBStorageConversionSource = &source
+			}
+		} else if c.Structure.Physical.MariaDBRangeTailDrop != nil {
 			rangeInspector, ok := a.(tableedit.MariaDBRangeTailDropInspector)
 			if !ok {
 				return reject("MariaDB RANGE tail removal inspection is unavailable on this owner.")
@@ -61,10 +74,21 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		if o.migration.NeedsReconciliation() {
 			return reject("Reconcile retained migration execution first.")
 		}
+		storage := mariaDB && request.Draft.Intent.Kind == "storageEngine"
+		source := o.mariaDBStorageConversionSource
+		if storage && (source == nil || source.Target != request.Draft.Target || source.StorageEngine == request.Draft.Intent.Engine) {
+			return reject("Inspect the exact table with the scoped MariaDB storage conversion option before Preview.")
+		}
 		o.invalidateGrant()
 		o.structure.Close()
 		o.migration.Close()
-		reply, e = o.physicalDDL.Preview(ctx, physical, *c.Structure.Physical.Draft)
+		reply, e = o.physicalDDL.Preview(ctx, physical, *request.Draft)
+		if e == nil && storage && (reply.Plan == nil || len(reply.Plan.Objects) != 1 ||
+			reply.Plan.Objects[0].Fingerprint != source.Fingerprint || reply.Plan.Objects[0].StorageEngine != source.StorageEngine) {
+			o.physicalDDL.Close()
+			o.mariaDBStorageConversionSource = nil
+			return reject("The inspected MariaDB storage or definition changed. Inspect the table again before Preview.")
+		}
 	case "structure.physical.apply":
 		reply, e = o.physicalDDL.Apply(ctx, physical, *c.Structure.Physical.Apply)
 	case "structure.physical.status":
@@ -77,6 +101,7 @@ func (o *owner) runPhysical(ctx context.Context, a adapter.Session, c protocol.C
 		if !o.physicalDDL.Close() {
 			return reject("Physical execution evidence requires explicit reconciliation before closing.")
 		}
+		o.mariaDBStorageConversionSource = nil
 		reply = o.physicalDDL.Status()
 	default:
 		return reject("Unknown physical request.")

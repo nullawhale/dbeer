@@ -11,6 +11,8 @@ struct TableStructureIndexAuthoringIntegrationTests {
     func postgresRichIndexesUseNormalHelperAndExactConfirmation() async throws { try await exercise(.postgresql) }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MYSQL_PORT"] ?? "").isEmpty))
     func mysqlRichIndexesUseNormalHelperAndExactConfirmation() async throws { try await exercise(.mysql) }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func mariaDBRichIndexesUseNormalHelperAndExactConfirmation() async throws { try await exercise(.mariadb) }
 
     private func exercise(_ engine: DatabaseEngine) async throws {
         let env = ProcessInfo.processInfo.environment
@@ -22,6 +24,13 @@ struct TableStructureIndexAuthoringIntegrationTests {
         let settings: ConnectionSettings
         if engine == .mysql {
             settings = .init(host: env["DBEER_TEST_MYSQL_HOST"] ?? "localhost", port: try #require(Int(env["DBEER_TEST_MYSQL_PORT"] ?? "")), database: env["DBEER_TEST_MYSQL_DATABASE"] ?? "dbeer", user: env["DBEER_TEST_MYSQL_USER"] ?? "dbeer", password: env["DBEER_TEST_MYSQL_PASSWORD"] ?? "", sslMode: "disable", engine: .mysql)
+        } else if engine == .mariadb {
+            let user = try #require(env["DBEER_TEST_MARIADB_ADMIN_USER"])
+            let password = try #require(env["DBEER_TEST_MARIADB_ADMIN_PASSWORD"])
+            try #require(!user.isEmpty && !password.isEmpty)
+            settings = .init(host: env["DBEER_TEST_MARIADB_HOST"] ?? "localhost", port: try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? "")),
+                             database: env["DBEER_TEST_MARIADB_DATABASE"] ?? "dbeer", user: user, password: password,
+                             sslMode: env["DBEER_TEST_MARIADB_SSLMODE"] ?? "disable", sslRootCert: env["DBEER_TEST_MARIADB_CA_FILE"], engine: .mariadb)
         } else {
             let url = try #require(URLComponents(string: env["DBEER_TEST_DSN"] ?? ""))
             settings = .init(host: try #require(url.host), port: url.port ?? 5432, database: String(url.path.dropFirst()), user: try #require(url.user), password: url.password ?? "", sslMode: "disable")
@@ -40,12 +49,29 @@ struct TableStructureIndexAuthoringIntegrationTests {
         let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let table = "e2_native_" + suffix, indexName = "e2_index_" + suffix
         let schema = engine == .postgresql ? "public" : settings.database
+        let addComment = "Exact é", replaceComment = "Replaced é"
+        let mariaDBQualified = "`\(schema)`.`\(table)`"
+        let mariaDBPrefix = "SET STATEMENT lock_wait_timeout=5 FOR\n"
+        let mariaDBDrop = "\(mariaDBPrefix)ALTER TABLE \(mariaDBQualified) DROP INDEX `\(indexName)`;"
+        func mariaDBCreateIndex(direction: String, comment: String, ignored: Bool) -> String {
+            "\(mariaDBPrefix)CREATE INDEX `\(indexName)` ON \(mariaDBQualified) (`label`(8) \(direction), `base` ASC) USING BTREE COMMENT '\(comment)'\(ignored ? " IGNORED" : "");"
+        }
+        func checkMariaDBIndex(_ sql: SQLDocument, direction: String, ignored: String, comment: String) async throws {
+            await workspace.run(sql, sql: """
+                SELECT COLUMN_NAME,SUB_PART,COLLATION,IGNORED,HEX(INDEX_COMMENT) FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA='\(schema)' AND TABLE_NAME='\(table)' AND INDEX_NAME='\(indexName)' ORDER BY SEQ_IN_INDEX
+                """)
+            try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
+            let bytes = comment.utf8.map { String(format: "%02X", $0) }.joined()
+            #expect(sql.runtime?.result?.rows == [["label", "8", direction, ignored, bytes], ["base", nil, "A", ignored, bytes]])
+        }
         var cleanupDocument: SQLDocument?
         do {
             try #require(await workspace.library.saveConnection(name: "Index authoring fixture", settings: settings))
             let profile = try #require(workspace.library.selectedConnectionId)
             let sql = workspace.newDocument(profileID: profile); cleanupDocument = sql
-            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INTEGER PRIMARY KEY,base INTEGER,label VARCHAR(40) NOT NULL,payload INTEGER)")
+            let storage = engine == .mariadb ? " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" : ""
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INTEGER PRIMARY KEY,base INTEGER,label VARCHAR(40) NOT NULL,payload INTEGER)\(storage)")
             try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
             await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,10,'Alpha',7)")
             try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
@@ -60,12 +86,17 @@ struct TableStructureIndexAuthoringIntegrationTests {
             if engine == .postgresql {
                 definition = .init(method: "btree", terms: [.init(expression: "lower(label)", descending: true, nullsFirst: false, collation: .init(schema: "pg_catalog", name: "C"), opclass: .init(schema: "pg_catalog", name: "text_pattern_ops")), .init(column: "base", descending: true)], includes: ["payload"], predicate: "base > 0", options: [.init(name: "fillfactor", value: "80")])
             } else {
-                definition = .init(method: "btree", terms: [.init(column: "label", descending: true, prefixLength: 8), .init(expression: "base * 2")], visible: false, options: [.init(name: "comment", value: "Exact é")])
+                let secondTerm: StructureIndexTerm = engine == .mariadb ? .init(column: "base", descending: false) : .init(expression: "base * 2")
+                definition = .init(method: "btree", terms: [.init(column: "label", descending: true, prefixLength: 8), secondTerm],
+                                   visible: false, options: [.init(name: "comment", value: addComment)])
             }
             model.draft = .init(columns: [], indexes: [.init(action: "add", name: indexName, definition: definition)])
             await model.preparePreview()
             let addPlan = try #require(model.preview)
             try #require(model.error == nil && addPlan.destructive == true && model.canApply)
+            if engine == .mariadb {
+                #expect(addPlan.sql.map { Data($0.utf8) } == [Data(mariaDBCreateIndex(direction: "DESC", comment: addComment, ignored: true).utf8)])
+            }
             let countBefore = confirmations.count
             accept = false
             await model.apply()
@@ -87,8 +118,13 @@ struct TableStructureIndexAuthoringIntegrationTests {
             #expect(added.supported && added.owner == nil && observed.method == "btree" && observed.terms.count == 2 && observed.terms[0].descending == true)
             if engine == .postgresql { #expect(observed.includes == ["payload"] && observed.predicate != nil && observed.terms[0].expression?.contains("lower") == true) }
             else {
-                #expect(observed.terms[0].prefixLength == 8 && observed.options?.first?.value.utf8.elementsEqual("Exact é".utf8) == true)
-                #expect(observed.terms[1].expression?.contains("base") == true && observed.terms[1].expression?.contains("*") == true && observed.visible == false)
+                #expect(observed.terms[0].prefixLength == 8 && observed.options?.first?.value.utf8.elementsEqual(addComment.utf8) == true && observed.visible == false)
+                if engine == .mariadb {
+                    #expect(observed.terms[0].column == "label" && observed.terms[1].column == "base" && observed.terms.allSatisfy { $0.expression == nil })
+                    try await checkMariaDBIndex(sql, direction: "D", ignored: "YES", comment: addComment)
+                } else {
+                    #expect(observed.terms[1].expression?.contains("base") == true && observed.terms[1].expression?.contains("*") == true)
+                }
             }
             #expect(addReview.draft.indexes?.first?.definition == definition)
             let startsBeforeEvidence = helperStarts
@@ -104,27 +140,41 @@ struct TableStructureIndexAuthoringIntegrationTests {
             try #require(model.error == nil && model.historyReviews.last?.outcome.executionId == addReview.outcome.executionId)
             let current = try #require(model.baseline?.indexes?.first { StructureTarget.sameIdentifier($0.name, indexName) })
             var replace = try #require(current.editIntent(action: "replace", engine: engine, advancedAllowed: model.indexAuthoringAvailable))
-            replace.definition?.options = [.init(name: engine == .postgresql ? "fillfactor" : "comment", value: engine == .postgresql ? "70" : "Replaced é")]
+            replace.definition?.options = [.init(name: engine == .postgresql ? "fillfactor" : "comment", value: engine == .postgresql ? "70" : replaceComment)]
             replace.definition?.terms[0].descending = false
-            if engine == .mysql { replace.definition?.visible = true }
+            if engine == .mariadb { replace.definition?.terms[1].descending = false }
+            if engine != .postgresql { replace.definition?.visible = true }
             model.draft = .init(columns: [], indexes: [replace], allowDestructive: true)
             await model.preparePreview()
             let replacePlan = try #require(model.preview)
+            if engine == .mariadb {
+                #expect(replacePlan.sql.map { Data($0.utf8) } == [Data(mariaDBDrop.utf8), Data(mariaDBCreateIndex(direction: "ASC", comment: replaceComment, ignored: false).utf8)])
+            }
             await model.apply()
             try #require(model.outcome?.state == "applied")
             #expect(confirmations.last?.operations.first?.structure?.digest == replacePlan.digest)
             let changed = try #require(model.outcome?.observed?.indexes?.first { StructureTarget.sameIdentifier($0.name, indexName) })
-            #expect(changed.definition?.terms[0].descending == false && changed.definition?.options?.first?.value == (engine == .postgresql ? "70" : "Replaced é"))
+            #expect(changed.definition?.terms[0].descending == false && changed.definition?.options?.first?.value == (engine == .postgresql ? "70" : replaceComment))
             if engine == .mysql { #expect(changed.definition?.visible == true && changed.definition?.terms[1].expression != nil) }
+            if engine == .mariadb {
+                #expect(changed.definition?.visible == true && changed.definition?.terms.first?.prefixLength == 8 && changed.definition?.terms.last?.column == "base")
+                #expect(changed.definition?.options?.first?.value.utf8.elementsEqual(replaceComment.utf8) == true)
+                try await checkMariaDBIndex(sql, direction: "A", ignored: "NO", comment: replaceComment)
+            }
             await model.load()
             let drop = try #require(changed.editIntent(action: "drop", engine: engine, advancedAllowed: model.indexAuthoringAvailable))
             model.draft = .init(columns: [], indexes: [drop], allowDestructive: true)
             await model.preparePreview()
+            if engine == .mariadb { #expect(model.preview?.sql == [mariaDBDrop]) }
             await model.apply()
             try #require(model.outcome?.state == "applied")
             #expect(model.outcome?.observed?.indexes?.contains { StructureTarget.sameIdentifier($0.name, indexName) } == false)
             #expect(model.outcome?.observed?.keys?.contains(primary) == true && model.outcome?.observed?.indexes?.contains(backing) == true)
             #expect(model.historyReviews.contains { $0.outcome.executionId == addReview.outcome.executionId && $0.draft.indexes?.first?.definition == definition })
+            if engine == .mariadb {
+                await workspace.run(sql, sql: countSQL)
+                #expect(sql.runtime?.result?.rows == [["0"]])
+            }
             await workspace.run(sql, sql: "SELECT id,base,label,payload FROM \(table)")
             #expect(sql.runtime?.result?.rows == [["1", "10", "Alpha", "7"]])
             await workspace.closeTableStructure()

@@ -134,16 +134,18 @@ extension StructurePhysicalDraft {
 struct StructurePhysicalRequest: Codable, Equatable, Sendable {
     var mariaDBRangeTail: Bool? = nil
     var mariaDBRangeTailDrop: Bool? = nil
+    var mariaDBStorageConversion: Bool? = nil
     var target: StructureTarget? = nil
     var `draft`: StructurePhysicalDraft? = nil
     var `apply`: StructureApply? = nil
 }
 extension StructurePhysicalRequest {
-    private enum CodingKeys: String, CodingKey { case `target`, `draft`, `apply`, mariaDBRangeTail, mariaDBRangeTailDrop }
+    private enum CodingKeys: String, CodingKey { case `target`, `draft`, `apply`, mariaDBRangeTail, mariaDBRangeTailDrop, mariaDBStorageConversion }
     init(from decoder: any Decoder) throws {
-        let c = try physicalKeys(decoder, CodingKeys.self, allowed: ["target", "draft", "apply", "mariaDBRangeTail", "mariaDBRangeTailDrop"])
+        let c = try physicalKeys(decoder, CodingKeys.self, allowed: ["target", "draft", "apply", "mariaDBRangeTail", "mariaDBRangeTailDrop", "mariaDBStorageConversion"])
         self.mariaDBRangeTail = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTail)
         self.mariaDBRangeTailDrop = try c.decodeIfPresent(Bool.self, forKey: .mariaDBRangeTailDrop)
+        self.mariaDBStorageConversion = try c.decodeIfPresent(Bool.self, forKey: .mariaDBStorageConversion)
         self.target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
         self.`draft` = try c.decodeIfPresent(StructurePhysicalDraft.self, forKey: .`draft`)
         self.`apply` = try c.decodeIfPresent(StructureApply.self, forKey: .`apply`)
@@ -394,9 +396,10 @@ extension StructurePhysicalDraft { var valid: Bool { version == 1 && target.vali
 extension StructurePhysicalRequest {
     func valid(for type: String) -> Bool {
         if type == "structure.physical.inspect" {
-            return target.map { $0.valid && !$0.create && $0.reconcile != true } == true && draft == nil && apply == nil && mariaDBRangeTail != false && mariaDBRangeTailDrop != false
+            return target.map { $0.valid && !$0.create && $0.reconcile != true } == true && draft == nil && apply == nil &&
+                mariaDBRangeTail != false && mariaDBRangeTailDrop != false && mariaDBStorageConversion != false
         }
-        guard target == nil, mariaDBRangeTail == nil, mariaDBRangeTailDrop == nil else { return false }
+        guard target == nil, mariaDBRangeTail == nil, mariaDBRangeTailDrop == nil, mariaDBStorageConversion == nil else { return false }
         switch type {
         case "structure.physical.preview": return draft?.valid == true && apply == nil
         case "structure.physical.apply": return draft == nil && apply?.valid == true
@@ -479,7 +482,8 @@ extension StructurePhysicalIntent { static let kinds = [structureMariaDBRangeTai
 
 extension StructurePhysicalDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && (engine == .mariadb || intent.kind != structureMariaDBRangeTailOperation && intent.kind != structureMariaDBRangeTailDropOperation && intent.algorithm != "NOCOPY" && intent.engine != "Aria")
+        if engine == .mariadb && intent.kind == "storageEngine" { return valid && intent.isMariaDBStorageConversion }
+        return valid && (engine == .mariadb || intent.kind != structureMariaDBRangeTailOperation && intent.kind != structureMariaDBRangeTailDropOperation && intent.algorithm != "NOCOPY" && intent.engine != "Aria")
     }
 }
 
