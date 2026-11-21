@@ -13,6 +13,7 @@ const StructureAuthoringCapability = tableedit.AuthoringCapability
 const StructureIndexAuthoringCapability = tableedit.IndexAuthoringCapability
 const StructureDestructiveCapability = tableedit.DestructiveCapability
 const StructureReconstructionCapability = tableedit.ReconstructionCapability
+const StructureMariaDBCollationCapability = "tableStructureMariaDBCollationV1"
 const StructureMariaDBVirtualExpressionCapability = "tableStructureMariaDBVirtualExpressionV1"
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
@@ -24,6 +25,7 @@ const StructureMariaDBDropTableCapability = "tableStructureMariaDBDropTableV1"
 const StructureMariaDBSignednessCapability = "tableStructureMariaDBSignednessV1"
 const StructureMariaDBExplicitCreateEngineCapability = "tableStructureMariaDBExplicitCreateEngineV1"
 const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
+const StructureMariaDBNativeStorageAppendCapability = "tableStructureMariaDBNativeStorageAppendV1"
 
 func parseStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
 	var r tableedit.Request
@@ -36,7 +38,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|mariaDBCreateEngine")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBCollation|mariaDBCreateEngine|observeMariaDBNativeStorageAppend")
 	if !ok {
 		return r, false
 	}
@@ -48,11 +50,13 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	if marker, present := fields["observeMariaDBVirtualExpression"]; present {
-		if string(marker) != "true" || command != "structure.load" {
-			return r, false
+	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend"} {
+		if marker, present := fields[name]; present {
+			if string(marker) != "true" || command != "structure.load" {
+				return r, false
+			}
+			delete(fields, name)
 		}
-		delete(fields, "observeMariaDBVirtualExpression")
 	}
 	switch command {
 	case "structure.load":

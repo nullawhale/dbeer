@@ -36,6 +36,9 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	if response.Type != "query.result" {
 		return baseline, tableedit.ErrUnsupported
 	}
+	if mariaDBNativeStorageAppendEngine(baseline) != "" {
+		baseline.MariaDBNativeStorageAppendReady = mariaDBNativeStorageAppendSource(baseline) == nil
+	}
 	removalColumn := ""
 	if baseline.NativeTargetID != "" && mariaDBStructureIdentityGrants(baseline) {
 		for _, key := range baseline.Keys {
@@ -52,6 +55,16 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 			definition, err := mariaDBIdentityRemovalDefinition(baseline, change)
 			if err == nil && len(definition) <= 8192 {
 				column.AutoIncrementRemovalCandidate = definition
+			}
+		}
+		if column.Collation != nil && column.Collation.Schema == "" && mariaDBIndependentCollation(column.Collation.Name) {
+			other := "utf8mb4_bin"
+			if column.Collation.Name == other {
+				other = "utf8mb4_unicode_ci"
+			}
+			change := tableedit.ColumnChange{Name: column.Name, Collation: &tableedit.TypeReference{Name: other}}
+			if _, err := mariaDBCollationReview(baseline, change); err == nil {
+				column.CandidateMariaDBCollation = column.Collation.Name
 			}
 		}
 		selected, nativeType, err := mariaDBVirtualExpressionColumn(ctx, baseline, column.Name)

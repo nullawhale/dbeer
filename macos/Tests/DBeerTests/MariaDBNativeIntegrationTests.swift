@@ -34,6 +34,10 @@ import Testing
         try await exercise(explicitCreateWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperNativeStorageAppendUsesOnlyTheDedicatedOwner() async throws {
+        try await exercise(nativeStorageAppendWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperRequiredBackfillRetainsScopeAndStatus() async throws {
         try await exercise(backfillWorkflow: true)
     }
@@ -69,8 +73,12 @@ import Testing
     func normalHelperAutoIncrementRemovalKeepsExactRowsAndOriginalReceipt() async throws {
         try await exercise(autoIncrementRemovalWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperCollationConfirmsComparisonEffectAndRetainsBytes() async throws {
+        try await exercise(collationWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -150,6 +158,8 @@ import Testing
             } else if explicitCreateWorkflow {
                 try await explicitCreate(workspace, target: sql, profile: profile, schema: settings.database,
                     stem: table, setAcceptance: { accept = $0 })
+            } else if nativeStorageAppendWorkflow {
+                try await appendNativeStorage(workspace, target: sql, profile: profile, schema: settings.database, stem: table)
             } else if backfillWorkflow {
                 try await backfill(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_fill", setAcceptance: { accept = $0 }, confirmations: { confirmations })
@@ -158,6 +168,9 @@ import Testing
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
             } else if virtualExpressionWorkflow {
                 try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
+                    setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
+            } else if collationWorkflow {
+                try await changeCollation(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_collation",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
             } else if migrationWorkflow {
                 try await repairForeignKey(workspace, target: sql, observer: other, profile: profile, schema: settings.database, table: table,
@@ -578,6 +591,56 @@ import Testing
         }
     }
 
+    private func changeCollation(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                                 setAcceptance: (Bool) -> Void, confirmationCount: () -> Int) async throws {
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, label VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL, b VARBINARY(8)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci")
+            try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES (1,CONVERT(X'C3A9' USING utf8mb4),X'00FF'),(2,CONVERT(X'65CC81' USING utf8mb4),X''),(3,CONVERT(X'F09F8C8D2020' USING utf8mb4),NULL),(4,NULL,X''),(5,'',NULL)")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.run(sql, sql: "SELECT original.label = decomposed.label FROM \(table) AS original JOIN \(table) AS decomposed ON original.id=1 AND decomposed.id=2")
+            #expect(sql.runtime?.result?.rows == [["0"]])
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table"), create: false)
+            let model = try #require(workspace.structureEditor)
+            let column = try #require(model.mariaDBCollationColumns.first, Comment(rawValue: model.error ?? "Missing independent collation source"))
+            #expect(model.mariaDBCollationColumns.count == 1 && column.name == "label" && column.mariaDBCollation == "utf8mb4_bin")
+            #expect(!model.destructiveAvailable && !model.reconstructionAvailable)
+            model.draft = .init(columns: [], changes: [.init(name: column.name, collation: .init(schema: "", name: "utf8mb4_unicode_ci"))])
+            #expect(!model.canPreview)
+            model.draft.allowDestructive = true
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing collation Preview"))
+            #expect(plan.consequences.map(\.kind) == ["typeConversion"])
+            let beforeConfirmation = confirmationCount()
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.preview == plan && model.outcome == nil && confirmationCount() == beforeConfirmation + 1)
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcome, Comment(rawValue: model.error ?? "Missing collation receipt"))
+            try #require(outcome.state == "applied" && outcome.steps.map(\.state) == ["applied"] && outcome.steps[0].message == nil)
+            await model.checkExecutionStatus()
+            #expect(model.outcome?.executionId == outcome.executionId && model.outcome?.planId == plan.id)
+            await workspace.run(sql, sql: "SELECT HEX(label),HEX(b),COLLATION(label),CHARSET(label) FROM \(table) ORDER BY id")
+            #expect(sql.runtime?.result?.rows == [
+                ["C3A9", "00FF", "utf8mb4_unicode_ci", "utf8mb4"], ["65CC81", "", "utf8mb4_unicode_ci", "utf8mb4"],
+                ["F09F8C8D2020", nil, "utf8mb4_unicode_ci", "utf8mb4"], [nil, "", "utf8mb4_unicode_ci", "utf8mb4"],
+                ["", nil, "utf8mb4_unicode_ci", "utf8mb4"],
+            ])
+            await workspace.run(sql, sql: "SELECT original.label = decomposed.label FROM \(table) AS original JOIN \(table) AS decomposed ON original.id=1 AND decomposed.id=2")
+            #expect(sql.runtime?.result?.rows == [["1"]])
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
+    }
+
     private func changeVirtualExpression(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
                                          setAcceptance: (Bool) -> Void, confirmationCount: () -> Int) async throws {
         do {
@@ -705,6 +768,43 @@ import Testing
                 try #require(target.runtime?.queryFailure == nil)
             } catch {
                 setAcceptance(true)
+                await workspace.closeTableStructure()
+                await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+                throw error
+            }
+        }
+    }
+
+    private func appendNativeStorage(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, stem: String) async throws {
+        let service = try #require(workspace.services[profile])
+        #expect(!service.capabilities.contains(structureMariaDBNativeStorageAppendCapability))
+        let fixtures = [("Aria", "ENGINE=Aria PAGE_CHECKSUM=1 ROW_FORMAT=PAGE TRANSACTIONAL=1"), ("MyISAM", "ENGINE=MyISAM ROW_FORMAT=FIXED")]
+        for (engine, options) in fixtures {
+            let table = stem + "_" + engine.lowercased()
+            do {
+                await workspace.run(target, sql: "CREATE TABLE \(table)(id BIGINT) \(options)")
+                await workspace.run(target, sql: "INSERT INTO \(table) VALUES (NULL),(NULL),(9007199254740993)")
+                try #require(target.runtime?.queryFailure == nil && target.localError == nil)
+                await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+                let model = try #require(workspace.structureEditor)
+                try #require(model.error == nil && model.mariaDBNativeStorageAppendAvailable && !model.destructiveAvailable)
+                #expect(model.baseline?.mariaDBNativeStorageAppendEngine == engine)
+                model.draft = .init(columns: [.init(name: "extra", type: .init(kind: "integer"), nullable: true, default: .init(kind: "null"))],
+                                    allowDestructive: true, authoringVersion: 4)
+                await model.preparePreview()
+                let plan = try #require(model.preview)
+                #expect(plan.sql.count == 1 && plan.sql[0].hasSuffix("INT NULL DEFAULT NULL, ALGORITHM=COPY, LOCK=EXCLUSIVE;"))
+                await model.apply()
+                let outcome = try #require(model.outcome)
+                try #require(outcome.state == "applied" && outcome.observed?.mariaDBNativeStorageAppendEngine == engine && outcome.refreshError == nil)
+                await model.checkExecutionStatus()
+                #expect(model.outcome == outcome && model.error == nil)
+                await workspace.run(target, sql: "SELECT id,extra FROM \(table) ORDER BY id")
+                #expect(target.runtime?.result?.rows == [[nil, nil], [nil, nil], ["9007199254740993", nil]])
+                await workspace.closeTableStructure()
+                await workspace.run(target, sql: "DROP TABLE \(table)")
+                try #require(target.runtime?.queryFailure == nil)
+            } catch {
                 await workspace.closeTableStructure()
                 await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
                 throw error

@@ -8,6 +8,8 @@ private final class TableStructureSessionLease {
     var mariaDBExplicitCreateSupported = false
     var supportsMariaDBNumericReorder = false
     var supportsMariaDBVirtualExpression = false
+    var supportsMariaDBCollation = false
+    var supportsMariaDBNativeStorageAppend = false
 }
 
 extension ApplicationWorkspace {
@@ -69,6 +71,8 @@ extension ApplicationWorkspace {
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
                 let supportsVirtual = await client.supportsMariaDBVirtualExpression(sessionId: session)
                 let supportsAutoIncrementRemoval = await client.supportsMariaDBAutoIncrementRemoval(sessionId: session)
+                let supportsCollation = await client.supportsMariaDBCollation(sessionId: session)
+                let supportsStorageAppend = await client.supportsMariaDBNativeStorageAppend(sessionId: session)
                 guard current() else {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed.")
@@ -79,6 +83,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBDropTable = supportsDropTable
                 lease.supportsMariaDBVirtualExpression = supportsVirtual
                 lease.supportsMariaDBAutoIncrementRemoval = supportsAutoIncrementRemoval
+                lease.supportsMariaDBCollation = supportsCollation
+                lease.supportsMariaDBNativeStorageAppend = supportsStorageAppend
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -110,6 +116,10 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNumericReorder && service?.capabilities.contains(structureMariaDBNumericReorderCapability) == true
             }, mariaDBVirtualExpressionSupported: { [weak service] in
                 lease.supportsMariaDBVirtualExpression && service?.capabilities.contains(structureMariaDBVirtualExpressionCapability) == true
+            }, mariaDBCollationSupported: { [weak service] in
+                lease.supportsMariaDBCollation && service?.capabilities.contains(structureMariaDBCollationCapability) == true
+            }, mariaDBNativeStorageAppendSupported: {
+                lease.supportsMariaDBNativeStorageAppend
             }, confirmPlan: { [weak self] plan, _ in
                 guard let self, current() else { return false }
                 let consequences = plan.consequences.map { $0.object + ": " + $0.message }

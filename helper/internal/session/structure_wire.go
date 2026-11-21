@@ -10,12 +10,17 @@ import (
 // Versioned summary fields describe controls that the helper actually exposes.
 // Project only a response copy: the Store retains its complete native facts,
 // original fingerprint, preservation conditions and execution acknowledgement.
-func structureWireReply(retained tableedit.Reply, observedCreateEngine string, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval bool) tableedit.Reply {
-	project := func(b *tableedit.Baseline, createEngine string, includeVirtualExpression, removalOptIn bool) *tableedit.Baseline {
-		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) {
+func structureWireReply(retained tableedit.Reply, request tableedit.Request) tableedit.Reply {
+	project := func(b *tableedit.Baseline, createEngine string, includeCandidates, nativeStorageAppend bool) *tableedit.Baseline {
+		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) &&
+			!(nativeStorageAppend && b.MariaDBNativeStorageAppendReady) {
 			return nil
 		}
-		if b == nil || slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureDestructiveCapability) {
+		if b == nil {
+			return nil
+		}
+		capabilities := adapter.Capabilities(b.Engine)
+		if slices.Contains(capabilities, protocol.StructureDestructiveCapability) {
 			return b
 		}
 		projected := *b
@@ -23,15 +28,21 @@ func structureWireReply(retained tableedit.Reply, observedCreateEngine string, o
 			projected.Columns = make([]tableedit.ObservedColumn, len(b.Columns))
 			copy(projected.Columns, b.Columns)
 		}
-		signedness := observeMariaDBSignedness && b.Engine == "mariadb" && slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBSignednessCapability)
-		virtualExpression := includeVirtualExpression && b.Engine == "mariadb" && slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBVirtualExpressionCapability)
-		autoIncrementRemoval := removalOptIn && b.Engine == "mariadb" && !b.Target.Create &&
-			slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBAutoIncrementRemovalCapability)
+		signedness := request.ObserveMariaDBSignedness && b.Engine == "mariadb" && slices.Contains(capabilities, protocol.StructureMariaDBSignednessCapability)
+		virtualExpression := includeCandidates && request.ObserveMariaDBVirtualExpression && b.Engine == "mariadb" && slices.Contains(capabilities, protocol.StructureMariaDBVirtualExpressionCapability)
+		autoIncrementRemoval := includeCandidates && request.ObserveMariaDBAutoIncrementRemoval && b.Engine == "mariadb" && !b.Target.Create &&
+			slices.Contains(capabilities, protocol.StructureMariaDBAutoIncrementRemovalCapability)
+		collation := includeCandidates && request.ObserveMariaDBCollation && b.Engine == "mariadb" && slices.Contains(capabilities, protocol.StructureMariaDBCollationCapability)
 		for i := range projected.Columns {
 			if autoIncrementRemoval {
 				projected.Columns[i].MariaDBAutoIncrementRemovalDefinition = projected.Columns[i].AutoIncrementRemovalCandidate
 			} else {
 				projected.Columns[i].MariaDBAutoIncrementRemovalDefinition = ""
+			}
+			if collation {
+				projected.Columns[i].MariaDBCollation = projected.Columns[i].CandidateMariaDBCollation
+			} else {
+				projected.Columns[i].MariaDBCollation = ""
 			}
 			if virtualExpression {
 				projected.Columns[i].MariaDBVirtualExpression = projected.Columns[i].CandidateMariaDBVirtualExpression
@@ -46,10 +57,15 @@ func structureWireReply(retained tableedit.Reply, observedCreateEngine string, o
 		}
 		return &projected
 	}
-	retained.Baseline = project(retained.Baseline, observedCreateEngine, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval)
+	retained.Baseline = project(retained.Baseline, request.MariaDBCreateEngine, true, request.ObserveMariaDBNativeStorageAppend)
 	if retained.Outcome != nil {
 		outcome := *retained.Outcome
-		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false, false)
+		nativeStorageAppend := outcome.Observed != nil && outcome.Observed.MariaDBNativeStorageAppendReady &&
+			outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBNativeStorageAppend)
+		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false, nativeStorageAppend)
+		if outcome.MariaDBNativeStorageAppend != "" && !nativeStorageAppend {
+			outcome.Observed = nil
+		}
 		if outcome.MariaDBCreateEngine != "" && (outcome.Observed == nil || !outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBCreateEngine)) {
 			outcome.Observed = nil
 		}

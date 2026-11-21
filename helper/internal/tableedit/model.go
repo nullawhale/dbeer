@@ -137,6 +137,8 @@ type Draft struct {
 func (d Draft) Valid() bool { return d.Validate() == nil }
 
 type ObservedColumn struct {
+	CandidateMariaDBCollation             string         `json:"-"`
+	MariaDBCollation                      string         `json:"mariaDBCollation,omitempty"`
 	AutoIncrementRemovalCandidate         string         `json:"-"`
 	MariaDBAutoIncrementRemovalDefinition string         `json:"mariaDBAutoIncrementRemovalDefinition,omitempty"`
 	CandidateMariaDBVirtualExpression     *string        `json:"-"`
@@ -153,6 +155,8 @@ type ObservedColumn struct {
 	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
+	MariaDBNativeStorageAppendReady bool `json:"-"`
+
 	NativeTargetID   string                    `json:"-"`
 	Advanced         *AdvancedKindSupport      `json:"advanced,omitempty"`
 	AdvancedEvidence *AdvancedEvidence         `json:"-"`
@@ -223,6 +227,9 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
+	ObserveMariaDBNativeStorageAppend bool `json:"observeMariaDBNativeStorageAppend,omitempty"`
+
+	ObserveMariaDBCollation            bool              `json:"observeMariaDBCollation,omitempty"`
 	ObserveMariaDBAutoIncrementRemoval bool              `json:"observeMariaDBAutoIncrementRemoval,omitempty"`
 	ObserveMariaDBVirtualExpression    bool              `json:"observeMariaDBVirtualExpression,omitempty"`
 	ObserveMariaDBSignedness           bool              `json:"observeMariaDBSignedness,omitempty"`
@@ -237,7 +244,10 @@ type Request struct {
 }
 
 func (r Request) Valid(command string) bool {
-	if (r.ObserveMariaDBVirtualExpression || r.ObserveMariaDBAutoIncrementRemoval) && (command != "structure.load" || r.Target == nil || r.Target.Create) {
+	if (r.ObserveMariaDBVirtualExpression || r.ObserveMariaDBAutoIncrementRemoval || r.ObserveMariaDBCollation) && (command != "structure.load" || r.Target == nil || r.Target.Create) {
+		return false
+	}
+	if r.ObserveMariaDBNativeStorageAppend && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
 		return false
 	}
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {
@@ -282,6 +292,8 @@ type StepOutcome struct {
 	Message string `json:"message,omitempty"`
 }
 type Outcome struct {
+	MariaDBNativeStorageAppend string `json:"-"`
+
 	MariaDBCreateEngine string        `json:"-"`
 	DroppedTarget       bool          `json:"droppedTarget,omitempty"`
 	ExecutionID         string        `json:"executionId"`
@@ -302,8 +314,9 @@ type Reply struct {
 
 // Adapters provide positively acknowledged completion separately from observation.
 type Execution struct {
-	State   string
-	Message string
+	State       string
+	Message     string
+	Observation *Baseline
 }
 type Adapter interface {
 	StructureLoad(context.Context, Target) (Baseline, error)
@@ -443,6 +456,10 @@ func (s *Store) Resolve(a Apply) (*Plan, error) {
 	}
 	return s.plan, nil
 }
+func (p *Plan) IsMariaDBNativeStorageAppend() bool {
+	return p != nil && len(p.Conditions) == 1 && p.Conditions[0].MariaDBNativeStorageAppend != ""
+}
+
 func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	p, e := s.Resolve(r)
 	if e != nil {
@@ -450,6 +467,9 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	b := *s.baseline
 	s.outcome = &Outcome{MariaDBCreateEngine: p.MariaDBCreateEngine, ExecutionID: r.ExecutionID, PlanID: p.ID, State: "applying", Steps: make([]StepOutcome, len(p.SQL))}
+	if p.IsMariaDBNativeStorageAppend() {
+		s.outcome.MariaDBNativeStorageAppend = p.Conditions[0].MariaDBNativeStorageAppend
+	}
 	for i := range s.outcome.Steps {
 		s.outcome.Steps[i].State = "notStarted"
 	}
@@ -507,6 +527,19 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	if p.DroppedTarget && len(p.Conditions) == 1 && p.Conditions[0].NativeTargetID != "" {
 		s.outcome.RefreshError = "Reload the table explicitly to reconcile the current name with the reviewed MariaDB table."
+		return Reply{Outcome: s.outcome}, nil
+	}
+	if engine := s.outcome.MariaDBNativeStorageAppend; engine != "" {
+		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
+			fresh := *executions[0].Observation
+			if fresh.Target == b.Target && fresh.MariaDBNativeStorageAppendReady && fresh.ObservedExplicitMariaDBCreate(engine) && ValidBaseline(fresh) {
+				fresh.ID = Token()
+				s.outcome.Observed = &fresh
+			}
+		}
+		if s.outcome.Observed == nil {
+			s.outcome.RefreshError = "Reload the table explicitly to reconcile current storage with the retained MariaDB COPY receipt."
+		}
 		return Reply{Outcome: s.outcome}, nil
 	}
 	observe := b.Target

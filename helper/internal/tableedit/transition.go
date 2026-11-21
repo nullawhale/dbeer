@@ -7,6 +7,8 @@ import (
 )
 
 type Condition struct {
+	MariaDBNativeStorageAppend string `json:",omitempty"`
+
 	MariaDBCreateEngine string `json:"mariaDBCreateEngine,omitempty"`
 	AdvancedDataTypes   []uint32
 	AdvancedDataProof   string

@@ -83,6 +83,13 @@ LOCK=NONE` under an exclusive table write lock. The workflow requires
 checks the original table identity and compares up to 100,000 rows and 32 MiB
 of the other retained values before and after the change.
 
+Change Collation reviews one independent nullable `utf8mb4 VARCHAR` column
+between `utf8mb4_bin` and `utf8mb4_unicode_ci`. It requires an uncommented
+column with an explicit collation and a SQL NULL default. The reviewed change
+affects string comparisons and sort order. Apply holds a bounded table write lock and verifies
+the original InnoDB dictionary identity, charset, and exact row bytes before
+and after the `ALGORITHM=INSTANT, LOCK=NONE` change.
+
 The Online Indexes action reviews creation or removal of a plain non-unique
 index on an ordinary InnoDB table with strict SQL mode and complete catalog
 visibility. Both actions use `ALGORITHM=INPLACE LOCK=NONE`. MariaDB still takes
@@ -155,6 +162,15 @@ format. Aria uses checksummed PAGE format with statement crash protection.
 Writes on both engines survive SQL rollback. The dedicated review can reconcile
 the created table without enabling editing of its advanced storage kind.
 
+For an existing plain Aria PAGE or MyISAM FIXED table with signed integer
+columns, the editor can review appending one nullable `INT DEFAULT NULL`.
+Apply uses `ALGORITHM=COPY, LOCK=EXCLUSIVE` under an exclusive write lock,
+with strict mode, `NO_ENGINE_SUBSTITUTION` and complete dependency visibility.
+It compares the retained table options, definitions and exact values while
+holding the lock and verifies that the appended column starts as SQL NULL.
+The reviewed storage target is identified by its qualified name and captured
+native definition.
+
 The structure editor can move one visible non-primary numeric column within
 an eligible ordinary InnoDB table containing numeric columns. The plan uses
 the column's captured definition and an explicit `FORCE, ALGORITHM=INPLACE`
@@ -170,9 +186,9 @@ LOCK=NONE` and verifies the original table identity, retained values and
 
 Stored generation on existing tables, other changes to existing generated or
 AUTO_INCREMENT columns, other physical reordering or reconstruction,
-other type or encoding conversions, advanced
-existing MyISAM/Aria table authoring, history authoring, and other partition and physical operations remain
-outside the native review workflow.
+other type or encoding conversions, further MyISAM/Aria table authoring,
+history authoring, and further partition and physical operations remain outside
+the native review workflow.
 
 Schema comparison, guarded synchronization drafts, selected metadata observation,
 offline schema bundles and data comparison/transfer use captured facts and dedicated

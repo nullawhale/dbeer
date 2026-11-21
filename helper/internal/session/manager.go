@@ -267,6 +267,8 @@ type operation struct {
 }
 
 type owner struct {
+	mariaDBNativeStorageAppendLoaded bool
+
 	metadata           catalogmetadata.Store
 	structure          tableedit.Store
 	migration          tableedit.MigrationStore
@@ -595,6 +597,11 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					outgoing = append(outgoing, protocol.ErrorResponse(pending, "cancelled", "Connection attempt was cancelled."))
 				} else {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
+					if !owner.structureOnly {
+						response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
+							return capability == protocol.StructureMariaDBNativeStorageAppendCapability
+						})
+					}
 					if support, ok := physical.(tableedit.AdvancedKindsAdapter); !ok || !support.SupportsAdvancedKinds() {
 						response.Capabilities = slices.DeleteFunc(response.Capabilities, func(c string) bool { return c == protocol.StructureAdvancedKindsCapability })
 					}

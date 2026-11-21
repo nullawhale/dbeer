@@ -52,6 +52,8 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.migration.Close()
 		owner.invalidateGrant()
 		result, err = owner.structure.Load(ctx, a, *c.Structure.Target)
+		owner.mariaDBNativeStorageAppendLoaded = err == nil && c.Structure.ObserveMariaDBNativeStorageAppend &&
+			result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.MariaDBNativeStorageAppendReady
 	case "structure.preview":
 		if owner.migration.NeedsReconciliation() {
 			return reject("policy", "Reconcile retained migration execution before preparing another structure draft.")
@@ -59,6 +61,10 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.migration.Close()
 		owner.invalidateGrant()
 		result, err = owner.structure.PreviewContext(ctx, a, c.Structure.BaselineID, *c.Structure.Draft)
+		if err == nil && result.Plan.IsMariaDBNativeStorageAppend() && !owner.mariaDBNativeStorageAppendLoaded {
+			owner.structure.Close()
+			return reject("unsupported", "Load the table with the scoped MariaDB storage append option before reviewing COPY.")
+		}
 	case "structure.validate":
 		result, err = owner.structure.Validate(ctx, a, *c.Structure.Validation)
 	case "structure.apply":
@@ -68,6 +74,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 	case "structure.close":
 		owner.invalidateGrant()
 		owner.structure.Close()
+		owner.mariaDBNativeStorageAppendLoaded = false
 	default:
 		return reject("protocol", "Unknown structure operation.")
 	}
@@ -85,10 +92,13 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 			return reject("unsupported", "The existing table does not match the selected MariaDB storage kind.")
 		}
 		if result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.Advanced != nil && !result.Baseline.AdmitsMariaDBRangeAppend() &&
-			!result.Baseline.ObservedExplicitMariaDBCreate(storage) {
+			!result.Baseline.ObservedExplicitMariaDBCreate(storage) && !owner.mariaDBNativeStorageAppendLoaded {
+			owner.structure.Close()
 			return reject("unsupported", "This MariaDB storage, partition or history table requires a separately reviewed native SQL workflow; advanced structure authoring is deferred.")
 		}
-		wireReply := structureWireReply(result, storage, c.Structure.ObserveMariaDBSignedness, c.Structure.ObserveMariaDBVirtualExpression, c.Structure.ObserveMariaDBAutoIncrementRemoval)
+		request := *c.Structure
+		request.ObserveMariaDBNativeStorageAppend = c.Type == "structure.load" && owner.mariaDBNativeStorageAppendLoaded
+		wireReply := structureWireReply(result, request)
 		r.Structure = &wireReply
 	}
 	encoded, encodeErr := json.Marshal(r)

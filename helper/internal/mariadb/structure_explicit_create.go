@@ -68,19 +68,26 @@ func (s *Session) prepareMariaDBExplicitCreate(ctx context.Context, b tableedit.
 }
 
 func mariaDBExplicitCreatePreserved(before, after tableedit.Baseline, c tableedit.Condition) bool {
-	if !before.Target.Create || after.Target != tableedit.StepTarget(before.Target, c) || !after.ObservedExplicitMariaDBCreate(c.MariaDBCreateEngine) ||
-		after.Facts == nil || after.Facts.Table.Storage.Value == nil || *after.Facts.Table.Storage.Value != c.MariaDBCreateEngine ||
-		!after.Facts.Table.Columns.Complete || !after.Facts.Table.Indexes.Complete || !after.Facts.Table.Constraints.Complete ||
-		len(after.Facts.Table.Constraints.Items) != 0 || len(after.Columns) != len(c.Columns) ||
+	if !before.Target.Create || after.Target != tableedit.StepTarget(before.Target, c) ||
 		before.Facts == nil || before.Facts.Table.Charset.Value == nil || before.Facts.Table.Collation.Value == nil {
+		return false
+	}
+	return mariaDBPlainStorageDefinition(after, c.MariaDBCreateEngine, c.Columns, *before.Facts.Table.Charset.Value, before.Facts.Table.Collation.Value.Name)
+}
+
+func mariaDBPlainStorageDefinition(after tableedit.Baseline, engine string, columns []tableedit.Column, charset, collation string) bool {
+	if !after.ObservedExplicitMariaDBCreate(engine) ||
+		after.Facts == nil || after.Facts.Table.Storage.Value == nil || *after.Facts.Table.Storage.Value != engine ||
+		!after.Facts.Table.Columns.Complete || !after.Facts.Table.Indexes.Complete || !after.Facts.Table.Constraints.Complete ||
+		len(after.Facts.Table.Constraints.Items) != 0 || len(after.Columns) != len(columns) {
 		return false
 	}
 	mode := mariaDBStructureMode(after)
 	native, ok := mariaDBNativeStructure(after.NativeDefinition, mode, after.Target.Table)
-	if !ok || len(native.objects) != 0 || len(native.columns) != len(c.Columns) {
+	if !ok || len(native.objects) != 0 || len(native.columns) != len(columns) {
 		return false
 	}
-	for i, column := range c.Columns {
+	for i, column := range columns {
 		if column.Name != after.Columns[i].Name {
 			return false
 		}
@@ -97,8 +104,7 @@ func mariaDBExplicitCreatePreserved(before, after tableedit.Baseline, c tableedi
 			return false
 		}
 	}
-	engine, opts, _ := strings.Cut(mariaDBExplicitCreateSuffix(c.MariaDBCreateEngine), " ")
-	want, ok := mariaIndexMetadataTokens(engine+" DEFAULT CHARSET="+*before.Facts.Table.Charset.Value+
-		" COLLATE="+before.Facts.Table.Collation.Value.Name+" "+opts, mode, 0)
+	engineOption, opts, _ := strings.Cut(mariaDBExplicitCreateSuffix(engine), " ")
+	want, ok := mariaIndexMetadataTokens(engineOption+" DEFAULT CHARSET="+charset+" COLLATE="+collation+" "+opts, mode, 0)
 	return ok && slices.Equal(native.suffix, mariaDBNativeTokens(want))
 }

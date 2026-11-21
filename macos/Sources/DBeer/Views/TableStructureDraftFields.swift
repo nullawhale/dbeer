@@ -6,7 +6,9 @@ struct TableStructureDraftFields: View {
     private var canEdit: Bool { !model.isBusy && !model.closing && !model.invalidated && model.baseline != nil && model.outcome == nil }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let support = model.baseline?.advanced { TableStructureAdvancedKindDetails(support: support) }
+            if let support = model.baseline?.advanced, !model.mariaDBNativeStorageAppendAvailable {
+                TableStructureAdvancedKindDetails(support: support)
+            }
             if model.mariaDBExplicitCreateAvailable {
                 Picker("Storage engine", selection: Binding(get: { model.draft.mariaDBCreateEngine ?? "InnoDB" }, set: {
                     model.draft.mariaDBCreateEngine = $0 == "InnoDB" ? nil : $0
@@ -22,11 +24,21 @@ struct TableStructureDraftFields: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
-            if model.mariaDBRangeAppendAvailable {
+            if model.mariaDBNativeStorageAppendAvailable {
+                mariaDBNativeStorageAppendFields
+            } else if model.mariaDBRangeAppendAvailable {
                 mariaDBRangeAppendFields
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBVirtualExpressionChange {
                 mariaDBVirtualExpressionFields(change)
+            } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBCollationChange {
+                mariaDBCollationFields(change)
             } else {
+                if let column = model.mariaDBCollationColumns.first {
+                    Button("Change Collation") {
+                        guard canEdit, !model.hasDraft else { return }
+                        selectCollationColumn(column)
+                    }.controlHover().disabled(model.hasDraft)
+                }
                 if let column = model.mariaDBVirtualExpressionColumn, let expression = column.mariaDBVirtualExpression {
                     Button("Change VIRTUAL Expression") {
                         guard canEdit, !model.hasDraft else { return }
@@ -36,6 +48,47 @@ struct TableStructureDraftFields: View {
                 ordinaryFields
             }
         }.disabled(!canEdit)
+    }
+    private func selectCollationColumn(_ column: StructureObservedColumn) {
+        guard let source = column.mariaDBCollation else { return }
+        model.draft = StructureDraft(columns: [], changes: [.init(name: column.name, collation: .init(schema: "", name: source))])
+    }
+    private func mariaDBCollationFields(_ change: StructureColumnChange) -> some View {
+        GroupBox("Collation") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    StructureExactNamePicker(title: "Column", placeholder: "Choose column", names: model.mariaDBCollationColumns.map(\.name),
+                        selection: Binding(get: { change.name }, set: { name in
+                            guard canEdit, model.draft.mariaDBCollationChange != nil,
+                                  let column = model.mariaDBCollationColumns.first(where: { StructureTarget.sameIdentifier($0.name, name) }) else { return }
+                            selectCollationColumn(column)
+                        }))
+                    ControlIconButton(systemName: "minus.circle") {
+                        guard canEdit, model.draft.mariaDBCollationChange != nil else { return }
+                        model.draft = StructureDraft(columns: [])
+                    }.accessibilityLabel("Remove collation change")
+                }
+                Picker("Target collation", selection: Binding(get: { change.collation?.name ?? "" }, set: { name in
+                    guard canEdit, var current = model.draft.mariaDBCollationChange,
+                          MariaDBStructureCollation(rawValue: name) != nil else { return }
+                    current.collation?.name = name
+                    var draft = model.draft
+                    draft.changes = [current]
+                    draft.allowDestructive = nil
+                    model.draft = draft
+                })) {
+                    ForEach(MariaDBStructureCollation.allCases, id: \.rawValue) { collation in
+                        Text(collation.rawValue).tag(collation.rawValue)
+                    }
+                }.controlHover()
+                Toggle("Include collation change in Preview", isOn: Binding(get: { model.draft.allowDestructive == true }, set: {
+                    guard canEdit, model.draft.mariaDBCollationChange != nil else { return }
+                    model.draft.allowDestructive = $0
+                })).controlHover()
+                Text("The collation changes string comparisons and sort order. The column keeps utf8mb4 and its stored bytes.")
+                    .font(.caption).appSecondaryText()
+            }
+        }
     }
     private func mariaDBVirtualExpressionFields(_ change: StructureColumnChange) -> some View {
         GroupBox("VIRTUAL Expression") {
@@ -57,6 +110,33 @@ struct TableStructureDraftFields: View {
                 })).textFieldStyle(.roundedBorder)
                 Text("Use decimal integers, backtick-quoted INT or BIGINT columns, parentheses, +, - or *. Preview reviews the change in computed values.")
                     .font(.caption).appSecondaryText()
+            }
+        }
+    }
+    private var mariaDBNativeStorageAppendFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let engine = model.baseline?.mariaDBNativeStorageAppendEngine {
+                Text("Append one nullable INT column to this \(engine) table. Apply rebuilds the table with an exclusive lock.")
+                    .font(.caption).appSecondaryText()
+            }
+            if model.draft.isMariaDBNativeStorageAppend {
+                HStack {
+                    TextField("New INT column name", text: Binding(get: { model.draft.columns.first?.name ?? "" }, set: {
+                        guard canEdit, model.draft.isMariaDBNativeStorageAppend else { return }
+                        model.draft.columns[0].name = $0
+                        model.draft.allowDestructive = nil
+                    })).textFieldStyle(.roundedBorder)
+                    ControlIconButton(systemName: "minus.circle") { model.draft = StructureDraft(columns: []) }.accessibilityLabel("Remove new column")
+                }
+                Toggle("Include table rebuild in Preview", isOn: Binding(get: { model.draft.allowDestructive == true }, set: { model.draft.allowDestructive = $0 })).controlHover()
+            } else if model.draft == StructureDraft(columns: []) {
+                Button("Add Nullable INT Column") {
+                    let column = StructureColumn(name: "", type: .init(kind: "integer"), nullable: true, default: .init(kind: "null"))
+                    model.draft = StructureDraft(columns: [column], authoringVersion: 4)
+                }.controlHover().disabled((model.baseline?.columns.count ?? 128) >= 128)
+            } else {
+                Text("Remove other edits before previewing the native table rebuild.").font(.caption).appSecondaryText()
+                Button("Clear Draft") { model.draft = StructureDraft(columns: []) }.controlHover()
             }
         }
     }

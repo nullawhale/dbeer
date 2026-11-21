@@ -20,13 +20,16 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
     static let maximumBytes = 1_048_576
     static let currentFormatVersion = 5
     static let mariaDBExplicitCreateFormatVersion = 6
+    static let mariaDBNativeStorageAppendFormatVersion = 7
     let formatVersion: Int
     let engine: DatabaseEngine
     let target: StructureTarget
     let draft: StructureDraft
 
     init(engine: DatabaseEngine, target: StructureTarget, draft: StructureDraft) {
-        formatVersion = draft.mariaDBCreateEngine == nil ? Self.currentFormatVersion : Self.mariaDBExplicitCreateFormatVersion
+        let storageAppend = engine == .mariadb && !target.create && draft.isMariaDBNativeStorageAppend
+        formatVersion = storageAppend ? Self.mariaDBNativeStorageAppendFormatVersion :
+            draft.mariaDBCreateEngine == nil ? Self.currentFormatVersion : Self.mariaDBExplicitCreateFormatVersion
         self.engine = engine
         self.target = .init(schema: target.schema, table: target.table, create: target.create)
         var retained = draft
@@ -34,7 +37,7 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         if retained.backfills?.isEmpty == true { retained.backfills = nil }
         if retained.columnOrder?.isEmpty == true { retained.columnOrder = nil }
         if retained.reconstruct == false { retained.reconstruct = nil }
-        retained.authoringVersion = retained.minimumAuthoringVersion
+        retained.authoringVersion = storageAppend ? 4 : retained.minimumAuthoringVersion
         self.draft = retained
     }
 
@@ -47,14 +50,18 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         }
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let version = try values.decode(Int.self, forKey: .formatVersion)
-        guard [1, 2, 3, 4, Self.currentFormatVersion, Self.mariaDBExplicitCreateFormatVersion].contains(version) else {
+        guard [1, 2, 3, 4, Self.currentFormatVersion, Self.mariaDBExplicitCreateFormatVersion, Self.mariaDBNativeStorageAppendFormatVersion].contains(version) else {
             throw StructureDraftFileError.invalidDocument
         }
         let target = try values.decode(StructureTarget.self, forKey: .target)
         guard target.reconcile == nil else { throw StructureDraftFileError.invalidDocument }
-        let draft = try values.decode(StructureDraft.self, forKey: .draft)
+        var draft = try values.decode(StructureDraft.self, forKey: .draft)
+        let engine = try values.decode(DatabaseEngine.self, forKey: .engine)
         guard (version == Self.mariaDBExplicitCreateFormatVersion) == (draft.mariaDBCreateEngine != nil) else {
             throw StructureDraftFileError.invalidDocument
+        }
+        if version == Self.mariaDBNativeStorageAppendFormatVersion {
+            guard engine == .mariadb, !target.create, draft.isMariaDBNativeStorageAppend else { throw StructureDraftFileError.invalidDocument }
         }
         if version < 5 {
             let intent = try values.nestedContainer(keyedBy: DraftFileCodingKey.self, forKey: .draft)
@@ -79,7 +86,10 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         guard (version != 1 || !draft.requiresAuthoringV2 && !draft.requiresIndexAuthoring && !draft.requiresDestructiveAuthoring && draft.authoringVersion == nil),
               (version >= 3 || !draft.requiresIndexAuthoring && draft.authoringVersion != 3),
               (version >= 4 || !draft.requiresDestructiveAuthoring && draft.authoringVersion != 4) else { throw StructureDraftFileError.invalidDocument }
-        self.init(engine: try values.decode(DatabaseEngine.self, forKey: .engine), target: target, draft: draft)
+        if version != Self.mariaDBNativeStorageAppendFormatVersion && draft.isMariaDBNativeStorageAppend {
+            draft.authoringVersion = draft.minimumAuthoringVersion
+        }
+        self.init(engine: engine, target: target, draft: draft)
         guard valid else { throw StructureDraftFileError.invalidDocument }
     }
 
