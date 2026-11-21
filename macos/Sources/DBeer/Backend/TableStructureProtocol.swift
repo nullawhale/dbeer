@@ -179,12 +179,13 @@ struct StructureObservedColumn: Codable, Equatable, Sendable {
     var unsigned: Bool? = nil
     var charset: String? = nil
     var collation: StructureTypeReference? = nil
+    var mariaDBVirtualExpression: String? = nil
 }
 extension StructureObservedColumn {
-    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation }
+    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         nativeType = try c.decode(String.self, forKey: .nativeType)
@@ -201,6 +202,9 @@ extension StructureObservedColumn {
         charset = try c.decodeIfPresent(String.self, forKey: .charset) ?? nil
         if c.contains(.collation), try c.decodeNil(forKey: .collation) { throw BackendTransportError(.invalidMessage) }
         collation = try c.decodeIfPresent(StructureTypeReference.self, forKey: .collation) ?? nil
+        if c.contains(.mariaDBVirtualExpression) {
+            mariaDBVirtualExpression = try c.decode(String.self, forKey: .mariaDBVirtualExpression)
+        }
     }
 }
 
@@ -303,13 +307,14 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var migration: StructureMigrationRequest? = nil
     var physical: StructurePhysicalRequest? = nil
     var observeMariaDBSignedness: Bool? = nil
+    var observeMariaDBVirtualExpression: Bool? = nil
     var mariaDBCreateEngine: String? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, mariaDBCreateEngine }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, mariaDBCreateEngine }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "mariaDBCreateEngine"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "mariaDBCreateEngine"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -328,6 +333,10 @@ extension StructureRequest {
         if c.contains(.observeMariaDBSignedness) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBSignedness) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBSignedness = true
+        }
+        if c.contains(.observeMariaDBVirtualExpression) {
+            guard try c.decode(Bool.self, forKey: .observeMariaDBVirtualExpression) else { throw BackendTransportError(.invalidMessage) }
+            observeMariaDBVirtualExpression = true
         }
         if c.contains(.mariaDBCreateEngine) { mariaDBCreateEngine = try c.decode(String.self, forKey: .mariaDBCreateEngine) }
     }
@@ -642,6 +651,7 @@ extension StructureRequest {
     }
     func valid(for type: String) -> Bool {
         if let observeMariaDBSignedness, !observeMariaDBSignedness || !Self.permitsMariaDBSignednessObservation(for: type) { return false }
+        if let observeMariaDBVirtualExpression, !observeMariaDBVirtualExpression || type != "structure.load" || target?.create != false { return false }
         if let engine = mariaDBCreateEngine {
             guard type == "structure.load", target?.create == true, target?.reconcile == true, ["MyISAM", "Aria"].contains(engine) else { return false }
         }
@@ -666,7 +676,7 @@ extension StructureBaseline {
     static func digest(_ s: String) -> Bool { s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
     var valid: Bool {
         (advanced?.valid(engine: engine) ?? true) && BackendMessage.validID(id) && target.valid && target.reconcile != true && ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine) && (engine != "sqlite" || !requiresIndexAuthoring) && Self.digest(fingerprint) && columns.count <= 128 && limitations.count <= 64 && limitations.allSatisfy { $0.utf8.count <= 4096 } && columns.allSatisfy {
-            StructureTarget.identifier($0.name) && $0.nativeType.utf8.count <= 4096 && ($0.defaultExpression?.utf8.count ?? 0) <= 65_536 && ($0.editableType?.valid ?? true) && ($0.editableType?.scale ?? 0) <= (engine == "mariadb" ? 38 : 30) && ($0.charset.map(StructureTarget.identifier) ?? true) && ($0.collation.map { StructureTarget.identifier($0.name) && ($0.schema.isEmpty || StructureTarget.identifier($0.schema)) } ?? true)
+            StructureTarget.identifier($0.name) && $0.nativeType.utf8.count <= 4096 && ($0.defaultExpression?.utf8.count ?? 0) <= 65_536 && ($0.mariaDBVirtualExpression.map { !$0.isEmpty && $0.utf8.count <= 4096 && !$0.contains("\0") } ?? true) && ($0.editableType?.valid ?? true) && ($0.editableType?.scale ?? 0) <= (engine == "mariadb" ? 38 : 30) && ($0.charset.map(StructureTarget.identifier) ?? true) && ($0.collation.map { StructureTarget.identifier($0.name) && ($0.schema.isEmpty || StructureTarget.identifier($0.schema)) } ?? true)
         } && (keys?.count ?? 0) <= 256 && (indexes?.count ?? 0) <= 256 && (keys ?? []).allSatisfy {
             StructureTarget.identifier($0.name) && ["primary", "unique", "foreign", "unsupported"].contains($0.kind) && $0.columns.count <= 32 && $0.columns.allSatisfy(StructureTarget.identifier) && ($0.reference?.valid ?? true) && ($0.referenceColumns?.count ?? 0) <= 32
         } && (indexes ?? []).allSatisfy { StructureTarget.identifier($0.name) && $0.columns.count <= 32 && $0.columns.allSatisfy(StructureTarget.identifier) && ($0.owner.map(StructureTarget.identifier) ?? true) && ($0.definition?.valid ?? true) }

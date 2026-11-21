@@ -6,6 +6,7 @@ private final class TableStructureSessionLease {
     var supportsMariaDBDropTable = false
     var mariaDBExplicitCreateSupported = false
     var supportsMariaDBNumericReorder = false
+    var supportsMariaDBVirtualExpression = false
 }
 
 extension ApplicationWorkspace {
@@ -65,6 +66,7 @@ extension ApplicationWorkspace {
                 let supportsExplicitCreate = await client.supportsMariaDBExplicitCreate(sessionId: session)
                 let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
+                let supportsVirtual = await client.supportsMariaDBVirtualExpression(sessionId: session)
                 guard current() else {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed.")
@@ -73,6 +75,7 @@ extension ApplicationWorkspace {
                 lease.client = client
                 lease.supportsMariaDBNumericReorder = supportsReorder
                 lease.supportsMariaDBDropTable = supportsDropTable
+                lease.supportsMariaDBVirtualExpression = supportsVirtual
                 return session
             }, send: { [weak self] command in
                 guard self != nil, let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -100,6 +103,8 @@ extension ApplicationWorkspace {
                 lease.mariaDBExplicitCreateSupported && service?.capabilities.contains(structureMariaDBExplicitCreateEngineCapability) == true
             }, mariaDBNumericReorderSupported: { [weak service] in
                 lease.supportsMariaDBNumericReorder && service?.capabilities.contains(structureMariaDBNumericReorderCapability) == true
+            }, mariaDBVirtualExpressionSupported: { [weak service] in
+                lease.supportsMariaDBVirtualExpression && service?.capabilities.contains(structureMariaDBVirtualExpressionCapability) == true
             }, confirmPlan: { [weak self] plan, _ in
                 guard let self, current() else { return false }
                 let consequences = plan.consequences.map { $0.object + ": " + $0.message }

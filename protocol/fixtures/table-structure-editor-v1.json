@@ -8,6 +8,20 @@
       "queryId": "q",
       "structure": {
         "target": {
+          "schema": "fixture",
+          "table": "samples",
+          "create": false
+        },
+        "observeMariaDBVirtualExpression": true
+      }
+    },
+    {
+      "type": "structure.load",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "target": {
           "schema": "public",
           "table": "samples",
           "create": true
@@ -171,6 +185,9 @@
     }
   ],
   "invalid": [
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBVirtualExpression\":false}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true},\"observeMariaDBVirtualExpression\":true}}",
+    "{\"type\":\"structure.status\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"observeMariaDBVirtualExpression\":true}}",
     "{\"type\": \"structure.load\", \"requestId\": \"r\", \"sessionId\": \"s\", \"queryId\": \"q\", \"structure\": {\"target\": {\"schema\": \"public\", \"table\": \"samples\"}}}",
     "{\"type\": \"structure.load\", \"requestId\": \"r\", \"sessionId\": \"s\", \"queryId\": \"q\", \"structure\": {\"target\": {\"schema\": \"public\", \"table\": \"samples\", \"create\": null}}}",
     "{\"type\": \"structure.load\", \"requestId\": \"r\", \"sessionId\": \"s\", \"queryId\": \"q\", \"structure\": {\"target\": {\"schema\": \"public\", \"table\": \"samples\", \"create\": true, \"sql\": \"DROP TABLE samples\"}}}",

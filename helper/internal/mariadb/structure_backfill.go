@@ -91,7 +91,7 @@ func (s *Session) prepareMariaDBRequiredBackfill(ctx context.Context, b tableedi
 			return out, errors.New("A retained MariaDB column has generation, identity, automatic ON UPDATE, or a type without an exact backfill preservation proof.")
 		}
 	}
-	expression, err := mariaDBBackfillExpression(b, d.Backfills[0].Expression)
+	expression, err := mariaDBIntegerExpression(b, d.Backfills[0].Expression, "")
 	if err != nil {
 		return out, err
 	}
@@ -231,13 +231,13 @@ func mariaDBBackfillRetainedType(kind string) bool {
 	return false
 }
 
-func mariaDBBackfillExpression(b tableedit.Baseline, raw string) (string, error) {
+func mariaDBIntegerExpression(b tableedit.Baseline, raw, excluded string) (string, error) {
 	slot, err := tableedit.ExpressionSlot("mariadb", raw)
 	if err != nil {
 		return "", err
 	}
 	tokens, ok := mariaIndexMetadataTokens(raw, mariaDBStructureMode(b), 0)
-	bad := errors.New("MariaDB backfill expressions support decimal integers, quoted exact INT/BIGINT column names, parentheses, and +, - and *.")
+	bad := errors.New("Reviewed MariaDB integer expressions support decimal integers, backtick-quoted source INT/BIGINT names, parentheses, and +, - and *.")
 	if !ok || len(tokens) == 0 || len(tokens) > 128 {
 		return "", bad
 	}
@@ -267,7 +267,7 @@ func mariaDBBackfillExpression(b tableedit.Baseline, raw string) (string, error)
 			}
 		case tok.kind == "identifier" && raw[tok.start] == '`':
 			column, ok := tableedit.FindColumn(b, tok.value)
-			if !ok || column.Type.Value == nil || column.Type.Value.Ref.Name != "int" && column.Type.Value.Ref.Name != "bigint" {
+			if !ok || tok.value == excluded || column.Type.Value == nil || column.Type.Value.Ref.Name != "int" && column.Type.Value.Ref.Name != "bigint" {
 				return "", bad
 			}
 		default:

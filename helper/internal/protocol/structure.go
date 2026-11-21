@@ -13,6 +13,7 @@ const StructureAuthoringCapability = tableedit.AuthoringCapability
 const StructureIndexAuthoringCapability = tableedit.IndexAuthoringCapability
 const StructureDestructiveCapability = tableedit.DestructiveCapability
 const StructureReconstructionCapability = tableedit.ReconstructionCapability
+const StructureMariaDBVirtualExpressionCapability = "tableStructureMariaDBVirtualExpressionV1"
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
@@ -34,7 +35,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|mariaDBCreateEngine")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|mariaDBCreateEngine")
 	if !ok {
 		return r, false
 	}
@@ -43,6 +44,12 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			return r, false
 		}
 		delete(fields, "observeMariaDBSignedness")
+	}
+	if marker, present := fields["observeMariaDBVirtualExpression"]; present {
+		if string(marker) != "true" || command != "structure.load" {
+			return r, false
+		}
+		delete(fields, "observeMariaDBVirtualExpression")
 	}
 	switch command {
 	case "structure.load":

@@ -61,8 +61,12 @@ import Testing
     func normalHelperReviewedTableRemovalRetainsOnlyTheOriginalReceipt() async throws {
         try await exercise(dropTableWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperVirtualExpressionConfirmsEffectsAndRetainsReceipt() async throws {
+        try await exercise(virtualExpressionWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -148,6 +152,9 @@ import Testing
             } else if reorderWorkflow {
                 try await reorderNumeric(workspace, target: sql, profile: profile, schema: settings.database, table: table + "_reorder",
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
+            } else if virtualExpressionWorkflow {
+                try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
+                    setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
             } else if migrationWorkflow {
                 try await repairForeignKey(workspace, target: sql, observer: other, profile: profile, schema: settings.database, table: table,
                     setAcceptance: { accept = $0 }, confirmations: { confirmations })
@@ -510,6 +517,47 @@ import Testing
             setAcceptance(true)
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
+    }
+
+    private func changeVirtualExpression(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                                         setAcceptance: (Bool) -> Void, confirmationCount: () -> Int) async throws {
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(n INT, g BIGINT GENERATED ALWAYS AS (n+1) VIRTUAL, b VARBINARY(8)) ENGINE=InnoDB")
+            try #require(sql.runtime?.queryFailure == nil && sql.localError == nil)
+            await workspace.run(sql, sql: "INSERT INTO \(table)(n,b) VALUES (4,X'00FF'),(4,X'00FF'),(NULL,X''),(NULL,NULL)")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table"), create: false)
+            let model = try #require(workspace.structureEditor)
+            let column = try #require(model.mariaDBVirtualExpressionColumn)
+            #expect(column.name == "g" && column.nativeType == "bigint(20)")
+            #expect(!model.destructiveAvailable && !model.reconstructionAvailable)
+            model.draft = .init(columns: [], changes: [.init(name: column.name, generated: .init(storage: "virtual", expression: "`n` + 2"))])
+            try #require(model.canPreview)
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing VIRTUAL expression Preview"))
+            #expect(plan.consequences.map(\.kind) == ["valueGeneration"])
+            let beforeConfirmation = confirmationCount()
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.preview == plan && model.outcome == nil && confirmationCount() == beforeConfirmation + 1)
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcome, Comment(rawValue: model.error ?? "Missing VIRTUAL expression receipt"))
+            try #require(outcome.state == "applied" && outcome.steps.map(\.state) == ["applied"])
+            #expect(outcome.observed?.columns.first(where: { $0.name == "g" })?.nativeType == "bigint(20)")
+            await model.checkExecutionStatus()
+            #expect(model.outcome?.executionId == outcome.executionId && model.outcome?.planId == plan.id)
+            await workspace.run(sql, sql: "SELECT n,g,HEX(b) FROM \(table) ORDER BY n,HEX(b)")
+            #expect(sql.runtime?.result?.rows == [[nil, nil, nil], [nil, nil, ""], ["4", "6", "00FF"], ["4", "6", "00FF"]])
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
             throw error
         }
     }

@@ -10,8 +10,8 @@ import (
 // Versioned summary fields describe controls that the helper actually exposes.
 // Project only a response copy: the Store retains its complete native facts,
 // original fingerprint, preservation conditions and execution acknowledgement.
-func structureWireReply(retained tableedit.Reply, observedCreateEngine string, observeMariaDBSignedness bool) tableedit.Reply {
-	project := func(b *tableedit.Baseline, createEngine string) *tableedit.Baseline {
+func structureWireReply(retained tableedit.Reply, observedCreateEngine string, observeMariaDBSignedness, observeMariaDBVirtualExpression bool) tableedit.Reply {
+	project := func(b *tableedit.Baseline, createEngine string, includeVirtualExpression bool) *tableedit.Baseline {
 		if b != nil && b.Engine == "mariadb" && b.Advanced != nil && !b.AdmitsMariaDBRangeAppend() && !b.ObservedExplicitMariaDBCreate(createEngine) {
 			return nil
 		}
@@ -24,7 +24,13 @@ func structureWireReply(retained tableedit.Reply, observedCreateEngine string, o
 			copy(projected.Columns, b.Columns)
 		}
 		signedness := observeMariaDBSignedness && b.Engine == "mariadb" && slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBSignednessCapability)
+		virtualExpression := includeVirtualExpression && b.Engine == "mariadb" && slices.Contains(adapter.Capabilities(b.Engine), protocol.StructureMariaDBVirtualExpressionCapability)
 		for i := range projected.Columns {
+			if virtualExpression {
+				projected.Columns[i].MariaDBVirtualExpression = projected.Columns[i].CandidateMariaDBVirtualExpression
+			} else {
+				projected.Columns[i].MariaDBVirtualExpression = nil
+			}
 			if !signedness || !projected.Columns[i].CanChangeSignedness {
 				projected.Columns[i].Unsigned = nil
 			}
@@ -33,10 +39,10 @@ func structureWireReply(retained tableedit.Reply, observedCreateEngine string, o
 		}
 		return &projected
 	}
-	retained.Baseline = project(retained.Baseline, observedCreateEngine)
+	retained.Baseline = project(retained.Baseline, observedCreateEngine, observeMariaDBVirtualExpression)
 	if retained.Outcome != nil {
 		outcome := *retained.Outcome
-		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine)
+		outcome.Observed = project(outcome.Observed, outcome.MariaDBCreateEngine, false)
 		if outcome.MariaDBCreateEngine != "" && (outcome.Observed == nil || !outcome.Observed.ObservedExplicitMariaDBCreate(outcome.MariaDBCreateEngine)) {
 			outcome.Observed = nil
 		}

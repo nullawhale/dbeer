@@ -2,9 +2,11 @@ package mariadb
 
 import (
 	"context"
+
 	"dbeer/helper/internal/adapter"
 	"dbeer/helper/internal/protocol"
 	"dbeer/helper/internal/tableedit"
+
 	wire "github.com/go-mysql-org/go-mysql/mysql"
 )
 
@@ -36,11 +38,16 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	}
 	for i := range baseline.Columns {
 		column := &baseline.Columns[i]
+		selected, nativeType, err := mariaDBVirtualExpressionColumn(ctx, baseline, column.Name)
+		if err == nil && nativeType == column.NativeType {
+			expression := selected.Generated.Value.Expression.Text
+			column.CandidateMariaDBVirtualExpression = &expression
+		}
 		if column.Unsigned == nil {
 			continue
 		}
 		unsigned := !*column.Unsigned
-		_, _, err := mariaDBSignednessReview(baseline, tableedit.ColumnChange{Name: column.Name, Unsigned: &unsigned})
+		_, _, err = mariaDBSignednessReview(baseline, tableedit.ColumnChange{Name: column.Name, Unsigned: &unsigned})
 		column.CanChangeSignedness = err == nil
 	}
 	return baseline, nil

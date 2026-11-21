@@ -24,6 +24,8 @@
   eligible MariaDB InnoDB table, with locked row and metadata verification.
 - Review removal of one ordinary MariaDB InnoDB table using its original
   dictionary identity and retain the acknowledgement on the original owner.
+- Review changes to one existing MariaDB integer VIRTUAL expression, with
+  exact verification of other row values under a table write lock.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

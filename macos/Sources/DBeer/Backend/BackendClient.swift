@@ -143,6 +143,7 @@ actor BackendClient {
     private var mariaDBRangeAppendSupported = false
     private var mariaDBSignednessSupported = false
     private var mariaDBDropTableSupported = false
+    private var mariaDBVirtualExpressionSupported = false
     private var mariaDBExplicitCreateSupported = false
     private var mariaDBExplicitCreates: [String: (plan: String, target: StructureTarget, engine: String)] = [:]
     private var mariaDBStructureBaselines: [String: StructureBaseline] = [:]
@@ -299,6 +300,17 @@ actor BackendClient {
               let plan = mariaDBDropTablePlans[sessionId], invocation.planId.utf8.elementsEqual(plan.id.utf8), invocation.digest == plan.digest else { return nil }
         return invocation
     }
+    func supportsMariaDBVirtualExpression(sessionId: String?) -> Bool {
+        guard mariaDBVirtualExpressionSupported, let sessionId else { return false }
+        return sessionEngines[sessionId] == .mariadb && sessionCapabilities[sessionId]?.contains(structureMariaDBVirtualExpressionCapability) == true
+    }
+    private func mariaDBVirtualExpressionPreview(_ command: BackendCommand) -> (StructureDraft, StructureBaseline)? {
+        guard command.type == "structure.preview", let session = command.sessionId,
+              supportsMariaDBVirtualExpression(sessionId: session), let baseline = mariaDBStructureBaselines[session],
+              command.structure?.baselineId?.utf8.elementsEqual(baseline.id.utf8) == true,
+              let draft = command.structure?.draft, draft.mariaDBVirtualExpressionColumn(in: baseline) != nil else { return nil }
+        return (draft, baseline)
+    }
     private func supportsMariaDBSignedness(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         guard mariaDBSignednessSupported, let sessionId else { return false }
         if retainedStatus { return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBSignednessCapability) == true }
@@ -409,6 +421,12 @@ actor BackendClient {
             throw BackendRequestError.invalidCommand
         }
         if observeMariaDBSignedness { command.structure?.observeMariaDBSignedness = true }
+        let observeMariaDBVirtualExpression = command.type == "structure.load" && command.structure?.target?.create == false &&
+            supportsMariaDBVirtualExpression(sessionId: command.sessionId)
+        if let requested = command.structure?.observeMariaDBVirtualExpression, !requested || !observeMariaDBVirtualExpression {
+            throw BackendRequestError.invalidCommand
+        }
+        if observeMariaDBVirtualExpression { command.structure?.observeMariaDBVirtualExpression = true }
         let hasTuningPayload = command.tuningInspect != nil || command.tuningValidation != nil || command.tuningSetting != nil || command.tuningSettingObservation != nil
         if hasTuningPayload || command.type.hasPrefix("tuning.") {
             guard let session = command.sessionId, let owner = sessionTuningSupport[session],
@@ -652,7 +670,8 @@ actor BackendClient {
                 if draft.dropTable, mariaDBDropTablePreview(command) == nil { throw BackendRequestError.invalidCommand }
                 let capabilities = command.sessionId.flatMap { sessionCapabilities[$0] } ?? []
                 // The helper binds stored generation to the loaded create target.
-                guard draft.mariaDBColumnAuthoringPermitted(generatedColumnsSupported: capabilities.contains(structureMariaDBGeneratedColumnsCapability),
+                guard mariaDBVirtualExpressionPreview(command) != nil ||
+                    draft.mariaDBColumnAuthoringPermitted(generatedColumnsSupported: capabilities.contains(structureMariaDBGeneratedColumnsCapability),
                                                            allowStoredGeneration: true,
                     autoIncrementCreateSupported: capabilities.contains(structureMariaDBAutoIncrementCreateCapability)) else { throw BackendRequestError.invalidCommand }
             }
@@ -1039,6 +1058,7 @@ actor BackendClient {
             mariaDBRangeAppendSupported = reply.capabilities?.contains(structureMariaDBRangeAppendCapability) == true
             mariaDBSignednessSupported = reply.capabilities?.contains(structureMariaDBSignednessCapability) == true
             mariaDBDropTableSupported = reply.capabilities?.contains(structureMariaDBDropTableCapability) == true
+            mariaDBVirtualExpressionSupported = reply.capabilities?.contains(structureMariaDBVirtualExpressionCapability) == true
             mariaDBExplicitCreateSupported = reply.capabilities?.contains(structureMariaDBExplicitCreateEngineCapability) == true
             indexAuthoringSupported = reply.capabilities?.contains("tableStructureIndexAuthoringV1") == true
             reconstructionSupported = reply.capabilities?.contains("tableStructureReconstructionV1") == true
@@ -1236,6 +1256,10 @@ actor BackendClient {
         let migrationAdmitted = supportsMigrations(sessionId: command.sessionId, retainedStatus: ["structure.migration.status", "structure.migration.close"].contains(command.type))
         guard started, migrationAdmitted,
               reply.structure?.valid(for: reply.type) == true, reply.type == command.terminalType else { throw BackendTransportError(.invalidMessage) }
+        if let migration = reply.structure?.migration,
+           ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: \.hasMariaDBVirtualExpressionEvidence) {
+            throw BackendTransportError(.invalidMessage)
+        }
         try MigrationTransportAdmission.validate(reply.structure?.migration, command: command)
     }
 
@@ -1247,6 +1271,7 @@ actor BackendClient {
         let destructiveStructureAdmitted = supportsDestructiveStructure(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
         let mariaDBSignednessAdmitted = supportsMariaDBSignedness(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
         let mariaDBSignednessRequest = mariaDBSignednessPreview(command)
+        let mariaDBVirtualExpressionRequest = mariaDBVirtualExpressionPreview(command)
         let mariaDBNumericReorderRequest = mariaDBNumericReorderPreview(command)
         let mariaDBSignednessPlan = command.sessionId.flatMap { mariaDBSignednessPlans[$0] }
         let indexAuthoringAdmitted = supportsIndexAuthoring(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
@@ -1255,6 +1280,14 @@ actor BackendClient {
         let reconstructionAdmitted = supportsReconstruction(command)
         guard started, reply.structure?.valid(for: reply.type) == true,
               !reconstructionRequired || reconstructionAdmitted else { throw BackendTransportError(.invalidMessage) }
+        if let baseline = reply.structure?.baseline, baseline.hasMariaDBVirtualExpressionEvidence {
+            guard command.type == "structure.load", command.structure?.observeMariaDBVirtualExpression == true,
+                  supportsMariaDBVirtualExpression(sessionId: command.sessionId),
+                  baseline.mariaDBVirtualExpressionColumn != nil else { throw BackendTransportError(.invalidMessage) }
+        }
+        guard reply.structure?.outcome?.observed?.hasMariaDBVirtualExpressionEvidence != true else {
+            throw BackendTransportError(.invalidMessage)
+        }
         let ownerCapabilities = command.sessionId.flatMap { session -> Set<String>? in
             if command.type == "structure.status" { return retainedStructureCapabilities[session] }
             return reply.connected == false ? nil : sessionCapabilities[session]
@@ -1308,6 +1341,8 @@ actor BackendClient {
         }
         if let (draft, baseline) = mariaDBDropTableRequest {
             guard reply.structure?.plan?.matchesMariaDBDropTable(draft, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
+        } else if let (draft, baseline) = mariaDBVirtualExpressionRequest {
+            guard reply.structure?.plan?.matchesMariaDBVirtualExpression(draft, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
         } else if let (draft, baseline) = mariaDBNumericReorderRequest {
             guard reply.structure?.plan?.matchesMariaDBNumericReorder(draft, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
         } else if let (draft, baseline) = mariaDBSignednessRequest {

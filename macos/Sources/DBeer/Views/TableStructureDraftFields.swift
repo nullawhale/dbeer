@@ -22,8 +22,43 @@ struct TableStructureDraftFields: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
-            if model.mariaDBRangeAppendAvailable { mariaDBRangeAppendFields } else { ordinaryFields }
+            if model.mariaDBRangeAppendAvailable {
+                mariaDBRangeAppendFields
+            } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBVirtualExpressionChange {
+                mariaDBVirtualExpressionFields(change)
+            } else {
+                if let column = model.mariaDBVirtualExpressionColumn, let expression = column.mariaDBVirtualExpression {
+                    Button("Change VIRTUAL Expression") {
+                        guard canEdit, !model.hasDraft else { return }
+                        model.draft.changes = [.init(name: column.name, generated: .init(storage: "virtual", expression: expression))]
+                    }.controlHover().disabled(model.hasDraft)
+                }
+                ordinaryFields
+            }
         }.disabled(!canEdit)
+    }
+    private func mariaDBVirtualExpressionFields(_ change: StructureColumnChange) -> some View {
+        GroupBox("VIRTUAL Expression") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(change.name).textSelection(.enabled)
+                    Spacer()
+                    ControlIconButton(systemName: "minus.circle") {
+                        guard canEdit, model.draft.mariaDBVirtualExpressionChange != nil else { return }
+                        model.draft = StructureDraft(columns: [])
+                    }.accessibilityLabel("Remove VIRTUAL expression change")
+                }
+                TextField("New expression", text: Binding(get: {
+                    model.draft.mariaDBVirtualExpressionChange?.generated?.expression ?? ""
+                }, set: { expression in
+                    guard canEdit, var current = model.draft.mariaDBVirtualExpressionChange else { return }
+                    current.generated?.expression = expression
+                    model.draft.changes = [current]
+                })).textFieldStyle(.roundedBorder)
+                Text("Use decimal integers, backtick-quoted INT or BIGINT columns, parentheses, +, - or *. Preview reviews the change in computed values.")
+                    .font(.caption).appSecondaryText()
+            }
+        }
     }
     private var mariaDBRangeAppendFields: some View {
         VStack(alignment: .leading, spacing: 8) {

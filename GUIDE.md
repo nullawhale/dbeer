@@ -72,6 +72,17 @@ single-column primary key in the same reviewed statement. MariaDB rejects a
 generated column as a primary key and an `AUTO_INCREMENT` reference in a stored
 generation expression.
 
+Change VIRTUAL Expression reviews replacing the arithmetic expression of one
+visible, uncommented signed INT or BIGINT VIRTUAL column on an ordinary,
+dependency-free InnoDB table. The column keeps its type and VIRTUAL storage.
+Use decimal integers, backtick-quoted source INT or BIGINT column names,
+parentheses, and the operators `+`, `-`, and `*`. Apply checks the new
+expression against the existing integer range and uses `ALGORITHM=INSTANT,
+LOCK=NONE` under an exclusive table write lock. The workflow requires
+`PROCESS` for InnoDB dictionary access and `LOCK TABLES` on the source. It
+checks the original table identity and compares up to 100,000 rows and 32 MiB
+of the other retained values before and after the change.
+
 The Online Indexes action reviews creation or removal of a plain non-unique
 index on an ordinary InnoDB table with strict SQL mode and complete catalog
 visibility. Both actions use `ALGORITHM=INPLACE LOCK=NONE`. MariaDB still takes

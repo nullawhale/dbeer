@@ -191,7 +191,7 @@ func (s *Session) prepareMariaDBNumericReorder(ctx context.Context, b tableedit.
 	var identity string
 	unavailable := &adapter.ConnectionError{Category: "validation", Message: "The exact native InnoDB table identity could not be verified. Reload the table before preparing this operation."}
 	response := s.executeWith(ctx, protocol.Command{}, func(_ *collector, _ *wire.Result) error {
-		if e := s.mariaDBReorderControls(); e != nil {
+		if e := s.mariaDBInnoDBWriteLockControls(); e != nil {
 			return unavailable
 		}
 		before, e := s.mariaDBReorderIdentity(b)
@@ -219,7 +219,7 @@ func (s *Session) prepareMariaDBNumericReorder(ctx context.Context, b tableedit.
 	return out, nil
 }
 
-func (s *Session) mariaDBReorderControls() error {
+func (s *Session) mariaDBInnoDBWriteLockControls() error {
 	r, err := s.work.client.Execute("SELECT @@SESSION.autocommit,@@SESSION.innodb_table_locks,@@GLOBAL.innodb_force_recovery,@@GLOBAL.wsrep_provider")
 	if err != nil {
 		return err
@@ -234,5 +234,5 @@ func (s *Session) mariaDBReorderControls() error {
 			return nil
 		}
 	}
-	return &adapter.ConnectionError{Category: "validation", Message: "MariaDB reorder requires autocommit and active InnoDB table locking on standalone MariaDB in normal server mode."}
+	return &adapter.ConnectionError{Category: "validation", Message: "This MariaDB operation requires autocommit and active InnoDB table locking on standalone MariaDB in normal server mode."}
 }
