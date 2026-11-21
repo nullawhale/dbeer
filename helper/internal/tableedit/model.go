@@ -69,7 +69,7 @@ func (t DataType) ValidForEngine(engine string) bool {
 	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
-	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend || d.MariaDBVarcharWiden) && engine != "mariadb" {
+	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBMixedRebuild) && engine != "mariadb" {
 		return ErrUnsupported
 	}
 	if err := d.Validate(); err != nil {
@@ -120,6 +120,7 @@ func (c Column) Valid() bool {
 }
 
 type Draft struct {
+	MariaDBMixedRebuild     bool           `json:"mariaDBMixedRebuild,omitempty"`
 	MariaDBVarcharWiden     bool           `json:"mariaDBVarcharWiden,omitempty"`
 	MariaDBStoredAppend     bool           `json:"mariaDBStoredAppend,omitempty"`
 	MariaDBTimestampHistory bool           `json:"mariaDBTimestampHistory,omitempty"`
@@ -169,6 +170,9 @@ type ObservedColumn struct {
 	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
+	CandidateMariaDBMixedRebuild bool `json:"-"`
+	MariaDBMixedRebuildAvailable bool `json:"mariaDBMixedRebuildAvailable,omitempty"`
+
 	MariaDBTimestampHistoryObserved bool `json:"-"`
 	MariaDBTimestampHistory         bool `json:"mariaDBTimestampHistory,omitempty"`
 	CandidateMariaDBNumericRebuild  bool `json:"-"`
@@ -245,6 +249,8 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
+	ObserveMariaDBMixedRebuild bool `json:"observeMariaDBMixedRebuild,omitempty"`
+
 	ObserveMariaDBVarcharWiden bool `json:"observeMariaDBVarcharWiden,omitempty"`
 
 	ObserveMariaDBCharset bool `json:"observeMariaDBCharset,omitempty"`
@@ -282,7 +288,7 @@ func (r Request) Valid(command string) bool {
 	if r.ObserveMariaDBAutoIncrementEnable && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile) {
 		return false
 	}
-	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset || r.ObserveMariaDBVarcharWiden) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
+	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing || r.ObserveMariaDBCharset || r.ObserveMariaDBVarcharWiden || r.ObserveMariaDBMixedRebuild) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
 		return false
 	}
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {

@@ -23,6 +23,8 @@ const StructureMariaDBAutoIncrementEnableCapability = "tableStructureMariaDBAuto
 const StructureMariaDBAutoIncrementRemovalCapability = "tableStructureMariaDBAutoIncrementRemovalV1"
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 const StructureMariaDBNumericReorderCapability = "tableStructureMariaDBNumericReorderV1"
+const StructureMariaDBMixedRebuildCapability = "tableStructureMariaDBMixedRebuildV1"
+
 const StructureMariaDBNumericRebuildCapability = "tableStructureMariaDBNumericRebuildV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 const StructureMariaDBDropTableCapability = "tableStructureMariaDBDropTableV1"
@@ -46,7 +48,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|reconcileMariaDBTimestampHistory")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|observeMariaDBMixedRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|reconcileMariaDBTimestampHistory")
 	if !ok {
 		return r, false
 	}
@@ -58,7 +60,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBAutoIncrementEnable"} {
+	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBMixedRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBAutoIncrementEnable"} {
 		if marker, present := fields[name]; present {
 			if string(marker) != "true" || command != "structure.load" {
 				return r, false
@@ -148,7 +150,7 @@ func structureAuthoredShape(fields map[string]json.RawMessage) bool {
 	return true
 }
 func structureDraftShape(raw json.RawMessage) bool {
-	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden", "columns")
+	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden|mariaDBMixedRebuild", "columns")
 	if !ok {
 		return false
 	}
@@ -161,6 +163,11 @@ func structureDraftShape(raw json.RawMessage) bool {
 	if raw, present := f["mariaDBCreateEngine"]; present {
 		var engine string
 		if value != 2 || json.Unmarshal(raw, &engine) != nil || !tableedit.MariaDBExplicitCreateEngine(engine) {
+			return false
+		}
+	}
+	if raw, present := f["mariaDBMixedRebuild"]; present {
+		if value != 5 || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
 			return false
 		}
 	}

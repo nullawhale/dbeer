@@ -51,6 +51,10 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 		}
 		_, err := mariaDBNumericReconstructionSQL(baseline, order, true)
 		baseline.CandidateMariaDBNumericRebuild = err == nil
+		if err != nil {
+			_, mixedErr := mariaDBReconstructionSQL(baseline, order, true, true)
+			baseline.CandidateMariaDBMixedRebuild = mixedErr == nil
+		}
 		for _, key := range baseline.Keys {
 			if key.Supported && key.Kind == "primary" && len(key.Columns) == 1 {
 				identityColumn = key.Columns[0]

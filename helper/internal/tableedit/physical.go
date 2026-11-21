@@ -22,6 +22,7 @@ const MariaDBRangeInteriorDropOperation = "mariaDBRangeInteriorDrop"
 const MariaDBFiniteRangeCreateOperation = "mariaDBFiniteRangeCreate"
 const MariaDBFiniteRangeRemoveOperation = "mariaDBFiniteRangeRemove"
 const MariaDBRangeExchangeOperation = "mariaDBRangeExchange"
+const MariaDBHashResizeOperation = "mariaDBHashResize"
 
 var mariaDBRangeTailName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
 
@@ -146,6 +147,9 @@ func (x PhysicalIntent) Valid() bool {
 	switch x.Kind {
 	case "exchangePartition":
 		return x.Child != nil && len(x.Partitions) == 1 && x.Bound == nil && x.Index == nil && x.Engine == "" && len(x.Definitions)+len(x.ColumnOrder) == 0 && x.Count == 0 && !x.Concurrent && physicalAlgorithm(x.Algorithm, x.Lock)
+	case MariaDBHashResizeOperation:
+		return x.Count >= 2 && x.Count <= 8 && x.Child == nil && x.Bound == nil && x.Index == nil &&
+			x.Engine == "" && x.Algorithm == "" && x.Lock == "" && len(x.Partitions)+len(x.Definitions)+len(x.ColumnOrder) == 0 && !x.Concurrent
 	case MariaDBRangeExchangeOperation:
 		return x.Child != nil && MariaDBRangeTailName(x.Child.Schema) && MariaDBRangeTailName(x.Child.Table) &&
 			len(x.Partitions) == 1 && MariaDBRangeTailName(x.Partitions[0]) && x.Bound == nil && x.Index == nil && x.Engine == "" &&
@@ -259,6 +263,7 @@ func (d PhysicalDraft) Valid() bool {
 }
 
 type PhysicalRequest struct {
+	MariaDBHashResize        *bool `json:"mariaDBHashResize,omitempty"`
 	MariaDBRangeInteriorDrop *bool `json:"mariaDBRangeInteriorDrop,omitempty"`
 	MariaDBRangeTruncate     *bool `json:"mariaDBRangeTruncate,omitempty"`
 	MariaDBRangeExchange     *bool `json:"mariaDBRangeExchange,omitempty"`
@@ -281,11 +286,11 @@ func (r PhysicalRequest) Valid(c string) bool {
 			(r.MariaDBRangeTailSplit == nil || *r.MariaDBRangeTailSplit) && (r.MariaDBFiniteRangeCreate == nil || *r.MariaDBFiniteRangeCreate) &&
 			(r.MariaDBFiniteRangeRemove == nil || *r.MariaDBFiniteRangeRemove) &&
 			(r.MariaDBRangeTruncate == nil || *r.MariaDBRangeTruncate) && (r.MariaDBRangeExchange == nil || *r.MariaDBRangeExchange) &&
-			(r.MariaDBRangeInteriorDrop == nil || *r.MariaDBRangeInteriorDrop)
+			(r.MariaDBRangeInteriorDrop == nil || *r.MariaDBRangeInteriorDrop) && (r.MariaDBHashResize == nil || *r.MariaDBHashResize)
 	}
 	if r.Target != nil || r.MariaDBRangeTail != nil || r.MariaDBRangeTailDrop != nil || r.MariaDBStorageConversion != nil ||
 		r.MariaDBRangeTailSplit != nil || r.MariaDBFiniteRangeCreate != nil || r.MariaDBFiniteRangeRemove != nil ||
-		r.MariaDBRangeTruncate != nil || r.MariaDBRangeExchange != nil || r.MariaDBRangeInteriorDrop != nil {
+		r.MariaDBRangeTruncate != nil || r.MariaDBRangeExchange != nil || r.MariaDBRangeInteriorDrop != nil || r.MariaDBHashResize != nil {
 		return false
 	}
 	switch c {
@@ -526,7 +531,7 @@ func (s *PhysicalStore) Apply(ctx context.Context, a PhysicalAdapter, r Apply) (
 		s.mu.Unlock()
 		return result, nil
 	}
-	if p.retainsMariaDBFiniteRangeObservation() {
+	if p.retainsMariaDBPhysicalObservation() {
 		switch s.outcome.State {
 		case "applied":
 			s.outcome.RefreshError = s.outcome.Steps[0].Message
@@ -562,7 +567,7 @@ func (s *PhysicalStore) Reconcile(ctx context.Context, a PhysicalAdapter) (Physi
 		return PhysicalReply{}, ErrStale
 	}
 	p := *s.retained
-	if p.retainsMariaDBFiniteRangeObservation() && s.outcome.Reconciled {
+	if p.retainsMariaDBPhysicalObservation() && s.outcome.Reconciled {
 		result := s.statusLocked()
 		s.mu.Unlock()
 		return result, nil
@@ -571,7 +576,7 @@ func (s *PhysicalStore) Reconcile(ctx context.Context, a PhysicalAdapter) (Physi
 	objects, e := a.PhysicalObserve(ctx, p)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p.retainsMariaDBFiniteRangeObservation() {
+	if p.retainsMariaDBPhysicalObservation() {
 		if s.retained == nil || s.retained.ID != p.ID || s.outcome == nil {
 			return PhysicalReply{}, ErrStale
 		}
@@ -597,10 +602,11 @@ func (s *PhysicalStore) Reconcile(ctx context.Context, a PhysicalAdapter) (Physi
 	return s.statusLocked(), nil
 }
 
-func (p PhysicalPlan) retainsMariaDBFiniteRangeObservation() bool {
+func (p PhysicalPlan) retainsMariaDBPhysicalObservation() bool {
 	return p.Engine == "mariadb" && (p.Draft.Intent.Kind == MariaDBFiniteRangeCreateOperation ||
 		p.Draft.Intent.Kind == MariaDBFiniteRangeRemoveOperation || p.Draft.Intent.Kind == MariaDBRangeTruncateOperation ||
-		p.Draft.Intent.Kind == MariaDBRangeExchangeOperation || p.Draft.Intent.Kind == MariaDBRangeInteriorDropOperation)
+		p.Draft.Intent.Kind == MariaDBRangeExchangeOperation || p.Draft.Intent.Kind == MariaDBRangeInteriorDropOperation ||
+		p.Draft.Intent.Kind == MariaDBHashResizeOperation)
 }
 
 func (p PhysicalPlan) matchesMariaDBRangeExchangeTargets(objects []PhysicalObject) bool {

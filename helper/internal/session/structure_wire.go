@@ -27,6 +27,9 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		}
 		projected := *b
 		projected.MariaDBTimestampHistory = timestampHistory
+		projected.MariaDBMixedRebuildAvailable = includeCandidates && request.ObserveMariaDBMixedRebuild &&
+			b.Engine == "mariadb" && !b.Target.Create && b.Advanced == nil && b.CandidateMariaDBMixedRebuild &&
+			slices.Contains(capabilities, protocol.StructureMariaDBMixedRebuildCapability)
 		projected.MariaDBNumericRebuildAvailable = includeCandidates && request.ObserveMariaDBNumericRebuild && b.Engine == "mariadb" && !b.Target.Create &&
 			b.CandidateMariaDBNumericRebuild && slices.Contains(capabilities, protocol.StructureMariaDBNumericRebuildCapability)
 		if b.Columns != nil {

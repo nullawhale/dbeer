@@ -1,0 +1,63 @@
+{
+  "legacy": {
+    "requestId": "r",
+    "sessionId": "s",
+    "queryId": "q",
+    "type": "structure.preview",
+    "structure": {
+      "baselineId": "baseline",
+      "draft": {
+        "columns": [],
+        "authoringVersion": 5,
+        "allowDestructive": true,
+        "reconstruct": true
+      }
+    }
+  },
+  "valid": [
+    {
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "type": "structure.load",
+      "structure": {
+        "target": {
+          "schema": "fixture",
+          "table": "samples",
+          "create": false
+        },
+        "observeMariaDBMixedRebuild": true
+      }
+    },
+    {
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "type": "structure.preview",
+      "structure": {
+        "baselineId": "baseline",
+        "draft": {
+          "columns": [],
+          "authoringVersion": 5,
+          "allowDestructive": true,
+          "reconstruct": true,
+          "mariaDBMixedRebuild": true
+        }
+      }
+    }
+  ],
+  "invalid": [
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBMixedRebuild\":false}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBMixedRebuild\":null}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBMixedRebuild\":\"true\"}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true},\"observeMariaDBMixedRebuild\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.load\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false,\"reconcile\":true},\"observeMariaDBMixedRebuild\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":2,\"allowDestructive\":true,\"reconstruct\":true,\"mariaDBMixedRebuild\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":5,\"allowDestructive\":true,\"reconstruct\":false,\"mariaDBMixedRebuild\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":5,\"allowDestructive\":false,\"reconstruct\":true,\"mariaDBMixedRebuild\":true}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":5,\"allowDestructive\":true,\"reconstruct\":true,\"mariaDBMixedRebuild\":true,\"columnOrder\":[]}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":5,\"allowDestructive\":true,\"reconstruct\":true,\"mariaDBMixedRebuild\":false}}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.status\",\"structure\":{\"observeMariaDBMixedRebuild\":true}}",
+    "{\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"type\":\"structure.preview\",\"structure\":{\"baselineId\":\"baseline\",\"draft\":{\"columns\":[],\"authoringVersion\":5,\"allowDestructive\":true,\"reconstruct\":true,\"mariaDBMixedRebuild\":true,\"backfills\":[]}}}"
+  ]
+}

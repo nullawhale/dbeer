@@ -10,6 +10,7 @@ import (
 
 	"dbeer/helper/internal/adapter"
 	"dbeer/helper/internal/protocol"
+	sc "dbeer/helper/internal/schemacompare"
 	"dbeer/helper/internal/tableedit"
 	wire "github.com/go-mysql-org/go-mysql/mysql"
 )
@@ -25,7 +26,19 @@ func mariaDBReorderDictionaryTarget(target tableedit.Target) bool {
 }
 
 func mariaDBNumericReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly bool) (string, error) {
+	return mariaDBReconstructionSQL(b, order, rebuildOnly, false)
+}
+
+func mariaDBReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly, mixedRebuild bool) (string, error) {
 	outOfScope := errors.New("MariaDB native reconstruction requires eligible numeric columns and complete ordinary InnoDB metadata, with no expressions, foreign keys, generation, identity or dependent objects.")
+	if mixedRebuild {
+		outOfScope = errMariaDBMixedRebuildScope
+		if !rebuildOnly || mariaDBCheckDropTable(b) != nil ||
+			mariaDBStructureModeHas(b, "EMPTY_STRING_IS_NULL") || mariaDBStructureModeHas(b, "ORACLE") ||
+			!slices.Contains(b.Facts.EngineContext, sc.Option{Name: "innodbStrictMode", Value: "1"}) {
+			return "", outOfScope
+		}
+	}
 	if b.Target.Create || !mariaDBReorderDictionaryTarget(b.Target) || b.Advanced != nil || b.Facts == nil || !b.Facts.Proof ||
 		(!mariaDBStructureModeHas(b, "STRICT_ALL_TABLES") && !mariaDBStructureModeHas(b, "STRICT_TRANS_TABLES")) ||
 		!mariaDBStructureModeHas(b, "NO_ENGINE_SUBSTITUTION") || mariaDBStructureModeHas(b, "NO_DIR_IN_CREATE") ||
@@ -37,10 +50,18 @@ func mariaDBNumericReconstructionSQL(b tableedit.Baseline, order []string, rebui
 		!facts.Constraints.Complete || !facts.Indexes.Complete || !facts.Options.Complete {
 		return "", outOfScope
 	}
+	dynamic := false
 	for _, option := range facts.Options.Items {
-		if option.Name != "comment" && !(option.Name == "createOptions" && strings.EqualFold(option.Value, "row_format=DYNAMIC")) {
+		switch {
+		case option.Name == "createOptions" && strings.EqualFold(option.Value, "row_format=DYNAMIC"):
+			dynamic = true
+		case option.Name == "comment":
+		default:
 			return "", outOfScope
 		}
+	}
+	if mixedRebuild && !dynamic {
+		return "", outOfScope
 	}
 	primary := ""
 	for _, constraint := range facts.Constraints.Items {
@@ -63,6 +84,7 @@ func mariaDBNumericReconstructionSQL(b tableedit.Baseline, order []string, rebui
 		}
 	}
 	visible := map[string]bool{}
+	payload := map[string]sc.Column{}
 	before := make([]string, len(b.Columns))
 	for i, column := range facts.Columns.Items {
 		if column.Ref.Name != b.Columns[i].Name || column.Type.Value == nil || column.Visible.Value == nil || column.Generated.Value == nil || column.Generated.Value.Kind != "none" ||
@@ -73,7 +95,10 @@ func mariaDBNumericReconstructionSQL(b tableedit.Baseline, order []string, rebui
 		switch column.Type.Value.Ref.Name {
 		case "tinyint", "smallint", "mediumint", "int", "bigint", "decimal":
 		default:
-			return "", outOfScope
+			if !mixedRebuild || column.Ref.Name == primary || !mariaDBMixedRebuildColumn(column) {
+				return "", outOfScope
+			}
+			payload[column.Ref.Name] = column
 		}
 		switch column.Default.Value.Kind {
 		case "none", "sqlNull", "literal":
@@ -87,7 +112,8 @@ func mariaDBNumericReconstructionSQL(b tableedit.Baseline, order []string, rebui
 		if b.NativeTargetID == "" || !slices.Equal(before, order) {
 			return "", outOfScope
 		}
-		if _, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table); !ok {
+		source, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
+		if !ok || mixedRebuild && !mariaDBMixedRebuildNativeScope(b, source, payload) {
 			return "", outOfScope
 		}
 		return mariaDBDDLPrefix + "ALTER TABLE " + target + " FORCE, ALGORITHM=INPLACE, LOCK=NONE;", nil
@@ -191,7 +217,7 @@ func (s *Session) prepareMariaDBNumericReconstruction(ctx context.Context, b tab
 	if err != nil {
 		return out, err
 	}
-	sql, err := mariaDBNumericReconstructionSQL(b, order, d.Reconstruct)
+	sql, err := mariaDBReconstructionSQL(b, order, d.Reconstruct, d.MariaDBMixedRebuild)
 	if err != nil {
 		return out, err
 	}
@@ -201,6 +227,9 @@ func (s *Session) prepareMariaDBNumericReconstruction(ctx context.Context, b tab
 	var identity string
 	unavailable := &adapter.ConnectionError{Category: "validation", Message: "The exact native InnoDB table identity could not be verified. Reload the table before preparing this operation."}
 	response := s.executeWith(ctx, protocol.Command{}, func(_ *collector, _ *wire.Result) error {
+		if d.MariaDBMixedRebuild && s.TransactionStatus() != "idle" {
+			return unavailable
+		}
 		if e := s.mariaDBInnoDBWriteLockControls(); e != nil {
 			return unavailable
 		}
@@ -232,7 +261,11 @@ func (s *Session) prepareMariaDBNumericReconstruction(ctx context.Context, b tab
 	if d.Reconstruct {
 		operation, method = "nativeRebuild", mariaDBNumericRebuildMethod
 	}
-	out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: operation}, ColumnOrder: order, AdvancedDataProof: identity}}
+	if d.MariaDBMixedRebuild {
+		method = mariaDBMixedRebuildMethod
+	}
+	out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: operation}, ColumnOrder: order,
+		AdvancedDataProof: identity, MariaDBMixedRebuild: d.MariaDBMixedRebuild}}
 	out.Consequences, out.ValidationChecks = tableedit.ReconstructionReview(b, d)
 	out.Reconstruction = &tableedit.Reconstruction{Method: method}
 	out.Risks = []string{mariaDBDDLRisk, "MariaDB FORCES an INPLACE rebuild of this InnoDB table and its indexes. The dedicated owner holds an exclusive table write lock while checking exact rows (up to 100,000 rows and 32 MiB) and metadata. Reads and writes can be blocked, extra disk is required, and native acknowledgement cannot be rolled back or repeated automatically."}

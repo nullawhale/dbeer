@@ -15,7 +15,7 @@ extension StructurePhysicalIntent {
     var usesMariaDBFiniteRangeReceipt: Bool {
         kind == structureMariaDBFiniteRangeCreateOperation || kind == structureMariaDBFiniteRangeRemoveOperation ||
             kind == structureMariaDBRangeTruncateOperation || kind == structureMariaDBRangeExchangeOperation ||
-            kind == structureMariaDBRangeInteriorDropOperation
+            kind == structureMariaDBRangeInteriorDropOperation || kind == structureMariaDBHashResizeOperation
     }
 
     var hasMariaDBFiniteRangeDefinition: Bool {
@@ -47,7 +47,7 @@ extension StructurePhysicalObject {
         return hasMariaDBFiniteRangeKey(key)
     }
 
-    private func hasMariaDBFiniteRangeKey(_ key: String) -> Bool {
+    func hasMariaDBFiniteRangeKey(_ key: String) -> Bool {
         guard mariaDBRangeTailName(key), indexes.contains(where: { $0.name == "PRIMARY" && $0.valid && $0.ready && $0.live }),
               let column = columns.first(where: { StructureTarget.sameIdentifier($0.name, key) }), !column.nullable else { return false }
         return Self.isSignedNativeInteger(column.nativeType, allowed: ["int", "bigint"])
@@ -348,6 +348,8 @@ struct MariaDBFiniteRangeReceipt {
             guard plan.admitsMariaDBRangeTruncateOutcome(outcome) else { return false }
         } else if plan.draft.intent.kind == structureMariaDBRangeInteriorDropOperation {
             guard plan.admitsMariaDBRangeInteriorDropOutcome(outcome) else { return false }
+        } else if plan.draft.intent.kind == structureMariaDBHashResizeOperation {
+            guard plan.admitsMariaDBHashResizeOutcome(outcome) else { return false }
         } else if plan.draft.intent.kind == structureMariaDBFiniteRangeRemoveOperation {
             guard plan.admitsMariaDBFiniteRangeRemoveOutcome(outcome) else { return false }
         } else if !plan.admitsMariaDBFiniteRangeOutcome(outcome) { return false }

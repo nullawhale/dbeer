@@ -187,6 +187,9 @@ private struct PhysicalIntentEditor: View {
                     let effect = intent.partitions?.first.flatMap { interiorDropSource?.mariaDBRangeInteriorDropEffect($0) }
                     Text(effect ?? "Choose the populated interior partition to drop. Its rows will be permanently removed.")
                         .font(.caption).appSecondaryText()
+                } else if intent.kind == structureMariaDBHashResizeOperation {
+                    Text("MariaDB redistributes the existing rows and replaces the partition identities. Reads and writes can block while Apply verifies the result under an exclusive table write lock.")
+                        .font(.caption).appSecondaryText()
                 } else if engine == .mariadb {
                     Text("ALGORITHM=INPLACE and LOCK=NONE").font(.caption).appSecondaryText()
                 } else if engine.usesMySQLSyntax {
@@ -271,7 +274,15 @@ private struct PhysicalIntentEditor: View {
         } else if intent.kind == structureMariaDBFiniteRangeCreateOperation {
             finiteRangeDefinitions
         } else if intent.definitions != nil { definitions }
-        if intent.count != nil {
+        if intent.kind == structureMariaDBHashResizeOperation {
+            LabeledContent("Current partition count", value: String(partitions.count))
+            Picker("New partition count", selection: $intent.count) {
+                Text("Select a count").tag(nil as Int?)
+                ForEach(mariaDBHashResizeCounts.filter { $0 != partitions.count }, id: \.self) { count in
+                    Text(String(count)).tag(Optional(count))
+                }
+            }.controlHover()
+        } else if intent.count != nil {
             TextField("Partition count", value: Binding(get: { intent.count ?? 1 }, set: { intent.count = $0 }), format: .number)
                 .textFieldStyle(.roundedBorder).accessibilityLabel("Partition count")
         }

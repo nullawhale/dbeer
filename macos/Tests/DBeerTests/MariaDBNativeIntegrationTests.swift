@@ -113,8 +113,12 @@ import Testing
     func normalHelperWidenVarcharUsesLockedInstantReviewAndOriginalStatus() async throws {
         try await exercise(varcharWidenWorkflow: true)
     }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperMixedForceRetainsTextBinaryDecimalAndOriginalReceipt() async throws {
+        try await exercise(mixedRebuildWorkflow: true)
+    }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, migrationSupportingIndex: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, charsetWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false, timestampHistoryWorkflow: Bool = false, storedAppendWorkflow: Bool = false, ordinaryMigrationBlockedRename: Bool? = nil, createMigrationWorkflow: Bool = false, varcharWidenWorkflow: Bool = false, mixedRebuildWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -204,6 +208,9 @@ import Testing
             } else if backfillWorkflow {
                 try await backfill(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_fill", setAcceptance: { accept = $0 }, confirmations: { confirmations })
+            } else if mixedRebuildWorkflow {
+                try await rebuildMixed(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_mixed",
+                    setAcceptance: { accept = $0 })
             } else if reorderWorkflow || numericRebuildWorkflow {
                 let suffix = numericRebuildWorkflow ? "_rebuild" : "_reorder"
                 try await reconstructNumeric(workspace, target: sql, profile: profile, schema: settings.database, table: table + suffix,
@@ -792,6 +799,57 @@ import Testing
         await workspace.run(target, sql: "SELECT * FROM \(table)")
         #expect(target.runtime?.transactionStatus == .transaction && target.grid == nil)
         await workspace.run(target, sql: "ROLLBACK")
+    }
+
+    private func rebuildMixed(_ workspace: ApplicationWorkspace, sql: SQLDocument, profile: UUID, schema: String, table: String,
+                              setAcceptance: (Bool) -> Void) async throws {
+        let service = try #require(workspace.services[profile])
+        #expect(!service.capabilities.contains(structureMariaDBMixedRebuildCapability))
+        do {
+            await workspace.run(sql, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, label VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL, notes TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL, b VARBINARY(16) DEFAULT NULL, amount DECIMAL(50,20), KEY amount_index(amount)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='retained definition'")
+            try #require(sql.runtime?.queryFailure == nil)
+            await workspace.run(sql, sql: "INSERT INTO \(table) VALUES(1,_utf8mb4 0xF09F8C8D0020,_utf8mb4 0xE282AC2020,X'00FF',123456789012345678901234567890.12345678901234567890),(2,NULL,'',X'',NULL),(3,NULL,'',X'',NULL)")
+            try #require(sql.runtime?.queryFailure == nil)
+            let rows = "SELECT id,HEX(label),HEX(notes),HEX(b),CAST(amount AS CHAR) FROM \(table) ORDER BY id"
+            await workspace.run(sql, sql: rows)
+            let original = try #require(sql.runtime?.result?.rows)
+            #expect(original.first == ["1", "F09F8C8D0020", "E282AC2020", "00FF", "123456789012345678901234567890.12345678901234567890"])
+            await workspace.run(sql, sql: "SHOW CREATE TABLE \(table)")
+            let definition = try #require(sql.runtime?.result?.rows)
+            await workspace.openTableStructure(.init(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+            let model = try #require(workspace.structureEditor)
+            let baseline = try #require(model.baseline)
+            try #require(model.mariaDBMixedRebuildAvailable && !model.mariaDBNumericRebuildAvailable && !model.reconstructionAvailable)
+            #expect(!model.draft.mariaDBMixedRebuild)
+            model.selectMariaDBMixedRebuild(true)
+            #expect(model.draft.mariaDBMixedRebuild && !model.canPreview)
+            model.draft.allowDestructive = true
+            await model.preparePreview()
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Mixed FORCE preview missing"))
+            #expect(plan.matchesMariaDBMixedRebuild(model.draft, baseline: baseline) && !model.canValidateData)
+            setAcceptance(false)
+            await model.apply()
+            #expect(model.outcome == nil && model.preview == plan)
+            setAcceptance(true)
+            await model.apply()
+            let outcome = try #require(model.outcome)
+            try #require(outcome.state == "applied" && outcome.observed?.fingerprint == baseline.fingerprint && outcome.refreshError == nil)
+            #expect(outcome.observed?.mariaDBMixedRebuildAvailable == nil)
+            await model.checkExecutionStatus()
+            #expect(model.outcome == outcome && model.error == nil)
+            await workspace.run(sql, sql: rows)
+            #expect(sql.runtime?.result?.rows == original)
+            await workspace.run(sql, sql: "SHOW CREATE TABLE \(table)")
+            #expect(sql.runtime?.result?.rows == definition)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE \(table)")
+            try #require(sql.runtime?.queryFailure == nil)
+        } catch {
+            setAcceptance(true)
+            await workspace.closeTableStructure()
+            await workspace.run(sql, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
+        }
     }
 
     private func reconstructNumeric(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,

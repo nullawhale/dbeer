@@ -15,14 +15,17 @@ extension StructureDraft {
     }
 
     var hasMariaDBNumericRebuildShape: Bool {
-        authoringVersion == 5 && reconstruct == true && allowDestructive == true && canStageMariaDBNumericRebuild
+        !mariaDBMixedRebuild && authoringVersion == 5 && reconstruct == true && allowDestructive == true && canStageMariaDBNumericRebuild
     }
 }
 
 extension StructurePlan {
     func matchesMariaDBNumericRebuild(_ draft: StructureDraft, baseline: StructureBaseline) -> Bool {
-        guard draft.hasMariaDBNumericRebuildShape, baseline.admitsMariaDBNumericRebuild,
-              baselineId.utf8.elementsEqual(baseline.id.utf8), target == baseline.target, destructive == true,
+        draft.hasMariaDBNumericRebuildShape && baseline.admitsMariaDBNumericRebuild && matchesMariaDBNativeForce(baseline)
+    }
+
+    func matchesMariaDBNativeForce(_ baseline: StructureBaseline) -> Bool {
+        guard baselineId.utf8.elementsEqual(baseline.id.utf8), target == baseline.target, destructive == true,
               !droppedTarget, resultTarget == nil, validationChecks.isEmpty, sql.count == 1,
               consequences.count == 1, let consequence = consequences.first, consequence.kind == "locking",
               consequence.object.utf8.elementsEqual((target.schema + "." + target.table).utf8) else { return false }

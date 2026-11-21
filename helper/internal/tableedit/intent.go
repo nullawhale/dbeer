@@ -144,6 +144,12 @@ func (d Draft) ValidMariaDBStoredAppend() bool {
 }
 
 func (d Draft) Validate() error {
+	if d.MariaDBMixedRebuild && (d.AuthoringVersion != 5 || !d.Reconstruct || !d.AllowDestructive ||
+		len(d.Columns)+len(d.Changes)+len(d.Keys)+len(d.Indexes) != 0 || d.Backfills != nil ||
+		d.ColumnOrder != nil || d.RenameTable != nil || d.DropTable || d.MariaDBCreateEngine != "" ||
+		d.MariaDBStoredAppend || d.MariaDBTimestampHistory || d.MariaDBVarcharWiden) {
+		return ErrInvalid
+	}
 	if d.MariaDBVarcharWiden {
 		if d.AuthoringVersion != 2 || d.AllowDestructive || len(d.Changes) != 1 ||
 			len(d.Columns)+len(d.Keys)+len(d.Indexes) != 0 || d.RenameTable != nil || d.DropTable ||

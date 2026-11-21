@@ -282,6 +282,14 @@ Apply locks both tables and checks the staging keys against the selected
 partition. It verifies the exact row swap and native identities under the
 original locks and retains both objects in one execution receipt.
 
+In Physical Structure, choose **Resize HASH partitions** and select a different
+total of two through eight partitions. The source needs default HASH partitions
+on a single signed-integer InnoDB primary key. MariaDB redistributes the rows
+and replaces the original partition identities. Apply holds a write lock and
+verifies exact row placement within the 8,192-row and 2 MiB proof limits.
+After a lost acknowledgement, an explicit catalog read on the original owner
+can show the current layout while preserving the original outcome.
+
 The structure editor can move one visible non-primary numeric column within
 an eligible ordinary InnoDB table containing numeric columns. The plan uses
 the column's captured definition and an explicit `FORCE, ALGORITHM=INPLACE`
@@ -295,6 +303,13 @@ exclusive write lock through checks of the original and rebuilt native table
 identities, exact rows and complete column definitions. Apply preserves column
 order and indexes. The operation may block other sessions and needs extra disk
 space for the rebuild.
+
+Force mixed-type table rebuild applies the same explicit `FORCE,
+ALGORITHM=INPLACE, LOCK=NONE` review to an eligible DYNAMIC InnoDB table
+containing supported text, binary or decimal columns. It verifies original
+text bytes, binary values and exact decimals under the write lock and keeps
+the original execution receipt. The table needs complete dependency metadata,
+native dictionary access and supported column and index properties.
 
 Remove AUTO_INCREMENT reviews one existing signed `INT` or `BIGINT` primary
 key on an eligible ordinary InnoDB table. Apply requires a dedicated write
@@ -319,9 +334,10 @@ remain outside the native review workflow.
 Schema comparison, guarded synchronization drafts, selected metadata observation,
 offline schema bundles and data comparison/transfer use captured facts and dedicated
 owners. Drafts never execute themselves. Unknown properties and unsupported
-transformations remain explicit manual steps; database options/schema roots are
-not fully captured, so a whole schema bundle can be marked incomplete while its
-supported table roots remain usable. Transfer of current system-versioned values
+transformations remain explicit manual steps. Current MariaDB schema bundles can
+capture database default character set, default collation and comment. A schema
+bundle may still mark other unavailable root facts incomplete while its supported
+table roots remain usable. Transfer of current system-versioned values
 explicitly omits history. Portable transfer can disclose omitted domains, indexes,
 defaults and native geometry representation rather than promising a complete clone.
 

@@ -56,6 +56,19 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 	if err != nil {
 		return tableedit.PhysicalInspection{}, err
 	}
+	if options.ResizeHash {
+		if layout, _, ready := mariaDBHashSource(b); ready {
+			ids, err := s.mariaDBHashInspection(ctx, b, layout)
+			if err != nil {
+				return tableedit.PhysicalInspection{}, err
+			}
+			return tableedit.PhysicalInspection{Version: 1, Engine: "mariadb", ServerVersion: b.Facts.ServerVersion,
+				Objects: []tableedit.PhysicalObject{mariaDBHashObject(b, layout, ids)}, Operations: []string{tableedit.MariaDBHashResizeOperation}}, nil
+		}
+		if options == (tableedit.MariaDBPhysicalInspectionOptions{ResizeHash: true}) {
+			return tableedit.PhysicalInspection{}, errMariaDBHashResize
+		}
+	}
 	if options.StorageConversion && s.mariaDBStorageConversionInspectable(ctx, b) {
 		operations := []string{"storageEngine"}
 		if mariaDBOnlineIndexEligible(b) {
@@ -171,6 +184,9 @@ func (s *Session) PhysicalInspectMariaDB(ctx context.Context, target tableedit.T
 }
 
 func (s *Session) PhysicalPrepare(ctx context.Context, d tableedit.PhysicalDraft) (tableedit.PhysicalPlan, error) {
+	if d.Intent.Kind == tableedit.MariaDBHashResizeOperation {
+		return s.prepareMariaDBHashResize(ctx, d)
+	}
 	if d.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return s.prepareMariaDBRangeExchange(ctx, d)
 	}
@@ -250,6 +266,9 @@ func mariaDBCheckOnlineIndex(b tableedit.Baseline, edit tableedit.IndexEdit) err
 }
 
 func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	if p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
+		return []tableedit.Execution{s.applyMariaDBHashResize(ctx, p, progress)}
+	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return []tableedit.Execution{s.applyMariaDBRangeExchange(ctx, p, progress)}
 	}
@@ -271,6 +290,9 @@ func (s *Session) PhysicalExecute(ctx context.Context, p tableedit.PhysicalPlan,
 }
 
 func (s *Session) PhysicalObserve(ctx context.Context, p tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
+	if p.Draft.Intent.Kind == tableedit.MariaDBHashResizeOperation {
+		return s.observeMariaDBHashResize(ctx, p)
+	}
 	if p.Draft.Intent.Kind == tableedit.MariaDBRangeExchangeOperation {
 		return s.observeMariaDBRangeExchange(ctx, p)
 	}

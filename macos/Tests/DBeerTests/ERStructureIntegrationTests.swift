@@ -12,6 +12,10 @@ struct ERStructureIntegrationTests {
     func postgresLocalMappingCreatesRealForeignKeyThroughSharedPreview() async throws { try await exercise(.postgresql) }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MYSQL_PORT"] ?? "").isEmpty))
     func mysqlLocalMappingCreatesRealForeignKeyThroughSharedPreview() async throws { try await exercise(.mysql) }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1" ||
+        (ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] != nil &&
+         ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_ADMIN_USER"] != nil)))
+    func mariaDBDiagramCreateEditAndLocalMappingUseSharedStructureEditor() async throws { try await exercise(.mariadb) }
 
     private func waitFor(_ predicate: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
@@ -36,6 +40,11 @@ struct ERStructureIntegrationTests {
             settings = .init(host: environment["DBEER_TEST_MYSQL_HOST"] ?? "localhost", port: try #require(Int(environment["DBEER_TEST_MYSQL_PORT"] ?? "")),
                 database: environment["DBEER_TEST_MYSQL_DATABASE"] ?? "dbeer", user: environment["DBEER_TEST_MYSQL_USER"] ?? "dbeer",
                 password: environment["DBEER_TEST_MYSQL_PASSWORD"] ?? "", sslMode: "disable", engine: .mysql)
+        } else if engine == .mariadb {
+            settings = .init(host: environment["DBEER_TEST_MARIADB_HOST"] ?? "localhost", port: try #require(Int(environment["DBEER_TEST_MARIADB_PORT"] ?? "")),
+                database: environment["DBEER_TEST_MARIADB_DATABASE"] ?? "dbeer", user: try #require(environment["DBEER_TEST_MARIADB_ADMIN_USER"]),
+                password: environment["DBEER_TEST_MARIADB_ADMIN_PASSWORD"] ?? "", sslMode: environment["DBEER_TEST_MARIADB_SSLMODE"] ?? "disable",
+                sslRootCert: environment["DBEER_TEST_MARIADB_CA_FILE"], engine: .mariadb)
         } else {
             let url = try #require(URLComponents(string: environment["DBEER_TEST_DSN"] ?? ""))
             settings = .init(host: try #require(url.host), port: url.port ?? 5432, database: String(url.path.dropFirst()),
@@ -67,7 +76,9 @@ struct ERStructureIntegrationTests {
             let profile = try #require(workspace.library.savedConnections.last)
             let schema = engine == .postgresql ? "public" : engine == .sqlite ? "main" : settings.database
             let sql = workspace.newDocument(profileID: profile.id); setup = sql
-            var statements = ["CREATE TABLE \(parentName)(id integer primary key)", "CREATE TABLE \(childName)(id integer primary key, parent_id integer)"]
+            let storage = engine == .mariadb ? " ENGINE=InnoDB" : ""
+            var statements = ["CREATE TABLE \(parentName)(id integer primary key)\(storage)",
+                "CREATE TABLE \(childName)(id integer primary key, parent_id integer)\(storage)"]
             if engine == .sqlite { statements.append("CREATE TABLE \(checkedName)(id integer primary key, parent_id integer, CHECK(id > 0))") }
             statements += ["INSERT INTO \(parentName) VALUES(1)", "INSERT INTO \(childName) VALUES(1,1)"]
             for statement in statements {
@@ -148,7 +159,9 @@ struct ERStructureIntegrationTests {
             await localEditor.validate(); try #require(localEditor.canConfirm)
             await localEditor.confirm(in: workspace.logicalRelationships); try #require(localEditor.saved)
             workspace.closeLogicalRelationshipEditor()
-            let local = try #require(graph.relationships.first { $0.kind == .logical })
+            graph.select(child)
+            graph.selectedRelationshipID = try #require(graph.relationships.first { $0.kind == .logical && $0.source == child }?.id)
+            let local = try #require(graph.selectedRelationship)
             try #require(local.validationNotice == nil)
             await workspace.openERStructure(document, action: .createForeignKey(local))
             let foreign = try #require(workspace.structureEditor)
@@ -171,8 +184,8 @@ struct ERStructureIntegrationTests {
             let declared = try #require(graph.relationships.first { $0.kind == .declared && $0.source == child && $0.key.name == declaredName })
             #expect(declared.key.sameMapping(as: .init(name: declaredName, target: parent.reference, columns: [.init(source: "parent_id", target: "id", position: 1)])))
             #expect(graph.relationships.contains { $0.logicalID == local.logicalID })
-            await workspace.run(sql, sql: "SELECT id,parent_id FROM \(childName)")
-            #expect(sql.localError == nil && sql.runtime?.queryFailure == nil && sql.runtime?.result?.rows == [["1", "1"]])
+            await workspace.run(sql, sql: "SELECT id,parent_id,raced,added FROM \(childName)")
+            #expect(sql.localError == nil && sql.runtime?.queryFailure == nil && sql.runtime?.result?.rows == [["1", "1", nil, nil]])
             #expect(graph.stored.placements.first { $0.table == child }?.point == .init(x: 103, y: -57) && graph.stored.collapsed.contains(child))
             await workspace.closeTableStructure()
             if engine == .sqlite {

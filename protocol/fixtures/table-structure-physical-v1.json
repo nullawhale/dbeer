@@ -1310,6 +1310,44 @@
           }
         }
       }
+    },
+    {
+      "type": "structure.physical.inspect",
+      "requestId": "hash-resize-inspect",
+      "sessionId": "hash-resize-owner",
+      "queryId": "hash-resize-query",
+      "structure": {
+        "physical": {
+          "target": {
+            "schema": "sandbox",
+            "table": "hash_resize_items",
+            "create": false
+          },
+          "mariaDBHashResize": true
+        }
+      }
+    },
+    {
+      "type": "structure.physical.preview",
+      "requestId": "hash-resize-preview",
+      "sessionId": "hash-resize-owner",
+      "queryId": "hash-resize-query",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "hash_resize_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBHashResize",
+              "count": 4
+            }
+          }
+        }
+      }
     }
   ],
   "invalid": [
@@ -3714,6 +3752,285 @@
         }
       },
       "requestId": "interior-drop-apply"
+    },
+    {
+      "type": "structure.physical.inspect.result",
+      "structure": {
+        "physical": {
+          "inspection": {
+            "version": 1,
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "hash_resize_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `hash_resize_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY HASH (`id`)\nPARTITIONS 2",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "hash",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "hash",
+                    "description": "2"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Native HASH resize redistributes existing rows and replaces the original partition identities."
+                ],
+                "partitionMethod": "hash",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "operations": [
+              "mariaDBHashResize"
+            ]
+          }
+        }
+      },
+      "sessionId": "hash-resize-owner",
+      "queryId": "hash-resize-query",
+      "requestId": "hash-resize-inspect"
+    },
+    {
+      "type": "structure.physical.preview.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "hash_resize_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBHashResize",
+              "count": 4
+            }
+          },
+          "plan": {
+            "id": "hash-resize-plan",
+            "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+            "draft": {
+              "version": 1,
+              "target": {
+                "schema": "sandbox",
+                "table": "hash_resize_items",
+                "create": false
+              },
+              "intent": {
+                "kind": "mariaDBHashResize",
+                "count": 4
+              }
+            },
+            "engine": "mariadb",
+            "serverVersion": 101109,
+            "objects": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "hash_resize_items",
+                  "create": false
+                },
+                "identity": "1111111111111111111111111111111111111111111111111111111111111111",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+                "definition": "CREATE TABLE `hash_resize_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY HASH (`id`)\nPARTITIONS 2",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "hash",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "hash",
+                    "description": "2"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Native HASH resize redistributes existing rows and replaces the original partition identities."
+                ],
+                "partitionMethod": "hash",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ],
+            "sql": [
+              "SET STATEMENT lock_wait_timeout=5 FOR\nALTER TABLE `sandbox`.`hash_resize_items` ADD PARTITION PARTITIONS 2;"
+            ],
+            "destructive": true,
+            "transactionMode": "implicitCommit",
+            "locking": "Apply holds an exclusive table WRITE lock during native resize and exact verification.",
+            "prerequisites": [
+              "An idle standalone MariaDB owner with native defaults, LOCK TABLES and complete InnoDB dictionary access."
+            ],
+            "risks": [
+              "MariaDB DDL implicitly commits.",
+              "Reads and writes can block. The bounded proof captures at most 8,192 rows and 2 MiB across the entire table."
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "hash_resize_items",
+                "message": "Redistribute the existing rows into exactly 4 default HASH partitions."
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "hash-resize-owner",
+      "queryId": "hash-resize-query",
+      "requestId": "hash-resize-preview"
+    },
+    {
+      "type": "structure.physical.apply.result",
+      "structure": {
+        "physical": {
+          "draft": {
+            "version": 1,
+            "target": {
+              "schema": "sandbox",
+              "table": "hash_resize_items",
+              "create": false
+            },
+            "intent": {
+              "kind": "mariaDBHashResize",
+              "count": 4
+            }
+          },
+          "outcome": {
+            "executionId": "hash-resize-original",
+            "planId": "hash-resize-plan",
+            "state": "applied",
+            "phase": "finished",
+            "steps": [
+              {
+                "state": "applied"
+              }
+            ],
+            "consequences": [
+              {
+                "kind": "partitionLayout",
+                "object": "hash_resize_items",
+                "message": "Redistribute the existing rows into exactly 4 default HASH partitions."
+              }
+            ],
+            "reconciled": true,
+            "observed": [
+              {
+                "target": {
+                  "schema": "sandbox",
+                  "table": "hash_resize_items",
+                  "create": false
+                },
+                "identity": "4444444444444444444444444444444444444444444444444444444444444444",
+                "kind": "table",
+                "storageEngine": "InnoDB",
+                "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+                "definition": "CREATE TABLE `hash_resize_items` (\n  `id` bigint(20) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4\nPARTITION BY HASH (`id`)\nPARTITIONS 4",
+                "columns": [
+                  {
+                    "name": "id",
+                    "nativeType": "bigint(20)",
+                    "nullable": false,
+                    "canModify": true
+                  }
+                ],
+                "partitions": [
+                  {
+                    "name": "p0",
+                    "method": "hash",
+                    "description": "1"
+                  },
+                  {
+                    "name": "p1",
+                    "method": "hash",
+                    "description": "2"
+                  },
+                  {
+                    "name": "p2",
+                    "method": "hash",
+                    "description": "3"
+                  },
+                  {
+                    "name": "p3",
+                    "method": "hash",
+                    "description": "4"
+                  }
+                ],
+                "indexes": [
+                  {
+                    "name": "PRIMARY",
+                    "valid": true,
+                    "ready": true,
+                    "live": true
+                  }
+                ],
+                "limitations": [
+                  "Native HASH resize redistributes existing rows and replaces the original partition identities."
+                ],
+                "partitionMethod": "hash",
+                "partitionColumns": [
+                  "id"
+                ],
+                "partitionKeyCount": 1
+              }
+            ]
+          }
+        }
+      },
+      "sessionId": "hash-resize-owner",
+      "queryId": "hash-resize-query",
+      "requestId": "hash-resize-apply"
     }
   ],
   "invalidReplies": [

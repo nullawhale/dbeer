@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Review MariaDB FORCE rebuilds of eligible tables with text, binary and exact decimal columns.
+- Review resizing an eligible MariaDB InnoDB table to two through eight default HASH partitions.
+
 - Review deletion of one populated MariaDB interior RANGE partition and the resulting successor bounds.
 
 - Review locked INSTANT MariaDB VARCHAR widening within the same native byte-length class.

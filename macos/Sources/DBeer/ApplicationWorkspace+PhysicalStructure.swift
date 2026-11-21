@@ -95,6 +95,9 @@ extension ApplicationWorkspace {
             }, supportsRangeInteriorDropInspection: { session in
                 guard let client = lease.client, service.capabilities.contains(structureMariaDBRangeInteriorDropCapability) else { return false }
                 return await client.supportsMariaDBRangeInteriorDrop(sessionId: session)
+            }, supportsHashResizeInspection: { session in
+                guard let client = lease.client else { return false }
+                return await client.supportsMariaDBHashResize(sessionId: session)
             },
             changed: { [weak self] report in self?.recordPhysicalStructureOutcome(profile.id, report: report) })
     }

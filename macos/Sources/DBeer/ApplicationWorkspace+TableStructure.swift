@@ -11,6 +11,7 @@ private final class TableStructureSessionLease {
     var mariaDBStoredAppendSupported = false
     var supportsMariaDBNumericReorder = false
     var supportsMariaDBNumericRebuild = false
+    var supportsMariaDBMixedRebuild = false
     var supportsMariaDBVirtualExpression = false
     var supportsMariaDBCollation = false
     var supportsMariaDBNativeStorageAppend = false
@@ -78,6 +79,7 @@ extension ApplicationWorkspace {
                 let supportsStoredAppend = await client.supportsMariaDBStoredAppend(sessionId: session)
                 let supportsReorder = await client.supportsMariaDBNumericReorder(sessionId: session)
                 let supportsRebuild = await client.supportsMariaDBNumericRebuild(sessionId: session)
+                let supportsMixedRebuild = await client.supportsMariaDBMixedRebuild(sessionId: session)
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
                 let supportsVirtual = await client.supportsMariaDBVirtualExpression(sessionId: session)
                 let supportsAutoIncrementRemoval = await client.supportsMariaDBAutoIncrementRemoval(sessionId: session)
@@ -97,6 +99,7 @@ extension ApplicationWorkspace {
                 lease.client = client
                 lease.supportsMariaDBNumericReorder = supportsReorder
                 lease.supportsMariaDBNumericRebuild = supportsRebuild
+                lease.supportsMariaDBMixedRebuild = supportsMixedRebuild
                 lease.supportsMariaDBDropTable = supportsDropTable
                 lease.supportsMariaDBVirtualExpression = supportsVirtual
                 lease.supportsMariaDBAutoIncrementRemoval = supportsAutoIncrementRemoval
@@ -139,6 +142,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBNumericReorder && service?.capabilities.contains(structureMariaDBNumericReorderCapability) == true
             }, mariaDBNumericRebuildSupported: { [weak service] in
                 lease.supportsMariaDBNumericRebuild && service?.capabilities.contains(structureMariaDBNumericRebuildCapability) == true
+            }, mariaDBMixedRebuildSupported: {
+                lease.supportsMariaDBMixedRebuild
             }, mariaDBVirtualExpressionSupported: { [weak service] in
                 lease.supportsMariaDBVirtualExpression && service?.capabilities.contains(structureMariaDBVirtualExpressionCapability) == true
             }, mariaDBCollationSupported: { [weak service] in

@@ -49,6 +49,51 @@ import Testing
             if let reply = try? JSONDecoder().decode(Reply.self, from: Data(raw.utf8)) { #expect(!reply.structure.valid(for: reply.type), "Invalid physical reply fixture \(index) was admitted") }
         }
     }
+    @Test func mariaDBHashResizeBindsOriginalCountAndExactNativeEffect() throws {
+        let replies = try fixture().validReplies.compactMap(\.structure.physical)
+        let op = structureMariaDBHashResizeOperation
+        let inspection = try #require(replies.first { $0.inspection?.operations == [op] }?.inspection)
+        let source = try #require(inspection.objects.first)
+        let reviewed = try #require(replies.first { $0.plan?.draft.intent.kind == op })
+        let plan = try #require(reviewed.plan)
+        let preview = BackendCommand(type: "structure.physical.preview", requestId: "request", sessionId: "owner", queryId: "query",
+                                     structure: .init(physical: .init(draft: plan.draft)))
+        try PhysicalTransportAdmission.validate(reviewed, command: preview)
+        #expect(plan.matchesMariaDBHashResize && source.admitsMariaDBHashResizeDraft(plan.draft))
+        #expect(!plan.draft.valid(for: .mysql) && !plan.draft.valid(for: .postgresql))
+        for count in [1, 2, 9] {
+            var draft = plan.draft
+            draft.intent.count = count
+            #expect(!source.admitsMariaDBHashResizeDraft(draft))
+        }
+        var mixed = plan.draft
+        mixed.intent.lock = "EXCLUSIVE"
+        #expect(!mixed.valid)
+        var altered = plan
+        altered.sql[0] = altered.sql[0].replacingOccurrences(of: "PARTITIONS 2", with: "PARTITIONS 4")
+        #expect(!altered.matchesMariaDBHashResize)
+        altered = plan
+        altered.consequences[0].message = "Only empty partitions will be added."
+        #expect(!altered.matchesMariaDBHashResize)
+
+        let applied = try #require(replies.first { $0.draft?.intent.kind == op && $0.outcome != nil })
+        let outcome = try #require(applied.outcome)
+        #expect(PhysicalTransportAdmission.matches(outcome, plan: plan))
+        let resized = try #require(outcome.observed?.first)
+        var shrink = plan
+        shrink.objects = [resized]
+        shrink.draft.intent.count = 2
+        shrink.consequences[0].message = "Redistribute the existing rows into exactly 2 default HASH partitions."
+        shrink.sql[0] = shrink.sql[0].replacingOccurrences(of: "ADD PARTITION PARTITIONS", with: "COALESCE PARTITION")
+        #expect(shrink.matchesMariaDBHashResize)
+        var substituted = outcome
+        substituted.observed?[0].identity = source.identity
+        #expect(!PhysicalTransportAdmission.matches(substituted, plan: plan))
+        substituted = outcome
+        substituted.observed?[0].partitions[2].description = "4"
+        #expect(!PhysicalTransportAdmission.matches(substituted, plan: plan))
+    }
+
     @Test func mariaDBFiniteRangeRemovalBindsOriginalLayoutExactSQLAndEffect() throws {
         let replies = try fixture().validReplies.compactMap(\.structure.physical)
         let op = structureMariaDBFiniteRangeRemoveOperation

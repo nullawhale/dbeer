@@ -125,12 +125,13 @@ struct StructureDraft: Codable, Equatable, Sendable {
     var mariaDBTimestampHistory = false
     var mariaDBStoredAppend = false
     var mariaDBVarcharWiden = false
+    var mariaDBMixedRebuild = false
 }
 extension StructureDraft {
-    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory, mariaDBStoredAppend, mariaDBVarcharWiden }
+    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory, mariaDBStoredAppend, mariaDBVarcharWiden, mariaDBMixedRebuild }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory", "mariaDBStoredAppend", "mariaDBVarcharWiden"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory", "mariaDBStoredAppend", "mariaDBVarcharWiden", "mariaDBMixedRebuild"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([StructureColumn].self, forKey: .columns)
         if c.contains(.changes), try c.decodeNil(forKey: .changes) { throw BackendTransportError(.invalidMessage) }
@@ -158,6 +159,10 @@ extension StructureDraft {
             let engine = try c.decode(String.self, forKey: .mariaDBCreateEngine)
             guard authoringVersion == 2, ["MyISAM", "Aria"].contains(engine) else { throw BackendTransportError(.invalidMessage) }
             mariaDBCreateEngine = engine
+        }
+        if c.contains(.mariaDBMixedRebuild) {
+            guard authoringVersion == 5, try c.decode(Bool.self, forKey: .mariaDBMixedRebuild) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBMixedRebuild = true
         }
         if c.contains(.mariaDBVarcharWiden) {
             guard authoringVersion == 2, try c.decode(Bool.self, forKey: .mariaDBVarcharWiden) else { throw BackendTransportError(.invalidMessage) }
@@ -267,13 +272,14 @@ struct StructureBaseline: Codable, Equatable, Sendable {
     var dependencyProof: Bool?
     var advanced: StructureAdvancedKindSupport? = nil
     var mariaDBNumericRebuildAvailable: Bool? = nil
+    var mariaDBMixedRebuildAvailable: Bool? = nil
     var mariaDBTimestampHistory: Bool? = nil
 }
 extension StructureBaseline {
-    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, advanced, mariaDBNumericRebuildAvailable, mariaDBTimestampHistory }
+    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, advanced, mariaDBNumericRebuildAvailable, mariaDBMixedRebuildAvailable, mariaDBTimestampHistory }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "advanced", "mariaDBNumericRebuildAvailable", "mariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "advanced", "mariaDBNumericRebuildAvailable", "mariaDBMixedRebuildAvailable", "mariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         target = try c.decode(StructureTarget.self, forKey: .target)
@@ -292,6 +298,10 @@ extension StructureBaseline {
         if c.contains(.mariaDBTimestampHistory) {
             guard try c.decode(Bool.self, forKey: .mariaDBTimestampHistory) else { throw BackendTransportError(.invalidMessage) }
             mariaDBTimestampHistory = true
+        }
+        if c.contains(.mariaDBMixedRebuildAvailable) {
+            guard try c.decode(Bool.self, forKey: .mariaDBMixedRebuildAvailable) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBMixedRebuildAvailable = true
         }
         if c.contains(.mariaDBNumericRebuildAvailable) {
             guard try c.decode(Bool.self, forKey: .mariaDBNumericRebuildAvailable) else { throw BackendTransportError(.invalidMessage) }
@@ -374,13 +384,14 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var observeMariaDBIntegerNarrowing: Bool? = nil
     var observeMariaDBCharset: Bool? = nil
     var observeMariaDBVarcharWiden: Bool? = nil
+    var observeMariaDBMixedRebuild: Bool? = nil
     var reconcileMariaDBTimestampHistory: Bool? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing, observeMariaDBCharset, observeMariaDBVarcharWiden, reconcileMariaDBTimestampHistory }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing, observeMariaDBCharset, observeMariaDBVarcharWiden, observeMariaDBMixedRebuild, reconcileMariaDBTimestampHistory }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "reconcileMariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBMixedRebuild", "reconcileMariaDBTimestampHistory"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -421,6 +432,10 @@ extension StructureRequest {
             observeMariaDBNumericRebuild = true
         }
         if c.contains(.mariaDBCreateEngine) { mariaDBCreateEngine = try c.decode(String.self, forKey: .mariaDBCreateEngine) }
+        if c.contains(.observeMariaDBMixedRebuild) {
+            guard try c.decode(Bool.self, forKey: .observeMariaDBMixedRebuild) else { throw BackendTransportError(.invalidMessage) }
+            observeMariaDBMixedRebuild = true
+        }
         if c.contains(.observeMariaDBVarcharWiden) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBVarcharWiden) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBVarcharWiden = true
@@ -743,7 +758,8 @@ extension StructureDraft {
               mariaDBCreateEngine == nil || hasMariaDBExplicitCreateShape,
               !mariaDBTimestampHistory || hasMariaDBTimestampHistoryShape,
               !mariaDBStoredAppend || hasMariaDBStoredAppendShape,
-              !mariaDBVarcharWiden || mariaDBVarcharWidenChange != nil else { return false }
+              !mariaDBVarcharWiden || mariaDBVarcharWidenChange != nil,
+              !mariaDBMixedRebuild || hasMariaDBMixedRebuildShape else { return false }
         return columns.allSatisfy(\.valid) && changes.allSatisfy(\.valid) && indexes.allSatisfy(\.valid) && keys.allSatisfy(\.valid)
     }
 }
@@ -755,6 +771,8 @@ extension StructureRequest {
         ["structure.load", "structure.apply", "structure.status"].contains(type)
     }
     func valid(for type: String) -> Bool {
+        if let observeMariaDBMixedRebuild, !observeMariaDBMixedRebuild || type != "structure.load" || target?.create != false ||
+            target?.reconcile == true || mariaDBCreateEngine != nil { return false }
         if let observeMariaDBVarcharWiden, !observeMariaDBVarcharWiden || type != "structure.load" || target?.create != false ||
             target?.reconcile == true || mariaDBCreateEngine != nil { return false }
         if let observeMariaDBCharset, !observeMariaDBCharset || type != "structure.load" || target?.create != false ||
@@ -1076,6 +1094,7 @@ extension StructureDraft {
         if mariaDBTimestampHistory { try c.encode(true, forKey: .mariaDBTimestampHistory) }
         if mariaDBStoredAppend { try c.encode(true, forKey: .mariaDBStoredAppend) }
         if mariaDBVarcharWiden { try c.encode(true, forKey: .mariaDBVarcharWiden) }
+        if mariaDBMixedRebuild { try c.encode(true, forKey: .mariaDBMixedRebuild) }
     }
 }
 
@@ -1372,7 +1391,7 @@ extension StructurePlan {
 // retains its narrower bound before a typed preview can be requested.
 extension StructureDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory && !mariaDBStoredAppend && !mariaDBVarcharWiden || engine == .mariadb)
+        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory && !mariaDBStoredAppend && !mariaDBVarcharWiden && !mariaDBMixedRebuild || engine == .mariadb)
     }
     func numericScalePermitted(for engine: DatabaseEngine?) -> Bool {
         let maximum = engine == .mariadb ? 38 : 30

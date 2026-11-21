@@ -2,7 +2,7 @@ import SwiftUI
 
 struct TableStructureReconstructionEditor: View {
     @ObservedObject var model: TableStructureEditorModel
-    private var layoutAvailable: Bool { model.reconstructionAvailable || model.mariaDBNumericReorderAvailable || model.mariaDBNumericRebuildAvailable }
+    private var layoutAvailable: Bool { model.reconstructionAvailable || model.mariaDBNumericReorderAvailable || model.mariaDBNumericRebuildAvailable || model.mariaDBMixedRebuildAvailable }
     private var enabled: Bool { (layoutAvailable || model.mariaDBRequiredBackfillAvailable) && !model.isBusy && !model.closing && !model.invalidated && model.outcome == nil }
     private var backfills: [StructureBackfill] { model.draft.backfills ?? [] }
     private var canAppendBackfill: Bool {
@@ -80,7 +80,16 @@ struct TableStructureReconstructionEditor: View {
                 Text("Physical changes can rewrite stored data, lock the table and affect dependents. Preview blocks layouts whose data, constraints, indexes or dependent objects cannot be proven preserved. Partial or unknown outcomes retain this intent and require explicit reconciliation; no step is retried automatically.")
                     .font(.caption).appSecondaryText()
                 }
-                if !model.reconstructionAvailable && ((!model.mariaDBNumericReorderAvailable && model.draft.columnOrder != nil) || !model.mariaDBNumericRebuildAvailable && model.draft.reconstruct == true) {
+                if model.mariaDBMixedRebuildAvailable || model.draft.mariaDBMixedRebuild {
+                    Toggle("Force mixed-type table rebuild", isOn: Binding(get: { model.draft.mariaDBMixedRebuild }, set: {
+                        guard enabled else { return }
+                        model.selectMariaDBMixedRebuild($0)
+                    })).controlHover().disabled(!model.draft.mariaDBMixedRebuild && model.hasDraft)
+                    Text("Rebuild the table and its indexes under an exclusive lock. Preview reviews the exact FORCE and preservation checks.")
+                        .font(.caption).appSecondaryText()
+                }
+                let rebuildAvailable = model.draft.mariaDBMixedRebuild ? model.mariaDBMixedRebuildAvailable : model.mariaDBNumericRebuildAvailable
+                if !model.reconstructionAvailable && ((!model.mariaDBNumericReorderAvailable && model.draft.columnOrder != nil) || !rebuildAvailable && model.draft.reconstruct == true) {
                     Text("The connected helper does not support the physical layout intent in this draft.").font(.caption).foregroundStyle(.orange)
                 } else if !layoutAvailable && !model.mariaDBRequiredBackfillAvailable {
                     Text("Backfill and layout intent is retained. Reconnect with a helper supporting table reconstruction before Preview.").font(.caption).foregroundStyle(.orange)

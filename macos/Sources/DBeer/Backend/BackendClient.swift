@@ -139,6 +139,9 @@ actor BackendClient {
     private var indexAuthoringSupported = false
     private var reconstructionSupported = false
     private var mariaDBNumericReorderSupported = false
+    private var mariaDBMixedRebuildSupported = false
+    private var mariaDBMixedRebuildPlans: [String: StructurePlan] = [:]
+    private var mariaDBMixedRebuildExecutions: [String: (receipt: MariaDBMixedRebuildReceipt, outcome: StructureOutcome?)] = [:]
     private var mariaDBNumericRebuildSupported = false
     private var mariaDBNumericRebuildPlans: [String: StructurePlan] = [:]
     private var mariaDBNumericRebuildExecutions: [String: MariaDBTableRebuildReceipt] = [:]
@@ -194,6 +197,7 @@ actor BackendClient {
     private var mariaDBRangeTruncateSupported = false
     private var mariaDBRangeExchangeSupported = false
     private var mariaDBRangeInteriorDropSupported = false
+    private var mariaDBHashResizeSupported = false
     private var mariaDBFiniteRangeLeases: [String: MariaDBFiniteRangeLease] = [:]
     // One admission bit per logical owner, independent of preview count or plan IDs.
     private var reconstructionSessions: [String: Bool] = [:]
@@ -436,6 +440,13 @@ actor BackendClient {
             (retainedStatus || sessionEngines[sessionId] == .mariadb)
     }
 
+    func supportsMariaDBHashResize(sessionId: String, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBHashResizeSupported,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBHashResizeCapability) == true else { return false }
+        return supportsPhysicalStructure(sessionId: sessionId, retainedStatus: retainedStatus) &&
+            (retainedStatus || sessionEngines[sessionId] == .mariadb)
+    }
+
     private func supportsMariaDBFiniteRangeScope(_ intent: StructurePhysicalIntent, session: String, retained: Bool = false) -> Bool {
         switch intent.kind {
         case structureMariaDBFiniteRangeCreateOperation: supportsMariaDBFiniteRangeCreate(sessionId: session, retainedStatus: retained)
@@ -443,6 +454,7 @@ actor BackendClient {
         case structureMariaDBRangeTruncateOperation: supportsMariaDBRangeTruncate(sessionId: session, retainedStatus: retained)
         case structureMariaDBRangeExchangeOperation: supportsMariaDBRangeExchange(sessionId: session, retainedStatus: retained)
         case structureMariaDBRangeInteriorDropOperation: supportsMariaDBRangeInteriorDrop(sessionId: session, retainedStatus: retained)
+        case structureMariaDBHashResizeOperation: supportsMariaDBHashResize(sessionId: session, retainedStatus: retained)
         default: false
         }
     }
@@ -726,6 +738,51 @@ actor BackendClient {
               let draft = command.structure?.draft, draft.allowDestructive == true, !draft.mariaDBNumericMoves(in: baseline).isEmpty else { return nil }
         return (draft, baseline)
     }
+    func supportsMariaDBMixedRebuild(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBMixedRebuildSupported, let sessionId,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBMixedRebuildCapability) == true else { return false }
+        return retainedStatus || sessionEngines[sessionId] == .mariadb &&
+            sessionCapabilities[sessionId]?.contains(structureMariaDBMixedRebuildCapability) == true
+    }
+
+    private func mariaDBMixedRebuildPreview(_ command: BackendCommand) -> (StructureDraft, StructureBaseline)? {
+        guard command.type == "structure.preview", let session = command.sessionId, supportsMariaDBMixedRebuild(sessionId: session),
+              let baseline = mariaDBStructureBaselines[session], baseline.admitsMariaDBMixedRebuild,
+              command.structure?.baselineId?.utf8.elementsEqual(baseline.id.utf8) == true,
+              let draft = command.structure?.draft, draft.hasMariaDBMixedRebuildShape else { return nil }
+        return (draft, baseline)
+    }
+
+    private func mariaDBMixedRebuildApply(_ invocation: StructureApply?, sessionId: String?) -> MariaDBMixedRebuildReceipt? {
+        guard let invocation, let sessionId, supportsMariaDBMixedRebuild(sessionId: sessionId),
+              let plan = mariaDBMixedRebuildPlans[sessionId], let baseline = mariaDBStructureBaselines[sessionId],
+              invocation.planId.utf8.elementsEqual(plan.id.utf8), invocation.digest == plan.digest else { return nil }
+        return .init(invocation: invocation, baseline: baseline)
+    }
+
+    @inline(never)
+    private func admitMariaDBMixedRebuildCommand(_ command: inout BackendCommand) throws {
+        if let opted = command.structure?.observeMariaDBMixedRebuild {
+            guard opted, command.type == "structure.load", command.structure?.target?.create == false,
+                  command.structure?.target?.reconcile != true, supportsMariaDBMixedRebuild(sessionId: command.sessionId) else {
+                throw BackendRequestError.invalidCommand
+            }
+            command.structure?.target?.reconcile = nil
+        }
+        if command.structure?.draft?.mariaDBMixedRebuild == true, mariaDBMixedRebuildPreview(command) == nil {
+            throw BackendRequestError.invalidCommand
+        }
+        if command.type == "structure.apply", let session = command.sessionId {
+            if mariaDBMixedRebuildPlans[session] != nil, mariaDBMixedRebuildApply(command.structure?.apply, sessionId: session) == nil {
+                throw BackendRequestError.invalidCommand
+            }
+            if let retained = mariaDBMixedRebuildExecutions[session],
+               command.structure?.apply?.planId.utf8.elementsEqual(retained.receipt.invocation.planId.utf8) == true {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+    }
+
     func supportsMariaDBNumericRebuild(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         guard mariaDBNumericRebuildSupported, let sessionId else { return false }
         if retainedStatus { return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBNumericRebuildCapability) == true }
@@ -757,7 +814,7 @@ actor BackendClient {
     private func supportsReconstruction(_ command: BackendCommand) -> Bool {
         let retainedStatus = command.type == "structure.status"
         if supportsFullReconstruction(sessionId: command.sessionId, retainedStatus: retainedStatus) { return true }
-        if mariaDBNumericReorderPreview(command) != nil || mariaDBNumericRebuildPreview(command) != nil { return true }
+        if mariaDBNumericReorderPreview(command) != nil || mariaDBNumericRebuildPreview(command) != nil || mariaDBMixedRebuildPreview(command) != nil { return true }
         let supportsReorder = command.sessionId.map { supportsMariaDBNumericReorder(sessionId: $0, retainedStatus: retainedStatus) } == true
         let supportsBackfill = supportsMariaDBBackfill(sessionId: command.sessionId, retainedStatus: retainedStatus)
         switch command.type {
@@ -766,7 +823,8 @@ actor BackendClient {
                   command.structure?.baselineId == baseline.id, !baseline.target.create, baseline.advanced == nil else { return false }
             return command.structure?.draft?.hasMariaDBRequiredBackfillShape == true
         case "structure.apply", "structure.status":
-            let supportsRebuild = supportsMariaDBNumericRebuild(sessionId: command.sessionId, retainedStatus: retainedStatus)
+            let supportsRebuild = supportsMariaDBNumericRebuild(sessionId: command.sessionId, retainedStatus: retainedStatus) ||
+                supportsMariaDBMixedRebuild(sessionId: command.sessionId, retainedStatus: retainedStatus)
             return (supportsReorder || supportsBackfill || supportsRebuild) && command.sessionId.flatMap { reconstructionSessions[$0] } == true
         default: return false
         }
@@ -824,6 +882,7 @@ actor BackendClient {
         var command = command
         try projectMariaDBDatabaseOptions(&command)
         try admitMariaDBVarcharWidenCommand(&command)
+        try admitMariaDBMixedRebuildCommand(&command)
         let observeMariaDBSignedness = StructureRequest.permitsMariaDBSignednessObservation(for: command.type) &&
             supportsMariaDBSignedness(sessionId: command.sessionId, retainedStatus: command.type == "structure.status")
         if let requested = command.structure?.observeMariaDBSignedness, !requested || !observeMariaDBSignedness {
@@ -1016,11 +1075,12 @@ actor BackendClient {
                       operation.tableImport == nil, operation.nativeCommand == nil, operation.queryId == nil,
                       mariaDBColumnConversionInvocation(operation.structure, sessionId: session) != nil else { throw BackendRequestError.invalidCommand }
             } else if operation.type == "structure.apply", let session = command.sessionId,
-                      mariaDBNumericRebuildPlans[session] != nil || mariaDBAutoIncrementEnablePlans[session] != nil {
+                      mariaDBNumericRebuildPlans[session] != nil || mariaDBMixedRebuildPlans[session] != nil || mariaDBAutoIncrementEnablePlans[session] != nil {
                 guard command.type == "operation.assess", command.operations?.count == 1, operation.structure?.valid == true,
                       operation.sql == nil, operation.export == nil, operation.changes == nil, operation.explain == nil, operation.parameters == nil,
                       operation.tableImport == nil, operation.nativeCommand == nil, operation.queryId == nil,
                       mariaDBNumericRebuildApply(operation.structure, sessionId: session) != nil ||
+                        mariaDBMixedRebuildApply(operation.structure, sessionId: session) != nil ||
                         mariaDBAutoIncrementEnableApply(operation.structure, sessionId: session) != nil else { throw BackendRequestError.invalidCommand }
             } else if operation.structure != nil {
                 guard !reconstructionSupported || reconstructionOwnerIsKnown(command.sessionId),
@@ -1225,7 +1285,7 @@ actor BackendClient {
             let engine = command.sessionId.flatMap { sessionEngines[$0] }
             if engine == .mariadb, let draft = command.structure?.draft {
                 if draft.dropTable, mariaDBDropTablePreview(command) == nil { throw BackendRequestError.invalidCommand }
-                if draft.reconstruct == true, mariaDBNumericRebuildPreview(command) == nil { throw BackendRequestError.invalidCommand }
+                if draft.reconstruct == true, mariaDBNumericRebuildPreview(command) == nil, mariaDBMixedRebuildPreview(command) == nil { throw BackendRequestError.invalidCommand }
                 let capabilities = command.sessionId.flatMap { sessionCapabilities[$0] } ?? []
                 // The helper binds stored generation to the loaded create target.
                 guard mariaDBVirtualExpressionPreview(command) != nil || mariaDBAutoIncrementRemovalPreview(command) != nil || mariaDBAutoIncrementEnablePreview(command) != nil ||
@@ -1657,6 +1717,7 @@ actor BackendClient {
             reconstructionSupported = reply.capabilities?.contains("tableStructureReconstructionV1") == true
             mariaDBNumericReorderSupported = reply.capabilities?.contains(structureMariaDBNumericReorderCapability) == true
             mariaDBNumericRebuildSupported = reply.capabilities?.contains(structureMariaDBNumericRebuildCapability) == true
+            mariaDBMixedRebuildSupported = reply.capabilities?.contains(structureMariaDBMixedRebuildCapability) == true
             migrationsSupported = reply.capabilities?.contains(structureMigrationsCapability) == true
             mariaDBMigrationCreateSupported = reply.capabilities?.contains(structureMariaDBMigrationCreateCapability) == true
             mariaDBOrdinaryMigrationSupported = reply.capabilities?.contains(structureMariaDBOrdinaryMigrationCapability) == true
@@ -1671,6 +1732,7 @@ actor BackendClient {
             mariaDBRangeTruncateSupported = reply.capabilities?.contains(structureMariaDBRangeTruncateCapability) == true
             mariaDBRangeExchangeSupported = reply.capabilities?.contains(structureMariaDBRangeExchangeCapability) == true
             mariaDBRangeInteriorDropSupported = reply.capabilities?.contains(structureMariaDBRangeInteriorDropCapability) == true
+            mariaDBHashResizeSupported = reply.capabilities?.contains(structureMariaDBHashResizeCapability) == true
         }
         if reply.type == "connect.result", let session = reply.sessionId {
             retireMariaDBStorageConversion(session)
@@ -1683,6 +1745,8 @@ actor BackendClient {
             mariaDBAutoIncrementEnableExecutions.removeValue(forKey: session)
             mariaDBNumericRebuildPlans.removeValue(forKey: session)
             mariaDBNumericRebuildExecutions.removeValue(forKey: session)
+            mariaDBMixedRebuildPlans.removeValue(forKey: session)
+            mariaDBMixedRebuildExecutions.removeValue(forKey: session)
             retireMariaDBColumnConversion(session)
             mariaDBVarcharWidenPlans.removeValue(forKey: session)
             mariaDBVarcharWidenExecutions.removeValue(forKey: session)
@@ -1751,6 +1815,10 @@ actor BackendClient {
                 capabilities.contains(structureMariaDBCharsetCapability) {
                 structureCapabilities.insert(structureMariaDBCharsetCapability)
             }
+            if mariaDBMixedRebuildSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBMixedRebuildCapability) {
+                structureCapabilities.insert(structureMariaDBMixedRebuildCapability)
+            }
             if mariaDBNumericRebuildSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericRebuildCapability) {
                 structureCapabilities.insert(structureMariaDBNumericRebuildCapability)
             }
@@ -1795,6 +1863,10 @@ actor BackendClient {
                capabilities.contains(structureMariaDBRangeInteriorDropCapability) {
                 structureCapabilities.insert(structureMariaDBRangeInteriorDropCapability)
             }
+            if mariaDBHashResizeSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+               capabilities.contains(structureMariaDBHashResizeCapability) {
+                structureCapabilities.insert(structureMariaDBHashResizeCapability)
+            }
             if !structureCapabilities.isEmpty { retainedStructureCapabilities[session] = structureCapabilities }
             else { retainedStructureCapabilities.removeValue(forKey: session) }
             if reply.transactionStatus == .unsupported, let support = reply.explainSupport, support.engine.hasEngineDiagnostics {
@@ -1814,6 +1886,8 @@ actor BackendClient {
             mariaDBAutoIncrementEnableExecutions.removeValue(forKey: session)
             mariaDBNumericRebuildPlans.removeValue(forKey: session)
             mariaDBNumericRebuildExecutions.removeValue(forKey: session)
+            mariaDBMixedRebuildPlans.removeValue(forKey: session)
+            mariaDBMixedRebuildExecutions.removeValue(forKey: session)
             retireMariaDBColumnConversion(session)
             mariaDBVarcharWidenPlans.removeValue(forKey: session)
             mariaDBVarcharWidenExecutions.removeValue(forKey: session)
@@ -1915,6 +1989,7 @@ actor BackendClient {
         retainMariaDBNativeStorageAppend(command, reply: reply, admission: structureReceipt)
         retainMariaDBColumnConversion(command, reply: reply, admission: structureReceipt)
         retainMariaDBVarcharWiden(command, reply: reply, admission: structureReceipt)
+        retainMariaDBMixedRebuild(command, reply: reply, admission: structureReceipt)
         retainMariaDBAutoIncrementEnable(command, reply: reply, admission: structureReceipt)
         retainMariaDBTimestampHistory(command, reply: reply, admission: structureReceipt)
         retainMariaDBFiniteRangeReceipt(command, reply: reply)
@@ -1944,6 +2019,8 @@ actor BackendClient {
         var autoIncrementRemovalInvocation: (invocation: StructureApply, target: StructureTarget)? = nil
         var autoIncrementEnablePreview = false
         var autoIncrementEnableInvocation: MariaDBTableRebuildReceipt? = nil
+        var mixedRebuildPreview = false
+        var mixedRebuildInvocation: MariaDBMixedRebuildReceipt? = nil
         var numericRebuildPreview = false
         var numericRebuildInvocation: MariaDBTableRebuildReceipt? = nil
         var varcharWidenPreview = false
@@ -1981,6 +2058,24 @@ actor BackendClient {
             if reply.type == "structure.apply.result" || reply.outcomeUnknown == true && admission.autoIncrementEnableInvocation != nil {
                 mariaDBAutoIncrementEnablePlans.removeValue(forKey: session)
                 mariaDBAutoIncrementEnableExecutions[session] = admission.autoIncrementEnableInvocation
+            }
+        default: break
+        }
+    }
+
+    @inline(never)
+    private func retainMariaDBMixedRebuild(_ command: BackendCommand, reply: BackendMessage, admission: StructureReceiptAdmission) {
+        guard let session = command.sessionId else { return }
+        switch command.type {
+        case "structure.load", "structure.close", "structure.preview":
+            mariaDBMixedRebuildPlans[session] = admission.mixedRebuildPreview ? reply.structure?.plan : nil
+            if command.structure?.observeMariaDBMixedRebuild == true, reply.type == "error" {
+                mariaDBStructureBaselines.removeValue(forKey: session)
+            }
+        case "structure.apply":
+            if reply.type == "structure.apply.result" || reply.outcomeUnknown == true && admission.mixedRebuildInvocation != nil {
+                mariaDBMixedRebuildPlans.removeValue(forKey: session)
+                mariaDBMixedRebuildExecutions[session] = admission.mixedRebuildInvocation.map { ($0, reply.structure?.outcome) }
             }
         default: break
         }
@@ -2093,6 +2188,7 @@ actor BackendClient {
             return .init(dropTableInvocation: mariaDBDropTableApply(command.structure?.apply, sessionId: command.sessionId),
                          autoIncrementRemovalInvocation: mariaDBAutoIncrementRemovalApply(command.structure?.apply, sessionId: command.sessionId),
                          autoIncrementEnableInvocation: mariaDBAutoIncrementEnableApply(command.structure?.apply, sessionId: command.sessionId),
+                         mixedRebuildInvocation: mariaDBMixedRebuildApply(command.structure?.apply, sessionId: command.sessionId),
                          numericRebuildInvocation: mariaDBNumericRebuildApply(command.structure?.apply, sessionId: command.sessionId),
                          varcharWidenInvocation: mariaDBVarcharWidenApply(command.structure?.apply, sessionId: command.sessionId),
                          columnConversionInvocation: mariaDBColumnConversionInvocation(command.structure?.apply, sessionId: command.sessionId),
@@ -2109,13 +2205,16 @@ actor BackendClient {
         }
         guard started, reply.structure?.valid(for: reply.type) == true else { throw BackendTransportError(.invalidMessage) }
         let rebuild = try validateMariaDBNumericRebuildReply(reply, command: command)
+        let mixed = try validateMariaDBMixedRebuildReply(reply, command: command)
         let timestampHistory = try validateMariaDBTimestampHistoryReply(reply, command: command)
         let narrowing = try validateMariaDBColumnConversionReply(reply, command: command)
         let varcharWiden = try validateMariaDBVarcharWidenReply(reply, command: command)
         let autoIncrement = try validateMariaDBAutoIncrementEnableReply(reply, command: command)
-        var receipt = try validateTableStructureReply(reply, command: command, scopedPreview: rebuild.preview || narrowing.preview || varcharWiden.preview || autoIncrement.preview || timestampHistory.preview)
+        var receipt = try validateTableStructureReply(reply, command: command, scopedPreview: rebuild.preview || mixed.preview || narrowing.preview || varcharWiden.preview || autoIncrement.preview || timestampHistory.preview)
         receipt.autoIncrementEnablePreview = autoIncrement.preview
         receipt.autoIncrementEnableInvocation = autoIncrement.invocation
+        receipt.mixedRebuildPreview = mixed.preview
+        receipt.mixedRebuildInvocation = mixed.invocation
         receipt.numericRebuildPreview = rebuild.preview
         receipt.numericRebuildInvocation = rebuild.invocation
         receipt.varcharWidenPreview = varcharWiden.preview
@@ -2274,6 +2373,33 @@ actor BackendClient {
     }
 
     @inline(never)
+    private func validateMariaDBMixedRebuildReply(_ reply: BackendMessage, command: BackendCommand) throws -> (preview: Bool, invocation: MariaDBMixedRebuildReceipt?) {
+        if let baseline = reply.structure?.baseline, baseline.mariaDBMixedRebuildAvailable != nil {
+            guard command.type == "structure.load", command.structure?.observeMariaDBMixedRebuild == true,
+                  supportsMariaDBMixedRebuild(sessionId: command.sessionId), baseline.admitsMariaDBMixedRebuild else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        guard reply.structure?.outcome?.observed?.mariaDBMixedRebuildAvailable == nil else {
+            throw BackendTransportError(.invalidMessage)
+        }
+        if let (draft, baseline) = mariaDBMixedRebuildPreview(command) {
+            guard reply.structure?.plan?.matchesMariaDBMixedRebuild(draft, baseline: baseline) == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            return (true, nil)
+        }
+        let invocation = mariaDBMixedRebuildApply(command.structure?.apply, sessionId: command.sessionId)
+        let retained = command.type == "structure.status" && supportsMariaDBMixedRebuild(sessionId: command.sessionId, retainedStatus: true)
+            ? command.sessionId.flatMap { mariaDBMixedRebuildExecutions[$0] } : nil
+        if let receipt = retained?.receipt ?? invocation {
+            guard let outcome = reply.structure?.outcome, receipt.matches(outcome),
+                  retained?.outcome == nil || retained?.outcome == outcome else { throw BackendTransportError(.invalidMessage) }
+        }
+        return (false, invocation)
+    }
+
+    @inline(never)
     private func validateMariaDBNumericRebuildReply(_ reply: BackendMessage, command: BackendCommand) throws -> (preview: Bool, invocation: MariaDBTableRebuildReceipt?) {
         if let baseline = reply.structure?.baseline, baseline.mariaDBNumericRebuildAvailable != nil {
             guard command.type == "structure.load", command.structure?.observeMariaDBNumericRebuild == true,
@@ -2355,6 +2481,11 @@ actor BackendClient {
                 throw BackendRequestError.invalidCommand
             }
         }
+        if payload.mariaDBHashResize != nil {
+            guard command.type == "structure.physical.inspect", supportsMariaDBHashResize(sessionId: session) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
         if let draft = payload.draft, draft.intent.usesMariaDBFiniteRangeReceipt {
             guard command.type == "structure.physical.preview", supportsMariaDBFiniteRangeScope(draft.intent, session: session),
                   let lease, lease.operations.contains(draft.intent.kind), let source = lease.source else { throw BackendRequestError.invalidCommand }
@@ -2362,6 +2493,7 @@ actor BackendClient {
             case structureMariaDBRangeExchangeOperation: source.admitsMariaDBRangeExchangeDraft(draft)
             case structureMariaDBRangeTruncateOperation: source.admitsMariaDBRangeTruncateDraft(draft)
             case structureMariaDBRangeInteriorDropOperation: source.admitsMariaDBRangeInteriorDropDraft(draft)
+            case structureMariaDBHashResizeOperation: source.admitsMariaDBHashResizeDraft(draft)
             case structureMariaDBFiniteRangeRemoveOperation: source.admitsMariaDBFiniteRangeRemoveDraft(draft)
             default: source.admitsMariaDBFiniteRangeDraft(draft)
             }
@@ -2405,6 +2537,11 @@ actor BackendClient {
                 throw BackendTransportError(.invalidMessage)
             }
         }
+        if reply.inspection?.operations.contains(structureMariaDBHashResizeOperation) == true {
+            guard supportsMariaDBHashResize(sessionId: session), command.structure?.physical?.mariaDBHashResize == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
         if let plan = reply.plan, plan.draft.intent.usesMariaDBFiniteRangeReceipt {
             guard supportsMariaDBFiniteRangeScope(plan.draft.intent, session: session, retained: retained),
                   let lease, lease.operations.contains(plan.draft.intent.kind), let source = lease.source,
@@ -2444,7 +2581,7 @@ actor BackendClient {
         case "structure.physical.inspect":
             let scoped = Set([structureMariaDBFiniteRangeCreateOperation, structureMariaDBFiniteRangeRemoveOperation,
                               structureMariaDBRangeTruncateOperation, structureMariaDBRangeExchangeOperation,
-                              structureMariaDBRangeInteriorDropOperation])
+                              structureMariaDBRangeInteriorDropOperation, structureMariaDBHashResizeOperation])
             lease.operations = scoped.intersection(result?.inspection?.operations ?? [])
             lease.source = lease.operations.isEmpty ? nil : result?.inspection?.objects.first
         case "structure.physical.preview":
@@ -2498,7 +2635,7 @@ actor BackendClient {
         guard started, migrationAdmitted,
               reply.structure?.valid(for: reply.type) == true, reply.type == command.terminalType else { throw BackendTransportError(.invalidMessage) }
         if let migration = reply.structure?.migration,
-           ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBAutoIncrementEnableEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil || $0.hasMariaDBIntegerNarrowingEvidence || $0.hasMariaDBCharsetEvidence || $0.hasMariaDBVarcharWidenEvidence || $0.mariaDBTimestampHistory != nil }) {
+           ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBAutoIncrementEnableEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil || $0.mariaDBMixedRebuildAvailable != nil || $0.hasMariaDBIntegerNarrowingEvidence || $0.hasMariaDBCharsetEvidence || $0.hasMariaDBVarcharWidenEvidence || $0.mariaDBTimestampHistory != nil }) {
             throw BackendTransportError(.invalidMessage)
         }
         if let plan = reply.structure?.migration?.plan, plan.engine == "mariadb",
@@ -2905,6 +3042,8 @@ actor BackendClient {
         mariaDBNativeStorageAppendExecutions.removeAll()
         mariaDBNumericRebuildPlans.removeAll()
         mariaDBNumericRebuildExecutions.removeAll()
+        mariaDBMixedRebuildPlans.removeAll()
+        mariaDBMixedRebuildExecutions.removeAll()
         mariaDBColumnConversionPlans.removeAll()
         mariaDBColumnConversionExecutions.removeAll()
         mariaDBColumnConversionValidations.removeAll()
@@ -2957,6 +3096,8 @@ actor BackendClient {
         mariaDBNativeStorageAppendExecutions.removeAll()
         mariaDBNumericRebuildPlans.removeAll()
         mariaDBNumericRebuildExecutions.removeAll()
+        mariaDBMixedRebuildPlans.removeAll()
+        mariaDBMixedRebuildExecutions.removeAll()
         mariaDBColumnConversionPlans.removeAll()
         mariaDBColumnConversionExecutions.removeAll()
         mariaDBColumnConversionValidations.removeAll()
