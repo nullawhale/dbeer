@@ -5,6 +5,8 @@
 - Open existing DuckDB files in read-only profiles on Apple Silicon. SQL tabs
   use independent connections to the selected file and retain exact values
   for supported result types.
+- Create an empty DuckDB file at a chosen unused path. Browse the read-only
+  catalog, inspect definitions and keys, and open bounded table or view data.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

@@ -6,6 +6,7 @@ enum BackendProtocol {
 }
 
 let duckDBReadOnlyCapability = "duckdbReadOnlyV1"
+let duckDBCreateCapability = "duckdbCreateV1"
 
 enum DatabaseEngine: String, Codable, CaseIterable, Identifiable, Sendable {
     case postgresql, mysql, mariadb, cassandra, mongodb, sqlite, duckdb
@@ -416,6 +417,10 @@ struct BackendCommand: Codable, Sendable, Equatable {
         Self(type: "sqlite.create", requestId: UUID().uuidString, connection: connection)
     }
 
+    static func duckDBCreate(_ connection: ConnectionSettings) -> Self {
+        Self(type: "duckdb.create", requestId: UUID().uuidString, connection: connection)
+    }
+
     static func connect(_ connection: ConnectionSettings) -> Self {
         Self(type: "connect", requestId: UUID().uuidString, connection: connection)
     }
@@ -511,6 +516,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
         case "ssh.trust": "ssh.trust.result"
         case "connect": "connect.result"
         case "sqlite.create": "sqlite.create.result"
+        case "duckdb.create": "duckdb.create.result"
         case "execute", "command.execute", "catalog", "changes.preview", "changes.apply": "query.result"
         case "catalog.page", "catalog.batch", "catalog.close": type + ".result"
         case "explain.run": "explain.result"
@@ -790,6 +796,7 @@ struct BackendMessage: Codable, Sendable, Equatable {
             return sessionId == nil && queryId == nil && columns == nil && rows == nil && resultSets == nil &&
                 streamed == nil && source == nil && transfer?.valid == true
         case "sqlite.create.result": return sessionId == nil && queryId == nil
+        case "duckdb.create.result": return validDuckDBCreationTerminal
         case "data.describe.result", "data.start.result", "data.status.result", "data.page.result", "data.value.result", "data.diff.result", "data.plan.result", "data.cancel.result", "data.close.result":
             return sessionId == nil && queryId == nil && columns == nil && rows == nil && resultSets == nil && dataComparison?.valid(for: type) == true
         case "schema.import.start.result", "schema.import.status.result", "schema.import.cancel.result", "schema.import.close.result", "schema.bundle.start.result", "schema.bundle.status.result", "schema.bundle.export.result", "schema.bundle.cancel.result", "schema.bundle.close.result", "schema.start.result", "schema.status.result", "schema.page.result", "schema.value.result", "schema.diff.result", "schema.plan.result", "schema.export.result", "schema.cancel.result", "schema.close.result":
@@ -890,6 +897,17 @@ struct BackendMessage: Codable, Sendable, Equatable {
 
     static func validID(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 128
+    }
+
+    @inline(never)
+    var validDuckDBCreationTerminal: Bool {
+        if type == "duckdb.create.result" {
+            return self == BackendMessage(type: type, requestId: requestId)
+        }
+        guard type == "error", connected == false, outcomeUnknown != nil,
+              category?.isEmpty == false, message?.isEmpty == false else { return false }
+        return self == BackendMessage(type: type, requestId: requestId, category: category,
+                                      message: message, connected: false, outcomeUnknown: outcomeUnknown)
     }
 }
 

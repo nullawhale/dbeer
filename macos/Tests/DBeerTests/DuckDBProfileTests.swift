@@ -94,24 +94,9 @@ struct DuckDBProfileTests {
         let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
         let credentials = MemoryConnectionCredentialStore()
         let documents = MemorySQLDocumentStore()
-        func makeWorkspace() -> ApplicationWorkspace {
-            let snapshots = ResultSnapshotStore(rootURL: directory.appendingPathComponent("snapshots"))
-            let themes = EditorThemeStore(defaults: defaults, directory: directory.appendingPathComponent("themes"))
-            return ApplicationWorkspace(connectionStore: connections, credentialStore: credentials, documentStore: documents,
-                commandShortcuts: AppShortcutStore(defaults: defaults), copySettings: ResultCopySettings(defaults: defaults),
-                editorThemes: themes, appearance: AppAppearance(defaults: defaults, editorThemes: themes),
-                sqlFolders: SQLFolderLibrary(automaticallyRefresh: false), sqlLibrary: SQLLibrary(),
-                tableBrowsePresets: TableBrowsePresetStore(fileURL: directory.appendingPathComponent("presets.json")),
-                logicalRelationships: LogicalRelationshipStore(fileURL: directory.appendingPathComponent("relationships.json")),
-                resultSnapshots: ResultSnapshotsModel(store: snapshots),
-                planArtifacts: PlanArtifactsModel(store: PlanArtifactStore(rootURL: directory.appendingPathComponent("evidence"))),
-                investigations: InvestigationLibraryModel(store: MemoryInvestigationStore(), snapshotStore: snapshots, autosaveDelay: nil),
-                automaticallyWatchFiles: false, closeDecision: { _ in .discard }, executionDecision: { _ in true },
-                queryParameterDecision: { _, _ in nil }, explainOptionsDecision: { _ in nil },
-                helperFactory: { BackendClient(executableURL: executable) })
-        }
 
-        let workspace = makeWorkspace()
+        let workspace = makeWorkspace(directory: directory, defaults: defaults, executable: executable,
+                                      connections: connections, credentials: credentials, documents: documents)
         var restoredId: UUID?
         do {
             await workspace.start()
@@ -124,7 +109,7 @@ struct DuckDBProfileTests {
             #expect(service.engine == .duckdb && service.policy.readOnly)
             #expect(service.capabilities.contains(duckDBReadOnlyCapability) && service.capabilities.contains("execute") &&
                     !service.capabilities.contains("gridEditing") &&
-                    !service.capabilities.contains("catalog") && !service.capabilities.contains("tableStructureEditorV1"))
+                    !service.capabilities.contains("tableStructureEditorV1"))
             await workspace.run(first, sql: first.text)
             await workspace.run(second, sql: second.text)
             let firstRuntime = try #require(first.runtime)
@@ -145,11 +130,100 @@ struct DuckDBProfileTests {
         await workspace.flushDocuments()
         await workspace.shutdown()
 
-        let restored = makeWorkspace()
+        let restored = makeWorkspace(directory: directory, defaults: defaults, executable: executable,
+                                    connections: connections, credentials: credentials, documents: documents)
         await restored.start()
         let restoredDocument = restored.documents.first { $0.id == restoredId }
         #expect(restoredDocument?.profileID == profile.id && restoredDocument?.text == "SELECT exact FROM native_fixture")
         #expect(restoredDocument?.runtime == nil && restored.services.isEmpty)
         await restored.shutdown()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_CATALOG_PATH"] != nil ||
+        ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_CATALOG"] == "1"))
+    func catalogAndReadOnlyBrowseUseTheNormalWorkspace() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["DBEER_TEST_DUCKDB_CATALOG_PATH"])
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let executable = environment["DBEER_TEST_HELPER"].map { URL(fileURLWithPath: $0) }
+            ?? root.appendingPathComponent("build/DBeer.app/Contents/Helpers/dbeer-core")
+        let directory = root.appendingPathComponent("build/duckdb-g2-catalog-swift/native-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let defaultsName = "DBeer.DuckDBCatalog." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName); try? FileManager.default.removeItem(at: directory) }
+        let profile = SavedConnection(name: "DuckDB catalog fixture", settings: settings(path))
+        let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
+        let workspace = makeWorkspace(directory: directory, defaults: defaults, executable: executable,
+                                      connections: connections, credentials: MemoryConnectionCredentialStore(),
+                                      documents: MemorySQLDocumentStore())
+        let schema = "g2 fixtures"
+        do {
+            await workspace.start()
+            #expect(!workspace.canReadCatalog(profile.id) && !workspace.canBrowseCatalogData(profile.id))
+            await workspace.connectProfile(profile.id)
+            try #require(workspace.canReadCatalog(profile.id) && workspace.canBrowseCatalogData(profile.id))
+            await workspace.loadSchemas(profile.id)
+            let schemaNode = try #require(workspace.catalogRoots[profile.id]?.first { $0.name == schema })
+            await workspace.expand(schemaNode)
+            #expect(schemaNode.children?.map(\.name) == ["Tables", "Views"])
+            let tableGroup = try #require(schemaNode.children?.first { $0.objectKind == "table" })
+            await workspace.expand(tableGroup)
+            let parent = try #require(tableGroup.children?.first { $0.name == "g2 Parent" })
+            let child = try #require(tableGroup.children?.first { $0.name == "g2 Child" })
+            await workspace.expand(child)
+            let related = try #require(child.children?.first { $0.objectKind == "foreignKeys" })
+            await workspace.expand(related)
+            #expect(related.children?.count == 1)
+            #expect(related.children?.first?.detail?.contains("a → a, b → b") == true)
+            await workspace.inspect(parent)
+            #expect(workspace.inspection?.error == nil)
+            #expect(workspace.inspection?.definition?.contains("PRIMARY KEY") == true)
+            let name = await workspace.generatedName(parent)
+            #expect(name == "\"g2 fixtures\".\"g2 Parent\"")
+            let editor = try #require(await workspace.openGeneratedSelect(parent))
+            #expect(editor.text == "SELECT * FROM \"g2 fixtures\".\"g2 Parent\" LIMIT 200" && editor.runtime == nil)
+            let data = try #require(await workspace.openData(parent))
+            let grid = try #require(data.grid)
+            try #require(grid.rows.count == 200 && !grid.canEdit)
+            #expect(data.tableColumns.filter { $0["primaryKey"] != "0" }.compactMap { $0["primaryKey"] } == ["1", "2"])
+            #expect(data.tableResult?.rows?.first?.first == "1")
+            let next = try #require(TableBrowseNavigation.nextPage(document: data, workspace: workspace))
+            await next.value
+            #expect(data.page == 1 && data.grid?.rows.count == 50 && data.tableResult?.rows?.first?.first == "201")
+
+            let viewGroup = try #require(schemaNode.children?.first { $0.objectKind == "view" })
+            await workspace.expand(viewGroup)
+            let view = try #require(viewGroup.children?.first { $0.name == "g2 View" })
+            let viewData = try #require(await workspace.openData(view))
+            try #require(viewData.grid?.rows.count == 200)
+            #expect(!TableBrowseNavigation.supportsMorePages(document: viewData))
+            #expect(TableBrowseNavigation.nextPage(document: viewData, workspace: workspace) == nil)
+            #expect(!TableBrowseNavigation.supportsCustomConfiguration(document: viewData, workspace: workspace))
+        } catch {
+            await workspace.shutdown()
+            throw error
+        }
+        await workspace.shutdown()
+    }
+
+    private func makeWorkspace(directory: URL, defaults: UserDefaults, executable: URL,
+                               connections: MemoryConnectionLibraryStore, credentials: MemoryConnectionCredentialStore,
+                               documents: MemorySQLDocumentStore) -> ApplicationWorkspace {
+        let snapshots = ResultSnapshotStore(rootURL: directory.appendingPathComponent("snapshots"))
+        let themes = EditorThemeStore(defaults: defaults, directory: directory.appendingPathComponent("themes"))
+        return ApplicationWorkspace(connectionStore: connections, credentialStore: credentials, documentStore: documents,
+            commandShortcuts: AppShortcutStore(defaults: defaults), copySettings: ResultCopySettings(defaults: defaults),
+            editorThemes: themes, appearance: AppAppearance(defaults: defaults, editorThemes: themes),
+            sqlFolders: SQLFolderLibrary(automaticallyRefresh: false), sqlLibrary: SQLLibrary(),
+            tableBrowsePresets: TableBrowsePresetStore(fileURL: directory.appendingPathComponent("presets.json")),
+            logicalRelationships: LogicalRelationshipStore(fileURL: directory.appendingPathComponent("relationships.json")),
+            resultSnapshots: ResultSnapshotsModel(store: snapshots),
+            planArtifacts: PlanArtifactsModel(store: PlanArtifactStore(rootURL: directory.appendingPathComponent("evidence"))),
+            investigations: InvestigationLibraryModel(store: MemoryInvestigationStore(), snapshotStore: snapshots, autosaveDelay: nil),
+            automaticallyWatchFiles: false, closeDecision: { _ in .discard }, executionDecision: { _ in true },
+            queryParameterDecision: { _, _ in nil }, explainOptionsDecision: { _ in nil },
+            helperFactory: { BackendClient(executableURL: executable) })
     }
 }

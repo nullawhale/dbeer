@@ -22,7 +22,7 @@ struct ProfileCatalogRow: View {
     private var isConnected: Bool { workspace.services[profile.id]?.connectionState == .connected }
 
     @ViewBuilder var body: some View {
-        if profile.engine == .duckdb {
+        if !workspace.canReadCatalog(profile.id) {
             row.accessibilityIdentifier("profile-\(profile.id.uuidString)")
         } else {
             disclosure
@@ -105,8 +105,8 @@ struct ProfileCatalogRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
-            if profile.engine == .duckdb { Task { await workspace.connectProfile(profile.id) } }
-            else { setExpanded(!expanded.wrappedValue) }
+            if workspace.canReadCatalog(profile.id) { setExpanded(!expanded.wrappedValue) }
+            else { Task { await workspace.connectProfile(profile.id) } }
         }
         .onTapGesture { Task { await workspace.library.selectConnection(profile.id) } }
         .catalogRowHover()
@@ -146,7 +146,7 @@ struct ProfileCatalogRow: View {
                 Task { await workspace.showClusterNodes(profile.id) }
             }
         }
-        if profile.engine != .duckdb {
+        if workspace.canReadCatalog(profile.id) {
             menu.addCatalogAction("Refresh") { Task { await workspace.loadSchemas(profile.id, refresh: true) } }
         }
         menu.addItem(.separator())
@@ -220,8 +220,10 @@ struct CatalogBranchView: View {
                             reference: .init(schema: node.schema, name: node.name, kind: node.objectKind))
                     }
                 }
-                menu.addCatalogAction("Open Data") { Task { await workspace.openData(node) } }
-                menu.addCatalogAction("Open in New Tab") { Task { await workspace.openData(node, inNewTab: true) } }
+                if workspace.canBrowseCatalogData(node.profileID) {
+                    menu.addCatalogAction("Open Data") { Task { await workspace.openData(node) } }
+                    menu.addCatalogAction("Open in New Tab") { Task { await workspace.openData(node, inNewTab: true) } }
+                }
                 menu.addCatalogAction(node.engine == .mongodb ? "Generate Find Request" : "Generate SELECT") {
                     Task { await workspace.openGeneratedSelect(node) }
                 }

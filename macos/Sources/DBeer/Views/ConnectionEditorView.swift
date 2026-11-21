@@ -113,10 +113,10 @@ struct ConnectionEditorView: View {
                     .disabled(isBusy || passwordLoadFailedState.wrappedValue || urlNeedsApplyState.wrappedValue || draft.settings == nil)
                     .accessibilityIdentifier("testConnection")
                 if tester.isTesting {
-                    Button("Stop Test") { tester.cancel() }.controlHover()
+                    Button(tester.isCreatingDuckDB ? "Stop Creation" : "Stop Test") { tester.cancel() }.controlHover()
                         .connectionButtonFocus()
                         .disabled(tester.state == .cancelling)
-                        .accessibilityIdentifier("stopConnectionTest")
+                        .accessibilityIdentifier(tester.isCreatingDuckDB ? "stopDuckDBCreation" : "stopConnectionTest")
                 }
                 Spacer()
                 Button("Cancel", action: close).controlHover()
@@ -181,8 +181,12 @@ struct ConnectionEditorView: View {
                 Section("Database File") {
                     LabeledContent("Path", value: draft.duckdbPath.isEmpty ? "Choose a DuckDB file" : draft.duckdbPath)
                         .textSelection(.enabled).accessibilityIdentifier("duckdbPath")
-                    Button("Choose File…", action: chooseLocalDatabaseFile).controlHover().connectionButtonFocus()
-                    Text("DuckDB opens an existing local file in read-only mode.")
+                    HStack {
+                        Button("Choose File…", action: chooseLocalDatabaseFile).controlHover().connectionButtonFocus()
+                        Button("Create Database…", action: createDuckDBDatabase).controlHover().connectionButtonFocus()
+                            .accessibilityIdentifier("createDuckDBDatabase")
+                    }
+                    Text("Connections open local DuckDB files in read-only mode.")
                         .font(.caption).appSecondaryText()
                 }
             }.formStyle(.grouped).appFormSurface().disabled(isBusy)
@@ -445,11 +449,17 @@ struct ConnectionEditorView: View {
                 if tester.isTesting { ProgressView().controlSize(.small) }
                 switch tester.state {
                 case .idle: EmptyView()
-                case .testing: Text("Testing connection…")
-                case .cancelling: Text("Stopping connection test…")
-                case .succeeded: Label("Connection successful. Test session closed.", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                case .cancelled: Text("Connection test cancelled.").appSecondaryText()
+                case .testing: Text(tester.isCreatingDuckDB ? "Creating DuckDB file…" : "Testing connection…")
+                case .cancelling: Text(tester.isCreatingDuckDB ? "Stopping DuckDB file creation…" : "Stopping connection test…")
+                case .succeeded:
+                    Label(tester.isCreatingDuckDB ? "DuckDB file created." : "Connection successful. Test session closed.",
+                          systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                case .cancelled:
+                    Text(tester.isCreatingDuckDB ? "DuckDB file creation cancelled." : "Connection test cancelled.").appSecondaryText()
                 case .failed(let message): Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
+                case .outcomeUnknown:
+                    Label("DuckDB file creation has an unknown outcome. Check the chosen destination before trying again.",
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled)
                 }
             }
             .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
@@ -511,6 +521,17 @@ struct ConnectionEditorView: View {
         Task {
             await tester.createDatabase(settings)
             if tester.state == .succeeded { draft.sqlitePath = url.path }
+        }
+    }
+
+    private func createDuckDBDatabase() {
+        guard !isBusy, draft.engine == .duckdb else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Database.duckdb"
+        panel.message = "Choose an unused path for the new DuckDB database."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            if let path = await tester.createDuckDBDatabase(at: url.path) { draft.duckdbPath = path }
         }
     }
 

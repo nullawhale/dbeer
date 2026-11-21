@@ -1,0 +1,370 @@
+//go:build cgo && darwin && arm64
+
+package duckdb
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"dbeer/helper/internal/protocol"
+)
+
+const catalogPageSize = 200
+
+// Persistent objects in top-level schemas have an unambiguous shared catalog
+// identity. DuckDB marks the persistent database's default main schema internal.
+const visibleCatalogSchemas = `WITH visible_schemas AS (
+	SELECT database_oid, oid, schema_name
+	FROM system.main.duckdb_schemas()
+	WHERE database_name = system.main.current_database() AND parent_schema IS NULL
+	  AND (NOT internal OR schema_name = 'main')
+)`
+
+const visibleCatalogRelations = visibleCatalogSchemas + `, visible_relations AS (
+	SELECT t.database_name, t.database_oid, t.schema_oid, t.table_oid AS oid,
+	       t.schema_name, t.table_name AS name, 'table' AS kind, t.sql, t.has_primary_key
+	FROM system.main.duckdb_tables() t JOIN visible_schemas s
+	  ON s.database_oid = t.database_oid AND s.oid = t.schema_oid
+	WHERE NOT t.internal AND NOT t.temporary
+	UNION ALL
+	SELECT v.database_name, v.database_oid, v.schema_oid, v.view_oid,
+	       v.schema_name, v.view_name, 'view', v.sql, false
+	FROM system.main.duckdb_views() v JOIN visible_schemas s
+	  ON s.database_oid = v.database_oid AND s.oid = v.schema_oid
+	WHERE NOT v.internal AND NOT v.temporary
+)`
+
+const catalogObjectList = `SELECT name, kind, schema_name AS "schema", '' AS identity, NULL::VARCHAR AS "typeKind"
+	FROM visible_relations`
+
+const catalogColumns = `SELECT c.column_name AS name, c.data_type AS "nativeType", c.is_nullable::VARCHAR AS nullable,
+	CASE WHEN c.is_generated THEN NULL ELSE c.column_default END AS "default",
+	COALESCE(c.generation_expression, '') AS generated,
+	COALESCE(system.main.list_position(k.constraint_column_names, c.column_name), 0)::VARCHAR AS "primaryKey",
+	'false' AS editable, 'DuckDB connections are read-only.' AS "editReason", NULL::VARCHAR AS comparison
+	FROM system.main.duckdb_columns() c
+	LEFT JOIN system.main.duckdb_constraints() k
+	  ON k.database_name = c.database_name AND k.schema_oid = c.schema_oid AND k.table_oid = c.table_oid
+	  AND k.constraint_type = 'PRIMARY KEY'
+	WHERE c.database_name = ? AND c.schema_oid = ? AND c.table_oid = ? AND NOT c.internal
+	ORDER BY c.column_index LIMIT 1001`
+
+const catalogKeys = `SELECT constraint_name AS name,
+	CASE constraint_type WHEN 'PRIMARY KEY' THEN 'primaryKey' WHEN 'UNIQUE' THEN 'unique' ELSE 'foreignKey' END AS kind,
+	constraint_text AS definition
+	FROM system.main.duckdb_constraints()
+	WHERE database_name = ? AND schema_oid = ? AND table_oid = ?
+	  AND constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
+	ORDER BY constraint_index LIMIT 1001`
+
+// Native DuckDB requires a referenced table to be in the source schema and
+// catalog. Both lists retain the declared order. Native names can repeat,
+// while the shared catalog groups by name. Coalesce identical mappings and
+// reject a name that identifies different mappings.
+const catalogForeignKeys = `WITH mappings AS (
+	SELECT DISTINCT constraint_name, schema_name, referenced_table,
+	       constraint_column_names, referenced_column_names
+	FROM system.main.duckdb_constraints()
+	WHERE database_name = ? AND schema_oid = ? AND table_oid = ? AND constraint_type = 'FOREIGN KEY'
+), named AS (
+	SELECT *, count(*) OVER (PARTITION BY constraint_name) AS name_count FROM mappings
+)
+	SELECT CASE WHEN k.name_count = 1 THEN k.constraint_name
+	       ELSE system.main.error('Ambiguous DuckDB foreign key name.') END AS name,
+	k.schema_name AS "targetSchema", k.referenced_table AS "targetTable", part.source AS "sourceColumn",
+	system.main.array_extract(k.referenced_column_names, part.position) AS "targetColumn",
+	part.position::VARCHAR AS position
+	FROM named k
+	CROSS JOIN LATERAL system.main.unnest(k.constraint_column_names) WITH ORDINALITY AS part(source, position)
+	ORDER BY k.constraint_name, part.position LIMIT 1001`
+
+var errDuckDBCatalogLimit = errors.New("The DuckDB catalog result exceeds the supported size.")
+
+type catalogRelation struct {
+	database   string
+	schemaOID  int64
+	oid        int64
+	kind       string
+	definition *string
+	primaryKey bool
+}
+
+func quoteCatalogIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+func foldCatalogIdentifier(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, name)
+}
+
+func (r catalogRelation) name(schema, object string, fullyQualified bool) string {
+	name := quoteCatalogIdentifier(schema) + "." + quoteCatalogIdentifier(object)
+	// A matching catalog name makes the two-part namespace ambiguous.
+	if fullyQualified {
+		return quoteCatalogIdentifier(r.database) + "." + name
+	}
+	if foldCatalogIdentifier(r.database) == foldCatalogIdentifier(schema) {
+		return quoteCatalogIdentifier(schema) + "." + name
+	}
+	return name
+}
+
+func (r catalogRelation) args() []any {
+	return []any{r.database, r.schemaOID, r.oid}
+}
+
+func (s *Session) catalogQuery(ctx context.Context, sql string, args ...any) (driver.Rows, error) {
+	values := make([]driver.NamedValue, len(args))
+	for index, value := range args {
+		values[index] = driver.NamedValue{Ordinal: index + 1, Value: value}
+	}
+	return s.conn.QueryContext(ctx, sql, values)
+}
+
+func (s *Session) lookupCatalogRelation(ctx context.Context, request protocol.CatalogRequest) (catalogRelation, error) {
+	rows, err := s.catalogQuery(ctx, visibleCatalogRelations+`
+		SELECT database_name, schema_oid, oid, kind, sql, has_primary_key
+		FROM visible_relations WHERE schema_name = ? AND name = ? AND (? = '' OR kind = ?) LIMIT 2`,
+		request.Schema, request.Object, request.ObjectKind, request.ObjectKind)
+	if err != nil {
+		return catalogRelation{}, err
+	}
+	defer rows.Close()
+	values := make([]driver.Value, 6)
+	if err = rows.Next(values); err != nil {
+		return catalogRelation{}, err
+	}
+	r := catalogRelation{
+		database: values[0].(string), schemaOID: values[1].(int64), oid: values[2].(int64),
+		kind: values[3].(string), primaryKey: values[5].(bool),
+	}
+	if definition, ok := values[4].(string); ok {
+		r.definition = &definition
+	}
+	if err := rows.Next(values); err == nil {
+		return catalogRelation{}, errors.New("Ambiguous DuckDB catalog relation.")
+	} else if !errors.Is(err, io.EOF) {
+		return catalogRelation{}, err
+	}
+	return r, nil
+}
+
+// Catalog handles the bounded read-only catalog operations for a native owner.
+func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Response {
+	if s.conn == nil || !s.sameFile() {
+		s.Close()
+		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed. Disconnect and explicitly reconnect before continuing.", false)
+	}
+	request := c.Catalog
+	if request == nil || !request.Valid() || request.Identity != "" || c.Export != nil || len(c.Parameters) != 0 ||
+		(request.ObjectKind != "" && request.ObjectKind != "table" && request.ObjectKind != "view") {
+		return s.failure(ctx, c, "validation", "Invalid DuckDB catalog request.", false)
+	}
+	if request.Cursor != "" || len(request.Sort) != 0 || len(request.Filters) != 0 || request.FilterExpression != nil || request.RelationshipScope != nil {
+		return s.failure(ctx, c, "capability", "DuckDB browsing uses its default order without filters or cursors.", false)
+	}
+	if ctx.Err() != nil {
+		return s.failure(ctx, c, "cancelled", "DuckDB catalog inspection was cancelled.", false)
+	}
+	result, err := s.catalog(ctx, c, *request)
+	if s.conn != nil && !s.sameFile() {
+		s.Close()
+		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed during catalog inspection.", true)
+	}
+	if err != nil {
+		if errors.Is(err, errDuckDBCatalogLimit) {
+			return s.failure(ctx, c, "result", errDuckDBCatalogLimit.Error(), true)
+		}
+		return s.failure(ctx, c, "catalog", "The DuckDB catalog object is unavailable or could not be inspected.", true)
+	}
+	return result
+}
+
+func (s *Session) catalog(ctx context.Context, c protocol.Command, request protocol.CatalogRequest) (protocol.Response, error) {
+	switch request.Kind {
+	case "schemas":
+		return s.readCatalog(ctx, c, visibleCatalogSchemas+`
+			SELECT schema_name AS name, 'schema' AS kind FROM visible_schemas ORDER BY schema_name LIMIT 1001`)
+	case "objects":
+		return s.readCatalog(ctx, c, visibleCatalogRelations+catalogObjectList+
+			` WHERE schema_name = ? AND kind = ? ORDER BY name LIMIT 1001`, request.Schema, request.ObjectKind)
+	case "search":
+		return s.readCatalog(ctx, c, visibleCatalogRelations+catalogObjectList+`
+			WHERE system.main.instr(system.main.lower(name), system.main.lower(?)) > 0 AND (? = '' OR schema_name = ?)
+			ORDER BY schema_name, name, kind LIMIT 1001`, request.Search, request.Schema, request.Schema)
+	case "columns", "keys", "foreignKeys", "definition", "name", "select", "browse":
+		return s.relationCatalog(ctx, c, request)
+	default:
+		return s.failure(ctx, c, "capability", "This DuckDB catalog operation is unavailable.", false), nil
+	}
+}
+
+func (s *Session) relationCatalog(ctx context.Context, c protocol.Command, request protocol.CatalogRequest) (protocol.Response, error) {
+	relation, err := s.lookupCatalogRelation(ctx, request)
+	if err != nil {
+		return protocol.Response{}, err
+	}
+	switch request.Kind {
+	case "columns":
+		return s.readCatalog(ctx, c, catalogColumns, relation.args()...)
+	case "keys":
+		return s.readCatalog(ctx, c, catalogKeys, relation.args()...)
+	case "foreignKeys":
+		return s.readCatalog(ctx, c, catalogForeignKeys, relation.args()...)
+	case "definition":
+		return catalogRecord(c, []string{"name", "definition"}, &request.Object, relation.definition)
+	case "name":
+		name := relation.name(request.Schema, request.Object, false)
+		return catalogRecord(c, []string{"name"}, &name)
+	case "select":
+		name := relation.name(request.Schema, request.Object, false)
+		sql := "SELECT * FROM " + name + " LIMIT 200"
+		return catalogRecord(c, []string{"sql", "name"}, &sql, &name)
+	default:
+		return s.browseCatalog(ctx, c, request, relation)
+	}
+}
+
+func catalogReply(c protocol.Command, names []string) protocol.Response {
+	result := protocol.Response{Type: "query.result", RequestID: c.RequestID, QueryID: c.QueryID, SessionID: c.SessionID,
+		Connected: true, TransactionStatus: "idle", CommandTag: "SELECT", Rows: [][]*string{},
+		Columns: make([]protocol.Column, 0, len(names))}
+	for index, name := range names {
+		result.Columns = append(result.Columns, protocol.Column{Index: index, Name: name, Engine: "duckdb", NativeType: "VARCHAR"})
+	}
+	return result
+}
+
+func catalogRecord(c protocol.Command, names []string, values ...*string) (protocol.Response, error) {
+	result := catalogReply(c, names)
+	for _, value := range values {
+		if value != nil && (len(*value) > 256<<10 || !utf8.ValidString(*value)) {
+			return protocol.Response{}, errDuckDBCatalogLimit
+		}
+	}
+	result.Rows = append(result.Rows, values)
+	result.RowCount, result.DisplayedRowCount = 1, 1
+	return result, nil
+}
+
+func (s *Session) readCatalog(ctx context.Context, c protocol.Command, sql string, args ...any) (protocol.Response, error) {
+	rows, err := s.catalogQuery(ctx, sql, args...)
+	if err != nil {
+		return protocol.Response{}, err
+	}
+	defer rows.Close()
+	names := rows.Columns()
+	result := catalogReply(c, names)
+	values := make([]driver.Value, len(names))
+	bytes := 0
+	for {
+		err := rows.Next(values)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return protocol.Response{}, err
+		}
+		if len(result.Rows) == 1000 {
+			return protocol.Response{}, errDuckDBCatalogLimit
+		}
+		row := make([]*string, len(names))
+		for index, value := range values {
+			if value == nil {
+				continue
+			}
+			text, ok := value.(string)
+			if !ok || len(text) > 256<<10 || !utf8.ValidString(text) || bytes+len(text) > 1<<20 {
+				return protocol.Response{}, errDuckDBCatalogLimit
+			}
+			bytes += len(text)
+			row[index] = &text
+		}
+		result.Rows = append(result.Rows, row)
+	}
+	result.RowCount, result.DisplayedRowCount = int64(len(result.Rows)), len(result.Rows)
+	return result, nil
+}
+
+func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request protocol.CatalogRequest, relation catalogRelation) (protocol.Response, error) {
+	if request.Page != 0 && (relation.kind != "table" || !relation.primaryKey) {
+		return s.failure(ctx, c, "capability", "DuckDB views and tables without a primary key support only the first page.", false), nil
+	}
+	sql := "SELECT * FROM " + relation.name(request.Schema, request.Object, true)
+	if relation.primaryKey {
+		order, err := s.catalogPrimaryKeyOrder(ctx, relation)
+		if err != nil {
+			return protocol.Response{}, err
+		}
+		sql += " ORDER BY " + strings.Join(order, ", ")
+	}
+	sql += " LIMIT 200"
+	if request.Page > 0 {
+		sql += " OFFSET " + strconv.Itoa(request.Page*catalogPageSize)
+	}
+	c.Type, c.SQL, c.Catalog, c.Stream = "execute", sql, nil, false
+	result := s.Execute(ctx, c)
+	if result.Type == "query.result" {
+		result.SQL = sql
+	}
+	return result, nil
+}
+
+func (s *Session) catalogPrimaryKeyOrder(ctx context.Context, relation catalogRelation) ([]string, error) {
+	rows, err := s.catalogQuery(ctx, catalogColumns, relation.args()...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var order [1000]string
+	values := make([]driver.Value, len(rows.Columns()))
+	count := 0
+	for columns := 0; ; columns++ {
+		if err := rows.Next(values); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, err
+		}
+		if columns == len(order) {
+			return nil, errDuckDBCatalogLimit
+		}
+		position, err := strconv.Atoi(values[5].(string))
+		if err != nil || position < 0 || position > len(order) {
+			return nil, errDuckDBCatalogLimit
+		}
+		if position == 0 {
+			continue
+		}
+		if order[position-1] != "" || values[2] != "false" {
+			return nil, errors.New("Invalid DuckDB primary key ordering.")
+		}
+		column := quoteCatalogIdentifier(values[0].(string))
+		if values[1] == "VARCHAR" {
+			// An index can contain binary-distinct strings that compare equal
+			// under the column's collation. Sorting UTF-8 bytes breaks the tie.
+			column += ` COLLATE "binary"`
+		}
+		order[position-1] = column
+		count++
+	}
+	for _, column := range order[:count] {
+		if column == "" {
+			return nil, errors.New("Incomplete DuckDB primary key ordering.")
+		}
+	}
+	if count == 0 {
+		return nil, errors.New("Missing DuckDB primary key ordering.")
+	}
+	return order[:count], nil
+}

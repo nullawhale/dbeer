@@ -1971,11 +1971,28 @@ final class ApplicationWorkspace: ObservableObject {
                     document.page = 0
                     document.tableNextCursor = nil
                 }
+                if runtime.engine == .duckdb {
+                    guard runtime.capabilities.contains(DuckDBCatalogAdmission.browseCapability),
+                          DuckDBCatalogAdmission.allowsConfiguration(document.browseConfiguration) else {
+                        document.localError = "This helper cannot load the saved DuckDB table view. Use an unfiltered, unsorted view with DuckDB browsing support."
+                        return
+                    }
+                }
                 let metadata: [[String: String]]
                 do {
                     let structure = try await catalog(CatalogRequest(kind: "columns", schema: table.schema,
                         object: table.name, objectKind: table.kind), profileID: profileID)
                     metadata = structure.catalogRecords
+                    if runtime.engine == .duckdb {
+                        guard !metadata.isEmpty, structure.truncated != true, (structure.displayNotice ?? "").isEmpty else {
+                            document.localError = "DuckDB column metadata is incomplete."
+                            return
+                        }
+                        guard document.page == 0 || DuckDBCatalogAdmission.hasStablePageOrder(table, columns: metadata) else {
+                            document.localError = "Only the first page is available for this DuckDB table or view."
+                            return
+                        }
+                    }
                 } catch {
                     document.localError = error.localizedDescription
                     return
@@ -1983,6 +2000,10 @@ final class ApplicationWorkspace: ObservableObject {
                 guard canStartOperation(document, forNavigating: forNavigating), !document.stopRequested else { return }
                 let historyProfile = SQLHistoryProfile(profile, currentKeyspace: runtime.currentKeyspace)
                 let configuration = document.browseConfiguration
+                if runtime.engine == .duckdb, !DuckDBCatalogAdmission.allowsConfiguration(configuration) {
+                    document.localError = "DuckDB table filters and custom sorting are unavailable."
+                    return
+                }
                 if let scope = configuration.relationshipScope,
                    runtime.engine != .sqlite || !runtime.capabilities.contains(SQLiteRelationshipScope.capability) || !scope.matches(table) {
                     document.localError = "This helper cannot apply the saved relationship restriction. Update the helper or remove the restriction explicitly."
@@ -3726,8 +3747,20 @@ final class ApplicationWorkspace: ObservableObject {
         scheduleSave()
     }
 
+    func canReadCatalog(_ profileID: UUID) -> Bool {
+        guard let profile = library.savedConnections.first(where: { $0.id == profileID }), profile.engine == .duckdb else { return true }
+        guard let service = services[profileID], service.connectionState == .connected,
+              service.duckdb == profile.duckdb else { return false }
+        return service.capabilities.contains(DuckDBCatalogAdmission.catalogCapability)
+    }
+
+    func canBrowseCatalogData(_ profileID: UUID) -> Bool {
+        guard library.savedConnections.first(where: { $0.id == profileID })?.engine == .duckdb else { return true }
+        return canReadCatalog(profileID) && services[profileID]?.capabilities.contains(DuckDBCatalogAdmission.browseCapability) == true
+    }
+
     func loadSchemas(_ profileID: UUID, refresh: Bool = false) async {
-        guard library.savedConnections.first(where: { $0.id == profileID })?.engine != .duckdb,
+        guard canReadCatalog(profileID),
               refresh || catalogRoots[profileID] == nil else { return }
         if refresh {
             structureEditor?.invalidate()
@@ -3743,7 +3776,8 @@ final class ApplicationWorkspace: ObservableObject {
                 return CatalogNode(profileID: profileID, name: name, kind: .schema, schema: name,
                     engine: library.savedConnections.first { $0.id == profileID }?.engine)
             }
-            catalogErrors[profileID] = nil
+            catalogErrors[profileID] = services[profileID]?.engine == .duckdb && result.truncated == true
+                ? "Only part of this DuckDB schema list was returned." : nil
             if refresh {
                 await loadCompletionCatalog(profileID, refresh: true)
                 if library.savedConnections.first(where: { $0.id == profileID })?.engine == .sqlite,
@@ -3809,6 +3843,7 @@ final class ApplicationWorkspace: ObservableObject {
             var groups = engine == .cassandra ? [("Tables", "table"), ("Materialized Views", "view"), ("User-defined Types", "type")] :
                 [("Tables", "table"), ("Views", "view"), ("Functions", "function"), ("Procedures", "procedure"), ("Triggers", "trigger")]
             if engine == .mongodb { groups = [("Collections", "table"), ("Views", "view")] }
+            if engine == .duckdb { groups = [("Tables", "table"), ("Views", "view")] }
             if engine == .mariadb { groups += [("Sequences", "sequence")] }
             if engine == .postgresql { groups += [("Enums", "enum"), ("User-defined Types", "type")] }
             node.children = groups.map { title, kind in
@@ -3822,8 +3857,12 @@ final class ApplicationWorkspace: ObservableObject {
                 await inspectPostgresType(node)
                 return
             }
-            let groups = engine == .mongodb ? [("Sampled Fields", "columns"), ("Indexes", "indexes")] : node.objectKind == "type" ? [("Columns", "columns")] : engine == .cassandra ? [("Columns", "columns"), ("Keys", "keys"), ("Indexes", "indexes")] :
+            var groups = engine == .mongodb ? [("Sampled Fields", "columns"), ("Indexes", "indexes")] : node.objectKind == "type" ? [("Columns", "columns")] : engine == .cassandra ? [("Columns", "columns"), ("Keys", "keys"), ("Indexes", "indexes")] :
                 [("Columns", "columns"), ("Keys", "keys"), ("Indexes", "indexes"), ("Constraints", "constraints"), ("Triggers", "triggers")]
+            if engine == .duckdb {
+                groups = [("Columns", "columns")]
+                if node.objectKind == "table" { groups += [("Keys", "keys"), ("Foreign Keys", "foreignKeys")] }
+            }
             node.children = groups.map { title, kind in
                 CatalogNode(profileID: node.profileID, name: title, kind: .detailGroup, schema: node.schema,
                     object: node.name, objectKind: kind, engine: engine, parentObjectKind: node.objectKind)
@@ -3854,6 +3893,19 @@ final class ApplicationWorkspace: ObservableObject {
                 }
                 if result.truncated == true { node.error = "Only part of this catalog group was returned. Refresh to check for more objects." }
                 return
+            }
+            let nodeEngine = library.savedConnections.first { $0.id == node.profileID }?.engine
+            if nodeEngine == .duckdb && node.objectKind == "foreignKeys" {
+                node.children = try TableForeignKey.parse(result).map { key in
+                    CatalogNode(profileID: node.profileID, name: key.name, kind: .detail, schema: node.schema,
+                        object: node.object, objectKind: "foreignKeys", identity: key.id,
+                        detail: key.target.schema + "." + key.target.name + " · " +
+                            key.columns.map { $0.source + " → " + $0.target }.joined(separator: ", "), engine: .duckdb)
+                }
+                return
+            }
+            if nodeEngine == .duckdb && result.truncated == true {
+                node.error = "Only part of this DuckDB catalog group was returned."
             }
             node.children = result.catalogRecords.enumerated().compactMap { index, record in
                 guard let name = record["name"] else { return nil }
@@ -3914,6 +3966,12 @@ final class ApplicationWorkspace: ObservableObject {
         do {
             let result = try await catalog(CatalogRequest(kind: "select", schema: node.schema,
                 object: node.name, objectKind: node.objectKind), profileID: node.profileID)
+            if profile?.engine == .duckdb {
+                guard let text = DuckDBCatalogAdmission.generatedText(kind: "select", schema: node.schema, object: node.name, reply: result) else {
+                    throw CatalogFailure(message: "The helper did not return the expected DuckDB SELECT.")
+                }
+                return text
+            }
             return result.catalogRecords.first?["sql"]
         } catch { reportError(error.localizedDescription, connection: profile); return nil }
     }
@@ -3936,6 +3994,12 @@ final class ApplicationWorkspace: ObservableObject {
             let identity = ["function", "procedure", "trigger"].contains(node.objectKind) ? node.identity : nil
             let result = try await catalog(CatalogRequest(kind: "name", schema: node.schema,
                 object: node.name, objectKind: node.objectKind, identity: identity), profileID: node.profileID)
+            if profile?.engine == .duckdb {
+                guard let text = DuckDBCatalogAdmission.generatedText(kind: "name", schema: node.schema, object: node.name, reply: result) else {
+                    throw CatalogFailure(message: "The helper did not return the expected DuckDB object name.")
+                }
+                return text
+            }
             return result.catalogRecords.first?["name"]
         } catch { reportError(error.localizedDescription, connection: profile); return nil }
     }
@@ -3950,7 +4014,7 @@ final class ApplicationWorkspace: ObservableObject {
     @discardableResult
     func openData(_ node: CatalogNode, inNewTab: Bool = false, in pane: WorkspacePaneID? = nil) async -> SQLDocument? {
         guard shutdownTask == nil, !isClosing, !disconnectingProfiles.contains(node.profileID),
-              ["table", "view"].contains(node.objectKind) else { return nil }
+              ["table", "view"].contains(node.objectKind), canBrowseCatalogData(node.profileID) else { return nil }
         let reference = TableReference(schema: node.schema, name: node.name, kind: node.objectKind)
         if !inNewTab, let existing = documents.first(where: { $0.profileID == node.profileID && $0.table == reference }) {
             selectedDocumentID = existing.id
@@ -4289,7 +4353,7 @@ final class ApplicationWorkspace: ObservableObject {
         let term = catalogSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         catalogSearchResults = [:]
         guard !term.isEmpty else { return }
-        for profileID in services.keys.sorted(by: { $0.uuidString < $1.uuidString }) where services[profileID]?.engine != .duckdb {
+        for profileID in services.keys.sorted(by: { $0.uuidString < $1.uuidString }) where canReadCatalog(profileID) {
             guard !Task.isCancelled, catalogSearch.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
             let isPostgres = library.savedConnections.first(where: { $0.id == profileID })?.engine == .postgresql
             let typeOrigin = isPostgres ? currentPostgresTypeCatalogOrigin(profileID: profileID) : nil
@@ -4345,6 +4409,7 @@ final class ApplicationWorkspace: ObservableObject {
         guard let sessionID = services[profileID]?.sessionId else {
             throw CatalogFailure(message: services[profileID]?.errorMessage ?? "Connect to this profile before browsing objects.")
         }
+        guard canReadCatalog(profileID) else { throw CatalogFailure(message: "DuckDB catalog support is unavailable on this connection.") }
         let previous = catalogRequests[profileID]?.task
         let requestID = UUID()
         let task = Task { @MainActor in
@@ -4374,12 +4439,12 @@ final class ApplicationWorkspace: ObservableObject {
         let reply = try await withTaskCancellationHandler {
             try await task.value
         } onCancel: { task.cancel() }
-        guard services[profileID]?.sessionId == sessionID else {
+        guard services[profileID]?.sessionId == sessionID, canReadCatalog(profileID) else {
             throw CatalogFailure(message: "The profile was disconnected while loading this branch.")
         }
         if request.kind == "columns", reply.truncated == true || !(reply.displayNotice ?? "").isEmpty {
             completionCatalog.remove(profileID: profileID)
-        } else if request.kind != "completion" {
+        } else if request.kind != "completion", services[profileID]?.engine != .duckdb {
             completionCatalog.record(reply.catalogRecords, request: request, profileID: profileID)
         }
         return reply

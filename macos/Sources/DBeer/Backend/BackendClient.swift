@@ -5,6 +5,7 @@ import Foundation
 /// Keep this distinct from a malformed or oversized reply from the helper.
 enum BackendRequestError: LocalizedError, Sendable, Equatable {
     case cancelledBeforeDispatch, invalidCommand, duplicateRequest, frameTooLarge, encodingFailed, unsupportedSSHConfiguration, unsupportedPasswordCommand, unsupportedQueryParameters, unsupportedTableImport, unsupportedSessionMonitor, unsupportedDuckDB
+    case unsupportedDuckDBCreation
 
     var errorDescription: String? {
         let explanation: String
@@ -19,6 +20,7 @@ enum BackendRequestError: LocalizedError, Sendable, Equatable {
         case .unsupportedQueryParameters: explanation = "This helper does not support query parameters. Rebuild the matching app and helper."
         case .unsupportedTableImport: explanation = "This helper does not support table import. Rebuild the matching app and helper."
         case .unsupportedDuckDB: explanation = "This helper does not support local read-only DuckDB connections."
+        case .unsupportedDuckDBCreation: explanation = "This helper does not support creating local DuckDB files."
         case .unsupportedSessionMonitor: explanation = "This helper does not support the session monitor. Rebuild the matching app and helper."
         }
         return explanation + " The command was not sent."
@@ -94,7 +96,9 @@ actor BackendClient {
     private var exit: Exit?
     private var exitWaiters: [CheckedContinuation<Exit, Never>] = []
     private var ready = false
+    private var duckDBCreateSupported = false
     private var duckDBReadOnlySupported = false
+    private var duckDBCatalogCapabilities: Set<String> = []
     private var capturedExportSupported = false
     private var sshTunnelsSupported = false
     private var sshConfigurationSupported = false
@@ -1471,7 +1475,21 @@ actor BackendClient {
                   command.operations == nil, command.authorization == nil, command.sequence == nil,
                   command.sshTrust == nil, command.insert == nil else { throw BackendRequestError.invalidCommand }
         } else if command.comparison != nil { throw BackendRequestError.invalidCommand }
-        if let connection = command.connection, connection.engine == .duckdb || connection.duckdb != nil {
+        if let session = command.sessionId, sessionEngines[session] == .duckdb,
+           command.type == "catalog" || command.type.hasPrefix("catalog.") {
+            guard command.type == "catalog", let request = command.catalog,
+                  DuckDBCatalogAdmission.admits(request, capabilities: sessionCapabilities[session] ?? []) else {
+                throw BackendRequestError.invalidCommand
+            }
+        }
+        if command.type == "duckdb.create" {
+            guard let connection = command.connection, connection.engine == .duckdb, connection.hasValidNativeFields,
+                  command == BackendCommand(type: command.type, requestId: command.requestId, connection: connection) else {
+                throw BackendRequestError.invalidCommand
+            }
+            guard duckDBCreateSupported else { throw BackendRequestError.unsupportedDuckDBCreation }
+            if Task.isCancelled { throw BackendRequestError.cancelledBeforeDispatch }
+        } else if let connection = command.connection, connection.engine == .duckdb || connection.duckdb != nil {
             guard command.type == "connect", connection.engine == .duckdb, connection.hasValidNativeFields else {
                 throw BackendRequestError.invalidCommand
             }
@@ -1638,10 +1656,13 @@ actor BackendClient {
             fail(BackendTransportError(.invalidMessage))
             return
         }
-        if command.type == "connect", reply.type == "connect.result", reply.engine == .duckdb,
-           reply.capabilities?.contains(duckDBReadOnlyCapability) != true {
-            fail(BackendTransportError(.invalidMessage))
-            return
+        if command.type == "connect", reply.type == "connect.result", reply.engine == .duckdb {
+            let capabilities = Set(reply.capabilities ?? [])
+            guard capabilities.contains(duckDBReadOnlyCapability),
+                  capabilities.intersection(DuckDBCatalogAdmission.capabilities).isSubset(of: duckDBCatalogCapabilities) else {
+                fail(BackendTransportError(.invalidMessage))
+                return
+            }
         }
         if reply.type == "query.started", (["execute", "command.execute", "explain.run", "monitor.snapshot", "monitor.schema", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply"].contains(command.type) || command.type.hasPrefix("structure.") || command.type.hasPrefix("import.") || command.type.hasPrefix("tuning.")), !request.started {
             request.started = true
@@ -1667,6 +1688,10 @@ actor BackendClient {
             return
         }
         guard reply.type == command.terminalType || reply.type == "error" else {
+            fail(BackendTransportError(.invalidMessage))
+            return
+        }
+        if command.type == "duckdb.create", reply.type == "error", !reply.validDuckDBCreationTerminal {
             fail(BackendTransportError(.invalidMessage))
             return
         }
@@ -1811,7 +1836,9 @@ actor BackendClient {
         // The original frame has already validated optional product metadata.
         // Native SwiftUI helpers remain compatible without GPUI product pairing.
         if reply.type == "hello.ack" {
+            duckDBCreateSupported = reply.capabilities?.contains(duckDBCreateCapability) == true
             duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
+            duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.capabilities)
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
             sshTunnelsSupported = reply.capabilities?.contains("sshTunnelsV1") == true
             sshConfigurationSupported = reply.capabilities?.contains("sshConfigV1") == true
@@ -3387,7 +3414,7 @@ actor BackendClient {
         pending.removeAll()
         for request in requests {
             var contextualError = error
-            contextualError.outcomeUnknown = ["execute", "command.execute", "explain.run", "catalog", "changes.apply", "structure.apply", "structure.migration.apply", "structure.physical.apply", "import.apply", "transfer.apply", "dbtools.start"].contains(request.command.type)
+            contextualError.outcomeUnknown = ["execute", "command.execute", "explain.run", "catalog", "changes.apply", "structure.apply", "structure.migration.apply", "structure.physical.apply", "import.apply", "transfer.apply", "dbtools.start", "duckdb.create"].contains(request.command.type)
             request.continuation.resume(throwing: contextualError)
         }
     }

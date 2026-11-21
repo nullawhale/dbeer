@@ -113,6 +113,18 @@ func (manager *Manager) forgetPending(command protocol.Command) {
 	manager.controlMu.Unlock()
 }
 
+func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) bool {
+	switch command.Type {
+	case "execute", "operation.assess", "cancel", "disconnect":
+		return true
+	case "catalog":
+		_, ok := physical.(adapter.DuckDBCatalogSession)
+		return ok && command.Catalog != nil
+	default:
+		return false
+	}
+}
+
 // Routing rejections happen before the adapter receives the submitted SQL.
 // Keep them distinct from terminal failures of dispatched database commands.
 func rejectedCommand(command protocol.Command, category, message string) protocol.Response {
@@ -624,6 +636,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if engine == "duckdb" {
+						if _, ok := physical.(adapter.DuckDBCatalogSession); ok {
+							response.Capabilities = append(response.Capabilities, "catalog", protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability)
+						}
 						outgoing = append(outgoing, response)
 						continue
 					}
@@ -712,11 +727,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			default:
 			}
-			if engine == "duckdb" && command.Type != "execute" && command.Type != "operation.assess" &&
-				command.Type != "cancel" && command.Type != "disconnect" {
+			if engine == "duckdb" && !duckDBAllowsCommand(physical, command) {
 				owner.manager.forgetPending(command)
 				owner.invalidateGrant()
-				response := rejectedCommand(command, "capability", "This DuckDB connection supports read-only SQL execution.")
+				response := rejectedCommand(command, "capability", "This operation is unavailable for the selected read-only DuckDB file.")
 				response.Connected, response.TransactionStatus = physical != nil, txStatus
 				outgoing = append(outgoing, response)
 				continue

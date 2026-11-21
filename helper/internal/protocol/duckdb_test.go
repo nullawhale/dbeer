@@ -48,3 +48,25 @@ func TestDuckDBConnectAcceptsOnlyOrdinaryLocalFile(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDBCreateRequiresExactLocalDestination(t *testing.T) {
+	const settings = `"connection":{"engine":"duckdb","host":"","port":0,"database":"","user":"","password":"","sslMode":"disable","duckdb":{"path":"/synthetic/new.duckdb"}}`
+	frame := func(fields string) []byte {
+		return []byte(`{"type":"duckdb.create","requestId":"create",` + fields + `}`)
+	}
+	command, err := ParseCommand(frame(settings))
+	if err != nil || command.Connection == nil || command.Connection.DuckDB == nil || command.Connection.DuckDB.Path != "/synthetic/new.duckdb" {
+		t.Fatal("explicit creation did not retain the selected local path")
+	}
+	for _, bad := range []string{
+		strings.Replace(settings, `"duckdb"`, `"sqlite"`, 1),
+		strings.Replace(settings, `"/synthetic/new.duckdb"`, `"relative.duckdb"`, 1),
+		strings.Replace(settings, `"user":""`, `"user":"remote"`, 1),
+		settings + `,"sessionId":"owner"`,
+		settings + `,"sql":"SELECT 1"`,
+	} {
+		if _, err := ParseCommand(frame(bad)); err == nil {
+			t.Fatal("DuckDB creation accepted an unsupported connection or operation")
+		}
+	}
+}

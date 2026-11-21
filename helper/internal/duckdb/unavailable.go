@@ -11,6 +11,10 @@ import (
 
 func Available() bool { return false }
 
+func Create(context.Context, string) error {
+	return &adapter.ConnectionError{Category: "capability", Message: "DuckDB is unavailable in this helper build."}
+}
+
 func Open(context.Context, protocol.Connection) (adapter.Session, error) {
 	return nil, &adapter.ConnectionError{Category: "capability", Message: "DuckDB is unavailable in this helper build."}
 }

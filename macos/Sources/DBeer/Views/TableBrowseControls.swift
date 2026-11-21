@@ -441,9 +441,21 @@ enum TableBrowseNavigation {
             document.grid?.outcomeUnknown != true
     }
 
+    static func supportsCustomConfiguration(document: SQLDocument, workspace: ApplicationWorkspace) -> Bool {
+        let engine = document.runtime?.engine ?? workspace.library.savedConnections.first { $0.id == document.profileID }?.engine
+        return engine != .duckdb
+    }
+
+    static func supportsMorePages(document: SQLDocument) -> Bool {
+        guard document.runtime?.engine == .duckdb else { return true }
+        guard let table = document.table else { return false }
+        return DuckDBCatalogAdmission.hasStablePageOrder(table, columns: document.tableColumns)
+    }
+
     @discardableResult
     static func nextPage(document: SQLDocument, workspace: ApplicationWorkspace) -> Task<Void, Never>? {
-        guard isEnabled(document: document, workspace: workspace), !document.hasPendingBrowseChanges else { return nil }
+        guard isEnabled(document: document, workspace: workspace), !document.hasPendingBrowseChanges,
+              supportsMorePages(document: document) else { return nil }
         if document.runtime?.usesCursorPagination == true {
             guard let cursor = document.tableNextCursor else { return nil }
             document.tableCursor = cursor
@@ -462,7 +474,8 @@ enum TableBrowseNavigation {
     }
 
     static func updateDraftSort(column: String, document: SQLDocument, workspace: ApplicationWorkspace) {
-        guard document.table != nil, isEnabled(document: document, workspace: workspace), validBrowseName(column) else { return }
+        guard document.table != nil, isEnabled(document: document, workspace: workspace),
+              supportsCustomConfiguration(document: document, workspace: workspace), validBrowseName(column) else { return }
         var draft = document.browseDraftConfiguration
         if let index = draft.sort.firstIndex(where: { $0.column == column }) {
             if draft.sort[index].direction == "asc" { draft.sort[index].direction = "desc" }
@@ -486,6 +499,10 @@ enum TableBrowseNavigation {
                                 workspace: ApplicationWorkspace) -> String? {
         guard configuration.isValid else {
             return "Choose valid conditions and unique sort columns. Use at most 32 conditions, 4 levels and 32 sort columns."
+        }
+        if !supportsCustomConfiguration(document: document, workspace: workspace),
+           !DuckDBCatalogAdmission.allowsConfiguration(configuration) {
+            return "DuckDB table filters and custom sorting are unavailable."
         }
         if let scope = configuration.relationshipScope {
             guard document.runtime?.engine == .sqlite, document.runtime?.capabilities.contains(SQLiteRelationshipScope.capability) == true,

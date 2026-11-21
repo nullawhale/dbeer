@@ -6,10 +6,11 @@ import Foundation
 @MainActor
 final class ConnectionTester: ObservableObject {
     enum State: Equatable {
-        case idle, testing, cancelling, succeeded, cancelled, failed(String)
+        case idle, testing, cancelling, succeeded, cancelled, failed(String), outcomeUnknown
     }
 
     @Published private(set) var state: State = .idle
+    private(set) var isCreatingDuckDB = false
     private let helperFactory: () -> BackendClient
     private var client: BackendClient?
     private var sshProfileId: String?
@@ -35,6 +36,7 @@ final class ConnectionTester: ObservableObject {
 
     func test(_ settings: ConnectionSettings) async {
         guard !isTesting else { return }
+        isCreatingDuckDB = false
         guard settings.hasValidNativeFields else {
             state = .failed("Enter valid connection settings before testing.")
             return
@@ -71,6 +73,7 @@ final class ConnectionTester: ObservableObject {
 
     func createDatabase(_ settings: ConnectionSettings) async {
         guard !isTesting, settings.engine == .sqlite, settings.hasValidNativeFields else { return }
+        isCreatingDuckDB = false
         cancellationRequested = false
         state = .testing
         let client = helperFactory()
@@ -86,6 +89,49 @@ final class ConnectionTester: ObservableObject {
         _ = await client.shutdown()
         self.client = nil
         state = cancellationRequested || Task.isCancelled ? .cancelled : outcome
+    }
+
+    /// Only an acknowledged creation can replace the editor's current selection.
+    func createDuckDBDatabase(at path: String) async -> String? {
+        guard !isTesting else { return nil }
+        isCreatingDuckDB = true
+        let settings = ConnectionSettings(host: "", port: 0, database: "", user: "", password: "",
+                                          sslMode: "disable", engine: .duckdb,
+                                          policy: .init(readOnly: true), duckdb: .init(path: path))
+        guard settings.hasValidNativeFields else {
+            state = .failed("Choose a valid local path for the new DuckDB file.")
+            return nil
+        }
+        guard !Task.isCancelled else {
+            state = .cancelled
+            return nil
+        }
+        cancellationRequested = false
+        state = .testing
+        let client = helperFactory()
+        self.client = client
+        let outcome: State
+        do {
+            try await client.start()
+            try checkCancellation()
+            _ = try await client.request(.duckDBCreate(settings))
+            outcome = .succeeded
+        } catch let error as BackendRemoteError {
+            if error.reply.outcomeUnknown == true { outcome = .outcomeUnknown }
+            else if error.reply.category == "cancelled" { outcome = .cancelled }
+            else { outcome = .failed(error.localizedDescription) }
+        } catch let error as BackendTransportError where error.outcomeUnknown {
+            outcome = .outcomeUnknown
+        } catch {
+            if error is CancellationError || (error as? BackendRequestError) == .cancelledBeforeDispatch ||
+                cancellationRequested || Task.isCancelled {
+                outcome = .cancelled
+            } else { outcome = .failed(error.localizedDescription) }
+        }
+        _ = await client.shutdown()
+        self.client = nil
+        state = outcome
+        return outcome == .succeeded ? path : nil
     }
 
     private func checkCancellation() throws {

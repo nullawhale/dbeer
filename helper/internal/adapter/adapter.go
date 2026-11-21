@@ -17,6 +17,12 @@ type Session interface {
 
 type OpenFunc func(context.Context, protocol.Connection) (Session, error)
 
+// DuckDBCatalogSession exposes the selected-file read-only catalog without
+// granting catalog batch, metadata capture or editing capabilities.
+type DuckDBCatalogSession interface {
+	Catalog(context.Context, protocol.Command) protocol.Response
+}
+
 // ResultSink receives every row once, before display truncation. Calls are
 // sequential; returning an error stops sink delivery but the adapter still
 // drains server completion so the SQL outcome remains authoritative.

@@ -22,7 +22,9 @@ Multiple profiles can run simultaneously. Each SQL tab gets its own connection o
 
 Development builds on Apple Silicon include DuckDB 2.0.0. In **New Connection**,
 choose DuckDB, then use **Choose File** to select an existing database on a local
-filesystem. Open a SQL tab and run one read query such as `SELECT * FROM my_table`.
+filesystem. **Create Database** creates an empty database at a new path, selects
+the file for the profile, and leaves the profile disconnected. Existing files
+are preserved. Open a SQL tab and run one read query such as `SELECT * FROM my_table`.
 Tabs use independent native connections to the same file. Stop interrupts execution
 on the selected tab. Preparing a complex statement can delay cancellation.
 Restored tabs stay disconnected. Profile exports contain the
@@ -34,8 +36,12 @@ fixed arrays, structs and unions. Cast JSON, temporal values, variable-length
 lists and maps to `VARCHAR` if you need to inspect them in this preview. The grid
 retains up to 1,000 rows within its result size limits. DuckDB runs with read-only
 file access, external data reads and extension loading disabled, and no disk
-spill. The preview accepts single read statements without parameters. Catalog
-navigation, data editing, backups and file creation are outside this preview.
+spill. The preview accepts single read statements without parameters. The
+catalog lists persistent tables and views in the selected database's root schemas.
+Inspect a relation to see column metadata, keys and its definition. The data
+grid displays up to 200 rows per page. Tables with an eligible primary key can
+open additional pages. Views and keyless tables display their first page.
+Data editing, custom browse filters and backups are outside this preview.
 
 Disconnect before moving or replacing an open file. Choose a regular file with
 one filesystem name. The native driver reserves `?` and `#` in connection strings,

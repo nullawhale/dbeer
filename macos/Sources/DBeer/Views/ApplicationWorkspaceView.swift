@@ -776,7 +776,8 @@ struct SQLDocumentPane: View {
                     .accessibilityLabel([.cassandra, .mongodb].contains(profile.engine) ? "Local readonly" : "Readonly")
                     .accessibilityIdentifier("documentReadOnly")
             }
-            if document.table != nil, document.grid != nil {
+            if document.table != nil, document.grid != nil,
+               TableBrowseNavigation.supportsCustomConfiguration(document: document, workspace: workspace) {
                 Button {
                     showingFilters.wrappedValue.toggle()
                 } label: {

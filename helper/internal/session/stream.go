@@ -420,6 +420,11 @@ func runExecution(ctx context.Context, physical adapter.Session, command protoco
 		failure.Connected, failure.TransactionStatus = true, physical.TransactionStatus()
 		return failure
 	}
+	if command.Type == "catalog" {
+		if catalog, ok := physical.(adapter.DuckDBCatalogSession); ok {
+			return catalog.Catalog(ctx, command)
+		}
+	}
 	if command.Type == "command.execute" {
 		return runNativeCommand(ctx, physical, command)
 	}

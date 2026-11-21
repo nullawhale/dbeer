@@ -358,17 +358,18 @@ func ParseCommand(frame []byte) (Command, error) {
 		if !required(fields, "protocolVersion") || json.Unmarshal(fields["protocolVersion"], &command.ProtocolVersion) != nil {
 			return command, failure
 		}
-	case "connect", "sqlite.create", "ssh.probe", "ssh.trust":
+	case "connect", "sqlite.create", "duckdb.create", "ssh.probe", "ssh.trust":
 		allowed["connection"] = true
 		connection, ok := parseConnection(fields["connection"])
 		if !ok {
 			return command, failure
 		}
-		if connection.DuckDB != nil && command.Type != "connect" {
+		if command.Type == "duckdb.create" && connection.DatabaseEngine() != "duckdb" ||
+			connection.DuckDB != nil && command.Type != "connect" && command.Type != "duckdb.create" {
 			return command, failure
 		}
 		command.Connection = &connection
-		if command.Type != "connect" && command.Type != "sqlite.create" && connection.SSH == nil {
+		if command.Type != "connect" && command.Type != "sqlite.create" && command.Type != "duckdb.create" && connection.SSH == nil {
 			return command, failure
 		}
 		if command.Type == "ssh.trust" {
@@ -1096,7 +1097,7 @@ func (response Response) MarshalJSON() ([]byte, error) {
 			capabilities = []string{}
 		}
 		fields["capabilities"] = capabilities
-	case "sqlite.create.result", "query.started", "disconnect.ack", "shutdown.ack":
+	case "sqlite.create.result", "duckdb.create.result", "query.started", "disconnect.ack", "shutdown.ack":
 	case "query.progress":
 		fields["resultIndex"], fields["rowCount"], fields["sequence"] = response.ResultIndex, response.RowCount, response.Sequence
 	case "query.chunk":

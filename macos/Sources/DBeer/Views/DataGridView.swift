@@ -165,12 +165,13 @@ struct DataGridView: View {
         view.onShowRowDetails = { showingRowDetails.wrappedValue = true }
         view.onToggleRowDetails = { showingRowDetails.wrappedValue.toggle() }
         view.sortOrders = document.browseDraftConfiguration.sort
-        if document.table != nil && canNavigate && grid.columns.first?.engine != .mongodb {
+        let customConfiguration = TableBrowseNavigation.supportsCustomConfiguration(document: document, workspace: workspace)
+        if document.table != nil && canNavigate && grid.columns.first?.engine != .mongodb && customConfiguration {
             view.onSortColumn = { index in
                 TableBrowseNavigation.sort(column: grid.columns[index].name, document: document, workspace: workspace)
             }
         }
-        if document.table != nil {
+        if document.table != nil && customConfiguration {
             view.onCellFilter = { request in
                 TableBrowseNavigation.addCellFilter(request, document: document, workspace: workspace, grid: grid)
             }
@@ -240,10 +241,13 @@ struct DataGridView: View {
                     .help("Previous page").accessibilityLabel("Previous page").accessibilityIdentifier("tablePreviousPage")
             }
             Text("Page \(document.page + 1)").font(.caption).monospacedDigit().fixedSize()
-                .help("200 rows per page").accessibilityIdentifier("tablePage")
+                .help(TableBrowseNavigation.supportsMorePages(document: document)
+                    ? "200 rows per page" : "Only the first 200 rows are available without a verified primary-key order.")
+                .accessibilityIdentifier("tablePage")
             ControlIconButton(systemName: "chevron.right") {
                 TableBrowseNavigation.nextPage(document: document, workspace: workspace)
-            }.disabled(!canNavigate || document.hasPendingBrowseChanges || (usesCursors ? document.tableNextCursor == nil : grid.rows.count < 200))
+            }.disabled(!canNavigate || document.hasPendingBrowseChanges || !TableBrowseNavigation.supportsMorePages(document: document) ||
+                (usesCursors ? document.tableNextCursor == nil : grid.rows.count < 200))
                 .help("Next page").accessibilityLabel("Next page").accessibilityIdentifier("tableNextPage")
         }
         .font(.callout).controlSize(.small).padding(.horizontal, 10).padding(.vertical, 7)

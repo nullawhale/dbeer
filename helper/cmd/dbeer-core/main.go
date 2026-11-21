@@ -249,7 +249,8 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 					response.Capabilities = append(response.Capabilities, "sshTunnelsV1", "sshConfigV1")
 				}
 				if duckdb.Available() {
-					response.Capabilities = append(response.Capabilities, protocol.DuckDBReadOnlyCapability)
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBReadOnlyCapability,
+						protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability, protocol.DuckDBCreateCapability)
 				}
 			}
 			if !emit(response) {
@@ -259,6 +260,33 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 		}
 		if !handshaken {
 			if !emit(protocol.ErrorResponse(command, "protocol", "A successful hello handshake is required.")) {
+				return
+			}
+			continue
+		}
+		if command.Type == "duckdb.create" {
+			response := protocol.Response{Type: "duckdb.create.result", RequestID: command.RequestID}
+			if !duckdb.Available() {
+				response = protocol.ErrorResponse(command, "capability", "DuckDB is unavailable in this helper build.")
+			} else if command.Connection == nil || command.Connection.DatabaseEngine() != "duckdb" || command.Connection.DuckDB == nil {
+				response = protocol.ErrorResponse(command, "validation", "DuckDB file settings are required.")
+			} else {
+				ctx, cancel := context.WithTimeout(controlContext, session.ConnectTimeout)
+				err := duckdb.Create(ctx, command.Connection.DuckDB.Path)
+				cancel()
+				if err != nil {
+					category, message := "connection", err.Error()
+					switch {
+					case errors.Is(err, context.Canceled):
+						category, message = "cancelled", "DuckDB file creation was cancelled before publication."
+					case errors.Is(err, context.DeadlineExceeded):
+						category, message = "timeout", "DuckDB file creation timed out before publication."
+					}
+					response = protocol.ErrorResponse(command, category, message)
+					response.OutcomeUnknown = errors.Is(err, duckdb.ErrCreateOutcomeUnknown)
+				}
+			}
+			if !emit(response) {
 				return
 			}
 			continue

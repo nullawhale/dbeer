@@ -6,7 +6,12 @@ import (
 	"unicode/utf8"
 )
 
-const DuckDBReadOnlyCapability = "duckdbReadOnlyV1"
+const (
+	DuckDBReadOnlyCapability = "duckdbReadOnlyV1"
+	DuckDBCatalogCapability  = "duckdbCatalogV1"
+	DuckDBBrowseCapability   = "duckdbBrowseV1"
+	DuckDBCreateCapability   = "duckdbCreateV1"
+)
 
 type DuckDBSettings struct {
 	Path string `json:"path"`
