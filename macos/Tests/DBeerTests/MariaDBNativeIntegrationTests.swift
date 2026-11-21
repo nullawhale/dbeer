@@ -62,6 +62,10 @@ import Testing
         try await exercise(reorderWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperNumericRebuildReviewsForceAndRetainsOriginalReceipt() async throws {
+        try await exercise(numericRebuildWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperReviewedTableRemovalRetainsOnlyTheOriginalReceipt() async throws {
         try await exercise(dropTableWorkflow: true)
     }
@@ -78,7 +82,7 @@ import Testing
         try await exercise(collationWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -163,9 +167,10 @@ import Testing
             } else if backfillWorkflow {
                 try await backfill(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_fill", setAcceptance: { accept = $0 }, confirmations: { confirmations })
-            } else if reorderWorkflow {
-                try await reorderNumeric(workspace, target: sql, profile: profile, schema: settings.database, table: table + "_reorder",
-                    setAcceptance: { accept = $0 }, confirmations: { confirmations })
+            } else if reorderWorkflow || numericRebuildWorkflow {
+                let suffix = numericRebuildWorkflow ? "_rebuild" : "_reorder"
+                try await reconstructNumeric(workspace, target: sql, profile: profile, schema: settings.database, table: table + suffix,
+                    setAcceptance: { accept = $0 }, confirmations: { confirmations }, rebuildOnly: numericRebuildWorkflow)
             } else if virtualExpressionWorkflow {
                 try await changeVirtualExpression(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_virtual",
                     setAcceptance: { accept = $0 }, confirmationCount: { confirmations.count })
@@ -545,8 +550,8 @@ import Testing
         await workspace.run(target, sql: "ROLLBACK")
     }
 
-    private func reorderNumeric(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
-                                setAcceptance: (Bool) -> Void, confirmations: () -> [OperationConfirmation]) async throws {
+    private func reconstructNumeric(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
+                                    setAcceptance: (Bool) -> Void, confirmations: () -> [OperationConfirmation], rebuildOnly: Bool) async throws {
         do {
             await workspace.run(target, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, a BIGINT UNSIGNED NOT NULL DEFAULT 18446744073709551615, b INT DEFAULT NULL COMMENT 'retained comment', c DECIMAL(40,12), secret SMALLINT DEFAULT -7 INVISIBLE, KEY retained (b,a)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC")
             try #require(target.runtime?.queryFailure == nil && target.localError == nil)
@@ -554,18 +559,39 @@ import Testing
             try #require(target.runtime?.queryFailure == nil)
             await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table"), create: false)
             let model = try #require(workspace.structureEditor)
-            try #require(model.mariaDBNumericReorderAvailable && !model.reconstructionAvailable)
+            let baseline = try #require(model.baseline)
+            try #require(!model.reconstructionAvailable)
             let original = ["id", "a", "b", "c", "secret"]
-            let reordered = ["id", "b", "a", "c", "secret"]
-            model.draft = .init(columns: [], allowDestructive: true, columnOrder: original)
-            #expect(!model.canPreview)
-            model.moveReconstructionColumn(at: 2, by: -1)
-            model.draft.allowDestructive = true
-            try #require(model.canPreview && model.draft.columnOrder == reordered)
+            let expectedOrder = rebuildOnly ? original : ["id", "b", "a", "c", "secret"]
+            let definition: [[String?]]?
+            if rebuildOnly {
+                try #require(model.mariaDBNumericRebuildAvailable)
+                await workspace.run(target, sql: "SHOW CREATE TABLE \(table)")
+                definition = try #require(target.runtime?.result?.rows)
+                model.draft = .init(columns: [], reconstruct: true)
+                #expect(!model.canPreview)
+                model.draft.allowDestructive = true
+                model.draft.columnOrder = original
+                #expect(!model.canPreview)
+                model.draft.columnOrder = nil
+            } else {
+                definition = nil
+                try #require(model.mariaDBNumericReorderAvailable)
+                model.draft = .init(columns: [], allowDestructive: true, columnOrder: original)
+                #expect(!model.canPreview)
+                model.moveReconstructionColumn(at: 2, by: -1)
+                model.draft.allowDestructive = true
+                #expect(model.draft.columnOrder == expectedOrder)
+            }
+            try #require(model.canPreview)
             let reviewCount = confirmations().count
             await model.preparePreview()
-            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing reorder plan"))
-            #expect(plan.sql.count == 1 && plan.sql[0].hasSuffix("MODIFY COLUMN `b` int(11) DEFAULT NULL COMMENT 'retained comment' AFTER `id`, FORCE, ALGORITHM=INPLACE, LOCK=NONE;"))
+            let plan = try #require(model.preview, Comment(rawValue: model.error ?? "Missing numeric reconstruction plan"))
+            if rebuildOnly {
+                #expect(plan.matchesMariaDBNumericRebuild(model.draft, baseline: baseline))
+            } else {
+                #expect(plan.sql.count == 1 && plan.sql[0].hasSuffix("MODIFY COLUMN `b` int(11) DEFAULT NULL COMMENT 'retained comment' AFTER `id`, FORCE, ALGORITHM=INPLACE, LOCK=NONE;"))
+            }
             setAcceptance(false)
             await model.apply()
             #expect(model.preview == plan && model.outcome == nil && confirmations().count == reviewCount + 1)
@@ -573,13 +599,18 @@ import Testing
             await model.apply()
             let outcome = try #require(model.outcome)
             try #require(outcome.state == "applied" && outcome.steps.allSatisfy { $0.state == "applied" && $0.message?.isEmpty != false })
-            #expect(outcome.observed?.columns.map(\.name) == reordered)
+            #expect(outcome.observed?.columns.map(\.name) == expectedOrder)
             await model.checkExecutionStatus()
-            #expect(model.outcome?.executionId == outcome.executionId && model.preview == nil)
+            #expect(model.error == nil && model.outcome?.executionId == outcome.executionId &&
+                model.outcome?.planId == plan.id && model.preview == nil)
             await workspace.run(target, sql: "SELECT id,a,b,c,secret FROM \(table) ORDER BY id")
             #expect(target.runtime?.result?.rows == [["1", "18446744073709551615", nil, "12345678901234567890.123456789012", "-7"], ["2", "9007199254740993", "-8", nil, nil]])
             await workspace.run(target, sql: "SELECT * FROM \(table) ORDER BY id")
-            #expect(target.runtime?.result?.columns?.map(\.name) == ["id", "b", "a", "c"])
+            #expect(target.runtime?.result?.columns?.map(\.name) == Array(expectedOrder.dropLast()))
+            if let definition {
+                await workspace.run(target, sql: "SHOW CREATE TABLE \(table)")
+                #expect(target.runtime?.result?.rows == definition)
+            }
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE \(table)")
             try #require(target.runtime?.queryFailure == nil)

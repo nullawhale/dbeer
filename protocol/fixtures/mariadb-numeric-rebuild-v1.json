@@ -1,0 +1,59 @@
+{
+  "valid": [
+    {
+      "type": "structure.load",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "target": {
+          "schema": "fixture",
+          "table": "samples",
+          "create": false
+        },
+        "observeMariaDBNumericRebuild": true
+      }
+    },
+    {
+      "type": "structure.load",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "target": {
+          "schema": "fixture",
+          "table": "samples",
+          "create": false
+        },
+        "observeMariaDBNumericRebuild": true,
+        "observeMariaDBSignedness": true,
+        "observeMariaDBVirtualExpression": true,
+        "observeMariaDBAutoIncrementRemoval": true,
+        "observeMariaDBCollation": true,
+        "observeMariaDBNativeStorageAppend": true
+      }
+    },
+    {
+      "type": "structure.preview",
+      "requestId": "r",
+      "sessionId": "s",
+      "queryId": "q",
+      "structure": {
+        "baselineId": "baseline",
+        "draft": {
+          "columns": [],
+          "authoringVersion": 5,
+          "allowDestructive": true,
+          "reconstruct": true
+        }
+      }
+    }
+  ],
+  "invalid": [
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBNumericRebuild\":false}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBNumericRebuild\":\"true\"}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":true},\"observeMariaDBNumericRebuild\":true}}",
+    "{\"type\":\"structure.status\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"observeMariaDBNumericRebuild\":true}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"fixture\",\"table\":\"samples\",\"create\":false},\"observeMariaDBNumericRebuild\":true,\"observeMariaDBNumericRebuild\":true}}"
+  ]
+}

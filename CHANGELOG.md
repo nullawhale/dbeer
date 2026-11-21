@@ -22,6 +22,8 @@
   storage engine and verified native creation evidence.
 - Review a forced native rebuild to move one non-primary numeric column in an
   eligible MariaDB InnoDB table, with locked row and metadata verification.
+- Review a standalone FORCE rebuild of eligible MariaDB InnoDB numeric tables
+  while preserving exact rows, column definitions and indexes.
 - Review removal of one ordinary MariaDB InnoDB table using its original
   dictionary identity and retain the acknowledgement on the original owner.
 - Review changes to one existing MariaDB integer VIRTUAL expression, with

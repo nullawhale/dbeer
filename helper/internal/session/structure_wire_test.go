@@ -193,3 +193,18 @@ func TestStructureWireNativeStorageAppendRetainsOnlyMatchingObservation(t *testi
 		})
 	}
 }
+
+func TestStructureWireNumericRebuildAvailabilityRequiresLoadOptIn(t *testing.T) {
+	baseline := &tableedit.Baseline{Engine: "mariadb", CandidateMariaDBNumericRebuild: true}
+	retained := tableedit.Reply{Baseline: baseline, Outcome: &tableedit.Outcome{Observed: baseline}}
+	for _, opted := range []bool{false, true} {
+		reply := structureWireReply(retained, tableedit.Request{ObserveMariaDBNumericRebuild: opted})
+		if reply.Baseline.MariaDBNumericRebuildAvailable != opted || reply.Outcome.Observed.MariaDBNumericRebuildAvailable || baseline.MariaDBNumericRebuildAvailable {
+			t.Fatal("private rebuild eligibility crossed an unrequested or retained response")
+		}
+	}
+	raw, err := json.Marshal(retained)
+	if err != nil || strings.Contains(string(raw), "mariaDBNumericRebuildAvailable") {
+		t.Fatal("retained and migration observations must omit private rebuild evidence")
+	}
+}

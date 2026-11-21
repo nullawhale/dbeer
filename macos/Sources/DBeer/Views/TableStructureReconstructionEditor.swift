@@ -2,16 +2,17 @@ import SwiftUI
 
 struct TableStructureReconstructionEditor: View {
     @ObservedObject var model: TableStructureEditorModel
-    private var enabled: Bool { (model.reconstructionAvailable || model.mariaDBRequiredBackfillAvailable || model.mariaDBNumericReorderAvailable) && !model.isBusy && !model.closing && !model.invalidated && model.outcome == nil }
+    private var layoutAvailable: Bool { model.reconstructionAvailable || model.mariaDBNumericReorderAvailable || model.mariaDBNumericRebuildAvailable }
+    private var enabled: Bool { (layoutAvailable || model.mariaDBRequiredBackfillAvailable) && !model.isBusy && !model.closing && !model.invalidated && model.outcome == nil }
     private var backfills: [StructureBackfill] { model.draft.backfills ?? [] }
     private var canAppendBackfill: Bool {
         enabled && model.reconstructionColumnNames.count < 128 &&
-            (model.reconstructionAvailable || model.draft.columns.isEmpty && backfills.isEmpty && model.draft.columnOrder == nil)
+            (model.reconstructionAvailable || model.draft.columns.isEmpty && backfills.isEmpty && model.draft.columnOrder == nil && model.draft.reconstruct != true)
     }
     var body: some View {
-        GroupBox(model.mariaDBRequiredBackfillAvailable && !model.reconstructionAvailable && !model.mariaDBNumericReorderAvailable ? "Required Value Backfill" : "Backfill and Physical Layout") {
+        GroupBox(model.mariaDBRequiredBackfillAvailable && !layoutAvailable ? "Required Value Backfill" : "Backfill and Physical Layout") {
             VStack(alignment: .leading, spacing: 8) {
-                Text(model.mariaDBRequiredBackfillAvailable && !model.reconstructionAvailable ? "Backfill one new INT or BIGINT column in a separate draft. Use decimal integers and backtick-quoted source INT or BIGINT names with parentheses, +, - or *." : "Use a separate draft for backfill, physical column order or reconstruction. Remove unrelated column changes, keys, indexes, table rename or deletion before Preview. The complete SQL and preservation limits are reviewed before Apply. MySQL backfill must also be reviewed separately from physical order or reconstruction.")
+                Text(model.mariaDBRequiredBackfillAvailable && !layoutAvailable ? "Backfill one new INT or BIGINT column in a separate draft. Use decimal integers and backtick-quoted source INT or BIGINT names with parentheses, +, - or *." : "Use a separate draft for backfill, physical column order or reconstruction. Remove unrelated column changes, keys, indexes, table rename or deletion before Preview. The complete SQL and preservation limits are reviewed before Apply. MySQL backfill must also be reviewed separately from physical order or reconstruction.")
                     .font(.caption).appSecondaryText()
                 if model.reconstructionAvailable || model.mariaDBRequiredBackfillAvailable {
                 Button("Append Required Column With Backfill") {
@@ -48,7 +49,7 @@ struct TableStructureReconstructionEditor: View {
                 Toggle("Request physical column order", isOn: Binding(get: { model.draft.columnOrder != nil }, set: {
                     guard enabled else { return }
                     model.draft.columnOrder = $0 ? model.reconstructionColumnNames : nil; model.draft.allowDestructive = nil
-                })).controlHover().disabled(model.mariaDBNumericReorderAvailable && model.draft.columnOrder == nil && !backfills.isEmpty)
+                })).controlHover().disabled(!model.reconstructionAvailable && model.draft.columnOrder == nil && (!backfills.isEmpty || model.draft.reconstruct == true))
                 if model.mariaDBNumericReorderAvailable {
                     Text("Move one existing visible numeric non-primary column. Apply rebuilds the table and its indexes under an exclusive table lock.")
                         .font(.caption).appSecondaryText()
@@ -71,17 +72,17 @@ struct TableStructureReconstructionEditor: View {
                     }.controlHover()
                 }
                 }
-                if model.reconstructionAvailable {
-                Toggle("Explicitly reconstruct table", isOn: Binding(get: { model.draft.reconstruct == true }, set: {
-                    guard enabled else { return }
+                if model.reconstructionAvailable || model.mariaDBNumericRebuildAvailable {
+                Toggle(model.mariaDBNumericRebuildAvailable ? "Force table rebuild" : "Explicitly reconstruct table", isOn: Binding(get: { model.draft.reconstruct == true }, set: {
+                    guard enabled, !$0 || model.reconstructionAvailable || model.draft.canStageMariaDBNumericRebuild else { return }
                     model.draft.reconstruct = $0 ? true : nil; model.draft.allowDestructive = nil
-                })).controlHover()
+                })).controlHover().disabled(!model.reconstructionAvailable && model.draft.reconstruct != true && !model.draft.canStageMariaDBNumericRebuild)
                 Text("Physical changes can rewrite stored data, lock the table and affect dependents. Preview blocks layouts whose data, constraints, indexes or dependent objects cannot be proven preserved. Partial or unknown outcomes retain this intent and require explicit reconciliation; no step is retried automatically.")
                     .font(.caption).appSecondaryText()
                 }
-                if !model.reconstructionAvailable && ((!model.mariaDBNumericReorderAvailable && model.draft.columnOrder != nil) || model.draft.reconstruct == true) {
+                if !model.reconstructionAvailable && ((!model.mariaDBNumericReorderAvailable && model.draft.columnOrder != nil) || !model.mariaDBNumericRebuildAvailable && model.draft.reconstruct == true) {
                     Text("The connected helper does not support the physical layout intent in this draft.").font(.caption).foregroundStyle(.orange)
-                } else if !model.reconstructionAvailable && !model.mariaDBRequiredBackfillAvailable && !model.mariaDBNumericReorderAvailable {
+                } else if !layoutAvailable && !model.mariaDBRequiredBackfillAvailable {
                     Text("Backfill and layout intent is retained. Reconnect with a helper supporting table reconstruction before Preview.").font(.caption).foregroundStyle(.orange)
                 }
             }.disabled(!enabled)

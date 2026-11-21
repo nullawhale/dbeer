@@ -20,6 +20,7 @@ const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAuto
 const StructureMariaDBAutoIncrementRemovalCapability = "tableStructureMariaDBAutoIncrementRemovalV1"
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 const StructureMariaDBNumericReorderCapability = "tableStructureMariaDBNumericReorderV1"
+const StructureMariaDBNumericRebuildCapability = "tableStructureMariaDBNumericRebuildV1"
 const StructureMariaDBDropColumnCapability = "tableStructureMariaDBDropColumnV1"
 const StructureMariaDBDropTableCapability = "tableStructureMariaDBDropTableV1"
 const StructureMariaDBSignednessCapability = "tableStructureMariaDBSignednessV1"
@@ -38,7 +39,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBCollation|mariaDBCreateEngine|observeMariaDBNativeStorageAppend")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBCollation|observeMariaDBNumericRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend")
 	if !ok {
 		return r, false
 	}
@@ -50,7 +51,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend"} {
+	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild"} {
 		if marker, present := fields[name]; present {
 			if string(marker) != "true" || command != "structure.load" {
 				return r, false

@@ -15,6 +15,7 @@ import (
 )
 
 const mariaDBNumericReorderMethod = "mariadb-native-numeric-reorder"
+const mariaDBNumericRebuildMethod = "mariadb-native-numeric-rebuild"
 const mariaDBNumericReorderSuffix = ", FORCE, ALGORITHM=INPLACE, LOCK=NONE;"
 
 var mariaDBReorderDictionaryName = regexp.MustCompile(`^[a-zA-Z0-9_]{1,64}$`)
@@ -23,8 +24,8 @@ func mariaDBReorderDictionaryTarget(target tableedit.Target) bool {
 	return mariaDBReorderDictionaryName.MatchString(target.Schema) && mariaDBReorderDictionaryName.MatchString(target.Table)
 }
 
-func mariaDBNumericReorderSQL(b tableedit.Baseline, order []string) (string, error) {
-	outOfScope := errors.New("MariaDB reorder requires one existing visible numeric non-primary column and complete ordinary InnoDB metadata, with no expressions, foreign keys, generation, identity or dependent objects.")
+func mariaDBNumericReconstructionSQL(b tableedit.Baseline, order []string, rebuildOnly bool) (string, error) {
+	outOfScope := errors.New("MariaDB native reconstruction requires eligible numeric columns and complete ordinary InnoDB metadata, with no expressions, foreign keys, generation, identity or dependent objects.")
 	if b.Target.Create || !mariaDBReorderDictionaryTarget(b.Target) || b.Advanced != nil || b.Facts == nil || !b.Facts.Proof ||
 		(!mariaDBStructureModeHas(b, "STRICT_ALL_TABLES") && !mariaDBStructureModeHas(b, "STRICT_TRANS_TABLES")) ||
 		!mariaDBStructureModeHas(b, "NO_ENGINE_SUBSTITUTION") || mariaDBStructureModeHas(b, "NO_DIR_IN_CREATE") ||
@@ -81,6 +82,16 @@ func mariaDBNumericReorderSQL(b tableedit.Baseline, order []string) (string, err
 		}
 		before[i], visible[column.Ref.Name] = column.Ref.Name, *column.Visible.Value
 	}
+	target := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
+	if rebuildOnly {
+		if b.NativeTargetID == "" || !slices.Equal(before, order) {
+			return "", outOfScope
+		}
+		if _, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table); !ok {
+			return "", outOfScope
+		}
+		return mariaDBDDLPrefix + "ALTER TABLE " + target + " FORCE, ALGORITHM=INPLACE, LOCK=NONE;", nil
+	}
 	for i, name := range order {
 		if !visible[name] || name == primary || name == before[i] {
 			continue
@@ -101,7 +112,6 @@ func mariaDBNumericReorderSQL(b tableedit.Baseline, order []string) (string, err
 		if i != 0 {
 			position = " AFTER " + QuoteIdentifier(order[i-1])
 		}
-		target := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
 		return mariaDBDDLPrefix + "ALTER TABLE " + target + " MODIFY COLUMN " + definition + position + mariaDBNumericReorderSuffix, nil
 	}
 	return "", errors.New("Choose a different order that moves exactly one existing visible numeric non-primary column.")
@@ -172,16 +182,16 @@ func mariaDBStructureIdentityGrants(b tableedit.Baseline) bool {
 	return false
 }
 
-func (s *Session) prepareMariaDBNumericReorder(ctx context.Context, b tableedit.Baseline, d tableedit.Draft) (tableedit.Prepared, error) {
+func (s *Session) prepareMariaDBNumericReconstruction(ctx context.Context, b tableedit.Baseline, d tableedit.Draft) (tableedit.Prepared, error) {
 	var out tableedit.Prepared
-	if !d.AllowDestructive || d.Reconstruct || len(d.Columns)+len(d.Backfills) != 0 || len(d.ColumnOrder) < 2 {
+	if !d.AllowDestructive || len(d.Columns)+len(d.Backfills) != 0 || d.Reconstruct && d.ColumnOrder != nil || !d.Reconstruct && len(d.ColumnOrder) < 2 {
 		return out, tableedit.ErrInvalid
 	}
 	order, err := tableedit.ReconstructionOrder(b, d)
 	if err != nil {
 		return out, err
 	}
-	sql, err := mariaDBNumericReorderSQL(b, order)
+	sql, err := mariaDBNumericReconstructionSQL(b, order, d.Reconstruct)
 	if err != nil {
 		return out, err
 	}
@@ -198,6 +208,12 @@ func (s *Session) prepareMariaDBNumericReorder(ctx context.Context, b tableedit.
 		if e != nil {
 			return unavailable
 		}
+		if d.Reconstruct {
+			loadedIdentity, err := s.readMariaDBTableIdentity(b.Target)
+			if err != nil || loadedIdentity != b.NativeTargetID {
+				return unavailable
+			}
+		}
 		fresh, e := s.readMariaDBStructure(b.Target, s.readStructureFacts)
 		if e != nil || fresh.Fingerprint != b.Fingerprint {
 			return unavailable
@@ -212,9 +228,13 @@ func (s *Session) prepareMariaDBNumericReorder(ctx context.Context, b tableedit.
 		return out, unavailable
 	}
 	out.SQL = []string{sql}
-	out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: "reorder"}, ColumnOrder: order, AdvancedDataProof: identity}}
+	operation, method := "reorder", mariaDBNumericReorderMethod
+	if d.Reconstruct {
+		operation, method = "nativeRebuild", mariaDBNumericRebuildMethod
+	}
+	out.Conditions = []tableedit.Condition{{Operation: tableedit.Operation{Kind: operation}, ColumnOrder: order, AdvancedDataProof: identity}}
 	out.Consequences, out.ValidationChecks = tableedit.ReconstructionReview(b, d)
-	out.Reconstruction = &tableedit.Reconstruction{Method: mariaDBNumericReorderMethod}
+	out.Reconstruction = &tableedit.Reconstruction{Method: method}
 	out.Risks = []string{mariaDBDDLRisk, "MariaDB FORCES an INPLACE rebuild of this InnoDB table and its indexes. The dedicated owner holds an exclusive table write lock while checking exact rows (up to 100,000 rows and 32 MiB) and metadata. Reads and writes can be blocked, extra disk is required, and native acknowledgement cannot be rolled back or repeated automatically."}
 	return out, nil
 }

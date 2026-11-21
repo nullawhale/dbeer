@@ -24,6 +24,8 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 			return b
 		}
 		projected := *b
+		projected.MariaDBNumericRebuildAvailable = includeCandidates && request.ObserveMariaDBNumericRebuild && b.Engine == "mariadb" && !b.Target.Create &&
+			b.CandidateMariaDBNumericRebuild && slices.Contains(capabilities, protocol.StructureMariaDBNumericRebuildCapability)
 		if b.Columns != nil {
 			projected.Columns = make([]tableedit.ObservedColumn, len(b.Columns))
 			copy(projected.Columns, b.Columns)

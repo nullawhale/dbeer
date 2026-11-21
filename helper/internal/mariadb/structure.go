@@ -41,6 +41,12 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	}
 	removalColumn := ""
 	if baseline.NativeTargetID != "" && mariaDBStructureIdentityGrants(baseline) {
+		order := make([]string, len(baseline.Columns))
+		for i, column := range baseline.Columns {
+			order[i] = column.Name
+		}
+		_, err := mariaDBNumericReconstructionSQL(baseline, order, true)
+		baseline.CandidateMariaDBNumericRebuild = err == nil
 		for _, key := range baseline.Keys {
 			if key.Supported && key.Kind == "primary" && len(key.Columns) == 1 {
 				removalColumn = key.Columns[0]

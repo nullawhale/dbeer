@@ -131,8 +131,8 @@ func (s *Session) prepareMariaDBStructure(ctx context.Context, b tableedit.Basel
 		return s.prepareMariaDBExplicitCreate(ctx, b, d)
 	}
 	if d.NeedsAuthoringV5() {
-		if len(d.ColumnOrder) != 0 && !migration {
-			return s.prepareMariaDBNumericReorder(ctx, b, d)
+		if (len(d.ColumnOrder) != 0 || d.Reconstruct) && !migration {
+			return s.prepareMariaDBNumericReconstruction(ctx, b, d)
 		}
 		return s.prepareMariaDBRequiredBackfill(ctx, b, d)
 	}
@@ -439,9 +439,10 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 	}
 	ctx, cancel := context.WithTimeout(ctx, ExecuteTimeout)
 	defer cancel()
-	reorder := len(conditions) == 1 && conditions[0].Operation.Kind == "reorder"
+	nativeRebuild := len(conditions) == 1 && conditions[0].Operation.Kind == "nativeRebuild"
+	numericReconstruction := nativeRebuild || len(conditions) == 1 && conditions[0].Operation.Kind == "reorder"
 	identityRemoval := len(conditions) == 1 && conditions[0].Operation.Change != nil && mariaDBIdentityRemoval(*conditions[0].Operation.Change)
-	lockedIdentity := reorder || identityRemoval
+	lockedIdentity := numericReconstruction || identityRemoval
 	var drop *tableedit.ColumnChange
 	if len(conditions) == 1 && conditions[0].Operation.Kind == "dropColumn" {
 		drop = conditions[0].Operation.Change
@@ -450,16 +451,17 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		}
 	}
 	dispatched, applied, changedAfterNativeError := false, false, false
+	var rebuildObservation *tableedit.Baseline
 	proofMessage := ""
 	response := s.executeWith(ctx, protocol.Command{Type: "structure.apply"}, func(_ *collector, _ *wire.Result) error {
 		if len(sql) != 1 || !strings.HasPrefix(sql[0], mariaDBDDLPrefix) {
 			return &adapter.ConnectionError{Category: "validation", Message: "The retained native DDL unit is invalid."}
 		}
-		if reorder {
+		if numericReconstruction {
 			condition := conditions[0]
-			expected, err := mariaDBNumericReorderSQL(b, condition.ColumnOrder)
+			expected, err := mariaDBNumericReconstructionSQL(b, condition.ColumnOrder, condition.Operation.Kind == "nativeRebuild")
 			if err != nil || sql[0] != expected || !tableedit.IsDigest(condition.AdvancedDataProof) || len(refs) != 0 || !mariaDBStructureIdentityGrants(b) {
-				return &adapter.ConnectionError{Category: "validation", Message: "The retained native reorder proof is invalid."}
+				return &adapter.ConnectionError{Category: "validation", Message: "The retained native reconstruction proof is invalid."}
 			}
 		}
 
@@ -670,7 +672,9 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 			dispatched = true
 			r, e := s.work.client.Execute(sql[0])
 			if r != nil {
-				if (rangeCheck != nil || identityRemoval || identityBound) && r.Warnings != 0 {
+				if nativeRebuild && r.Warnings != 0 {
+					proofMessage = "MariaDB acknowledged the native rebuild with warnings. Reconcile before further work."
+				} else if (rangeCheck != nil || identityRemoval || identityBound) && r.Warnings != 0 {
 					proofMessage = "MariaDB acknowledged the column change with warnings. Reconcile before further work."
 				}
 				r.Close()
@@ -736,7 +740,7 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				return err
 			}
 		}
-		if reorder {
+		if numericReconstruction {
 			condition := conditions[0]
 			fresh, err := s.readLockedMariaDBStructure(ctx, b.Target)
 			identity, identityError := s.mariaDBReorderIdentity(b)
@@ -744,6 +748,14 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 				!tableedit.VerifyColumnOrder(b, fresh, condition.ColumnOrder, false) || !mariaDBNativeStructurePreserved(b, fresh, condition) {
 				proofMessage = "MariaDB acknowledged the ALTER, but the exact rebuilt table identity or preserved native schema could not be verified. Reconcile before further work."
 				return nil
+			}
+			if nativeRebuild && proofMessage == "" {
+				fresh.NativeTargetID, err = s.readMariaDBTableIdentity(b.Target)
+				if err != nil || fresh.NativeTargetID == b.NativeTargetID || !tableedit.ValidBaseline(fresh) {
+					proofMessage = "MariaDB acknowledged the native rebuild, but its new table identity or complete observation could not be verified under the lock. Reconcile before further work."
+					return err
+				}
+				rebuildObservation = &fresh
 			}
 		}
 
@@ -788,7 +800,10 @@ func (s *Session) applyMariaDBStructureUnit(ctx context.Context, b tableedit.Bas
 		return nil
 	})
 	if applied {
-		return tableedit.Execution{State: "applied", Message: proofMessage}
+		if proofMessage != "" {
+			rebuildObservation = nil
+		}
+		return tableedit.Execution{State: "applied", Message: proofMessage, Observation: rebuildObservation}
 	}
 	if !dispatched {
 		if proofMessage != "" {
@@ -813,9 +828,18 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 	refs := append([]tableedit.Baseline(nil), p.References...)
 	out := []tableedit.Execution{}
 	var backfill *mariaDBBackfillProof
-	reorder := len(p.Conditions) == 1 && p.Conditions[0].Operation.Kind == "reorder"
-	if reorder != (p.Reconstruction != nil && p.Reconstruction.Method == mariaDBNumericReorderMethod) {
-		return []tableedit.Execution{{State: "notStarted", Message: "The retained native reorder plan is invalid."}}
+	method := ""
+	if len(p.Conditions) == 1 {
+		switch p.Conditions[0].Operation.Kind {
+		case "reorder":
+			method = mariaDBNumericReorderMethod
+		case "nativeRebuild":
+			method = mariaDBNumericRebuildMethod
+		}
+	}
+	if method != "" && (p.Reconstruction == nil || p.Reconstruction.Method != method) ||
+		method == "" && p.Reconstruction != nil && (p.Reconstruction.Method == mariaDBNumericReorderMethod || p.Reconstruction.Method == mariaDBNumericRebuildMethod) {
+		return []tableedit.Execution{{State: "notStarted", Message: "The retained native reconstruction plan is invalid."}}
 	}
 	for _, condition := range p.Conditions {
 		if condition.Operation.Change != nil && mariaDBIdentityRemoval(*condition.Operation.Change) &&
@@ -851,7 +875,7 @@ func (s *Session) applyMariaDBStructureSteps(ctx context.Context, b tableedit.Ba
 		if condition.Operation.Change != nil && (mariaDBSignednessChange(*condition.Operation.Change) || mariaDBIdentityRemoval(*condition.Operation.Change) || mariaDBCollationChange(*condition.Operation.Change) || condition.Operation.Change.Generated != nil) {
 			break // The isolated change verified its metadata under its write lock.
 		}
-		if condition.Operation.Kind == "dropTable" {
+		if condition.Operation.Kind == "dropTable" || condition.Operation.Kind == "nativeRebuild" {
 			break
 		}
 		fresh, e := s.StructureLoad(ctx, tableedit.StepTarget(current.Target, condition))

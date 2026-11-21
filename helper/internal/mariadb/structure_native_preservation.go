@@ -442,7 +442,7 @@ func mariaDBNativeStructurePreserved(before, after tableedit.Baseline, c tableed
 		}
 	case "backfill":
 		// A reviewed UPDATE changes no native schema slot. Every clause remains exact.
-	case "reorder":
+	case "reorder", "nativeRebuild":
 		// The independent typed verifier proves the complete requested order;
 		// every native column/object clause and suffix remains exact here.
 	case "renameTable":

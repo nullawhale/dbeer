@@ -229,12 +229,13 @@ struct StructureBaseline: Codable, Equatable, Sendable {
     var indexes: [StructureIndex]?
     var dependencyProof: Bool?
     var advanced: StructureAdvancedKindSupport? = nil
+    var mariaDBNumericRebuildAvailable: Bool? = nil
 }
 extension StructureBaseline {
-    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, advanced }
+    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, advanced, mariaDBNumericRebuildAvailable }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "advanced"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "advanced", "mariaDBNumericRebuildAvailable"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         target = try c.decode(StructureTarget.self, forKey: .target)
@@ -250,6 +251,10 @@ extension StructureBaseline {
         dependencyProof = try c.decodeIfPresent(Bool.self, forKey: .dependencyProof)
         if c.contains(.advanced), try c.decodeNil(forKey: .advanced) { throw BackendTransportError(.invalidMessage) }
         advanced = try c.decodeIfPresent(StructureAdvancedKindSupport.self, forKey: .advanced)
+        if c.contains(.mariaDBNumericRebuildAvailable) {
+            guard try c.decode(Bool.self, forKey: .mariaDBNumericRebuildAvailable) else { throw BackendTransportError(.invalidMessage) }
+            mariaDBNumericRebuildAvailable = true
+        }
     }
 }
 
@@ -320,14 +325,15 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var observeMariaDBVirtualExpression: Bool? = nil
     var observeMariaDBAutoIncrementRemoval: Bool? = nil
     var observeMariaDBCollation: Bool? = nil
+    var observeMariaDBNumericRebuild: Bool? = nil
     var mariaDBCreateEngine: String? = nil
     var observeMariaDBNativeStorageAppend: Bool? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBCollation, mariaDBCreateEngine, observeMariaDBNativeStorageAppend }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBCollation", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -358,6 +364,10 @@ extension StructureRequest {
         if c.contains(.observeMariaDBCollation) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBCollation) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBCollation = true
+        }
+        if c.contains(.observeMariaDBNumericRebuild) {
+            guard try c.decode(Bool.self, forKey: .observeMariaDBNumericRebuild) else { throw BackendTransportError(.invalidMessage) }
+            observeMariaDBNumericRebuild = true
         }
         if c.contains(.mariaDBCreateEngine) { mariaDBCreateEngine = try c.decode(String.self, forKey: .mariaDBCreateEngine) }
         if c.contains(.observeMariaDBNativeStorageAppend) {
@@ -681,6 +691,7 @@ extension StructureRequest {
         if let observeMariaDBVirtualExpression, !observeMariaDBVirtualExpression || type != "structure.load" || target?.create != false { return false }
         if let observeMariaDBAutoIncrementRemoval, !observeMariaDBAutoIncrementRemoval || type != "structure.load" || target?.create != false { return false }
         if let observeMariaDBCollation, !observeMariaDBCollation || type != "structure.load" || target?.create != false { return false }
+        if let observeMariaDBNumericRebuild, !observeMariaDBNumericRebuild || type != "structure.load" || target?.create != false { return false }
         if let engine = mariaDBCreateEngine {
             guard type == "structure.load", target?.create == true, target?.reconcile == true, ["MyISAM", "Aria"].contains(engine) else { return false }
         }

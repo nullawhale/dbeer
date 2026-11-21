@@ -86,9 +86,9 @@ of the other retained values before and after the change.
 Change Collation reviews one independent nullable `utf8mb4 VARCHAR` column
 between `utf8mb4_bin` and `utf8mb4_unicode_ci`. It requires an uncommented
 column with an explicit collation and a SQL NULL default. The reviewed change
-affects string comparisons and sort order. Apply holds a bounded table write lock and verifies
-the original InnoDB dictionary identity, charset, and exact row bytes before
-and after the `ALGORITHM=INSTANT, LOCK=NONE` change.
+affects string comparisons and sort order. Apply holds a bounded table write
+lock and verifies the original InnoDB dictionary identity, charset, and exact
+row bytes before and after the `ALGORITHM=INSTANT, LOCK=NONE` change.
 
 The Online Indexes action reviews creation or removal of a plain non-unique
 index on an ordinary InnoDB table with strict SQL mode and complete catalog
@@ -177,6 +177,13 @@ the column's captured definition and an explicit `FORCE, ALGORITHM=INPLACE`
 rebuild. Apply holds an exclusive table lock and checks the original native
 table identity, exact retained values, and final column order and properties.
 The table needs complete dependency visibility and a single-column primary key.
+
+Force Table Rebuild reviews an explicit InnoDB `FORCE, ALGORITHM=INPLACE,
+LOCK=NONE` rebuild of an eligible ordinary numeric table. The owner holds an
+exclusive write lock through checks of the original and rebuilt native table
+identities, exact rows and complete column definitions. Apply preserves column
+order and indexes. The operation may block other sessions and needs extra disk
+space for the rebuild.
 
 Remove AUTO_INCREMENT reviews one existing signed `INT` or `BIGINT` primary
 key on an eligible ordinary InnoDB table. Apply requires a dedicated write
