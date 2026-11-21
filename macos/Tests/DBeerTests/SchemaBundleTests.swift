@@ -56,6 +56,62 @@ struct SchemaBundleProtocolTests {
             frame.replacingOccurrences(of: "\"included\":1", with: "\"included\":9223372036854775808")
         ] { #expect(throws: (any Error).self) { _ = try NDJSONFramer.decode(Data(bad.utf8)) } }
     }
+    @Test func portableVersionTwoRequiresMariaDBAndExactManifestVersion() throws {
+        let fixture = try SchemaBundleFixtures.wire()
+        let original = try #require(fixture.files.first { $0.file.id == "manifest" }?.data)
+        var summary = try SchemaBundleFixtures.summary()
+        var manifest = try SchemaBundleManifest.parse(original, summary: summary)
+        manifest.engine = "mariadb"
+        manifest.formatVersion = 2
+        for index in manifest.objects.indices { manifest.objects[index].dependencies = [] }
+        let bytes = try JSONEncoder().encode(manifest)
+        summary.engine = manifest.engine
+        summary.formatVersion = manifest.formatVersion
+        summary.totalBytes += Int64(bytes.count) - summary.manifest.bytes
+        summary.manifest.bytes = Int64(bytes.count)
+        summary.manifest.sha256 = SchemaBundleManifest.digest(bytes)
+        #expect(try SchemaBundleManifest.parse(bytes, summary: summary) == manifest)
+        summary.formatVersion = 1
+        #expect(summary.valid)
+        #expect(throws: SchemaBundleFailure.self) { _ = try SchemaBundleManifest.parse(bytes, summary: summary) }
+        summary.formatVersion = 2
+        summary.engine = "postgresql"
+        #expect(!summary.valid)
+        summary.formatVersion = 3
+        summary.engine = "mariadb"
+        #expect(!summary.valid)
+    }
+    @Test(arguments: [false, true])
+    func bundleVersionTwoReceiptRequiresDatabaseOptionsCapability(advertised: Bool) async throws {
+        var summary = try SchemaBundleFixtures.summary()
+        summary.engine = "mariadb"
+        summary.formatVersion = 2
+        let encoded = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
+        let client = BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
+        import json,sys
+        def send(body): print(json.dumps(body),flush=True)
+        capabilities=['schemaBundleV1']
+        if \(advertised ? "True" : "False"): capabilities.append('schemaMariaDBDatabaseOptionsV1')
+        for line in sys.stdin:
+            c=json.loads(line)
+            common={'requestId':c['requestId']}
+            if c['type']=='hello':
+                send(dict(common,type='hello.ack',protocolVersion=6,capabilities=capabilities))
+            elif c['type']=='schema.bundle.status':
+                send(dict(common,type='schema.bundle.status.result',schemaComparison={'jobId':'job','state':'completed','bundleSummary':json.loads(sys.argv[1])}))
+            elif c['type']=='shutdown':
+                send(dict(common,type='shutdown.ack'))
+                break
+        """, encoded])
+        try await client.start()
+        let request = BackendCommand.compareSchema("bundle.status", .init(jobId: "job"))
+        if advertised {
+            #expect(try await client.request(request).schemaComparison?.bundleSummary?.formatVersion == 2)
+        } else {
+            await #expect(throws: BackendTransportError.self) { _ = try await client.request(request) }
+        }
+        _ = await client.shutdown()
+    }
     @Test func manifestWhitelistRejectsTraversalCollisionsUnknownFieldsAndFalseCounts() throws {
         let wire = try SchemaBundleFixtures.wire(), original = try #require(wire.files.first { $0.file.id == "manifest" }?.data)
         for mutation in ["traversal", "collision", "unknown", "dependency", "count", "quota"] {

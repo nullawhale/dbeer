@@ -20,6 +20,7 @@ import (
 )
 
 const Version = 1
+const MariaDBDatabaseOptionsVersion = 2
 const MaxBytes int64 = 128 << 20
 const MaxManifestBytes int64 = 8 << 20
 const MaxObjects = 10000
@@ -79,6 +80,20 @@ func refKey(ref sc.Ref) string { b, _ := json.Marshal(ref); return string(b) }
 func id(ref sc.Ref) string     { return digest([]byte(refKey(ref))) }
 func Supported(engine string) bool {
 	return engine == "postgresql" || engine == "mysql" || engine == "mariadb" || engine == "sqlite"
+}
+
+// FormatVersion is independent of the capability used to transport a bundle.
+func FormatVersion(capture sc.Capture) int {
+	for _, inventory := range capture.Inventories {
+		if inventory.MariaDBDatabaseOptions != nil {
+			return MariaDBDatabaseOptionsVersion
+		}
+	}
+	return Version
+}
+
+func SupportsFormatVersion(version int, engine string) bool {
+	return version == Version || version == MariaDBDatabaseOptionsVersion && engine == "mariadb"
 }
 func SchemasValid(engine string, schemas []string) bool {
 	if !Supported(engine) || len(schemas) < 1 || len(schemas) > 32 {
@@ -154,7 +169,7 @@ func Build(ctx context.Context, dir string, capture sc.Capture, schemas []string
 			_ = r.Close()
 		}
 	}()
-	r.Manifest = Manifest{FormatVersion: Version, Engine: c.Context.Engine, Schemas: selected, Scope: "supportedSchemaDefinitions", ExcludedObjectKinds: []string{"views", "routines", "triggers", "privileges", "statistics", "physicalContents", "sequenceCounters", "autoIncrementCounters"}, Objects: []Object{}, Issues: c.Issues, Complete: c.Context.Visibility == "complete"}
+	r.Manifest = Manifest{FormatVersion: FormatVersion(c), Engine: c.Context.Engine, Schemas: selected, Scope: "supportedSchemaDefinitions", ExcludedObjectKinds: []string{"views", "routines", "triggers", "privileges", "statistics", "physicalContents", "sequenceCounters", "autoIncrementCounters"}, Objects: []Object{}, Issues: c.Issues, Complete: c.Context.Visibility == "complete"}
 	if c.Context.Engine == "sqlite" {
 		r.Manifest.ExcludedObjectKinds = []string{"views", "routines", "privileges", "statistics", "physicalContents", "sequenceCounters", "autoIncrementCounters"}
 	}
@@ -325,7 +340,7 @@ func Build(ctx context.Context, dir string, capture sc.Capture, schemas []string
 	if err != nil {
 		return nil, err
 	}
-	r.Summary = Summary{FormatVersion: Version, Engine: c.Context.Engine, Schemas: selected, Manifest: manifestFile}
+	r.Summary = Summary{FormatVersion: r.Manifest.FormatVersion, Engine: c.Context.Engine, Schemas: selected, Manifest: manifestFile}
 	for _, o := range r.Manifest.Objects {
 		switch o.State {
 		case "included":

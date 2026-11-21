@@ -119,9 +119,11 @@ SPATIAL uses an eligible non-null geometry column. These index methods do
 not have sort-direction or null-order settings.
 
 MariaDB schema bundles can capture the selected database's default character
-set, collation and comment. Mixed live and bundle comparisons show these
-database-level differences for manual review. An edited database-level SQL
-file requires a separate manually reviewed workflow.
+set, collation and comment. A bundle with these captured properties uses
+portable format v2 and requires a reader that supports v2. Bundles without
+these properties retain format v1. The current reader supports both formats.
+Mixed live and bundle comparisons show database-level differences for manual
+review. An edited database-level SQL file requires separate review.
 
 For reviewed MariaDB BTREE indexes, select direct column terms. The index
 editor retains native prefix lengths, direction, comments and IGNORED state

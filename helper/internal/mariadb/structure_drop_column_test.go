@@ -66,7 +66,7 @@ func TestMariaDBDropIndependentColumnLive(t *testing.T) {
 	dataRun(t, s, "SET SESSION foreign_key_checks=0")
 	assertRefused(drop, "enforcement already active")
 	dataRun(t, s, "SET SESSION foreign_key_checks=1")
-	assertRefused(tableedit.Draft{AuthoringVersion: 4, AllowDestructive: true, Changes: []tableedit.ColumnChange{{Name: "victim", Type: &tableedit.DataType{Kind: "varchar", Length: 10}}}}, "type or encoding conversion")
+	assertRefused(tableedit.Draft{AuthoringVersion: 4, AllowDestructive: true, Changes: []tableedit.ColumnChange{{Name: "victim", Type: &tableedit.DataType{Kind: "varchar", Length: 10}}}}, "Other conversions")
 	mixed := drop
 	mixed.Changes = append(mixed.Changes, tableedit.ColumnChange{Name: "note", Drop: true})
 	assertRefused(mixed, "mixed destructive drafts")

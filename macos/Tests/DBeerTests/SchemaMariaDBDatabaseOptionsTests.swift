@@ -53,8 +53,10 @@ struct SchemaMariaDBDatabaseOptionsTests {
             }
             try #require(status.state == .completed && status.jobId == job)
             let summary = try #require(status.bundleSummary)
+            #expect(summary.formatVersion == 2)
             let receipt = try await backend.request("export", .init(jobId: job, maxBytes: 1_048_576, valueRef: "manifest"))
             let manifest = try SchemaBundleManifest.parse(try #require(receipt.export?.data), summary: summary)
+            #expect(manifest.formatVersion == 2)
             let root = try #require(manifest.objects.first { $0.ref.kind == "schema" && $0.ref.name == schema })
             #expect(root.state == "included")
             let capture = try await backend.request("export", .init(jobId: job, maxBytes: 1_048_576, valueRef: "capture"))

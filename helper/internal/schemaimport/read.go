@@ -244,7 +244,8 @@ func Read(ctx context.Context, source schemabundle.Source, workdir string, rende
 	if err = strictJSON(ctx, manifestBytes, &manifest); err != nil {
 		return result, err
 	}
-	if manifest.FormatVersion != 1 || !schemabundle.SchemasValid(manifest.Engine, manifest.Schemas) || manifest.Capture.ID != "capture" || manifest.Capture.Path != "capture.json" || !validFile(manifest.Capture) || len(manifest.Objects) > schemabundle.MaxObjects {
+	if !schemabundle.SupportsFormatVersion(manifest.FormatVersion, manifest.Engine) || !schemabundle.SchemasValid(manifest.Engine, manifest.Schemas) ||
+		manifest.Capture.ID != "capture" || manifest.Capture.Path != "capture.json" || !validFile(manifest.Capture) || len(manifest.Objects) > schemabundle.MaxObjects {
 		return result, ErrInvalid
 	}
 	if !inspecting && source.Engine != manifest.Engine {
@@ -261,7 +262,8 @@ func Read(ctx context.Context, source schemabundle.Source, workdir string, rende
 	if err = strictJSON(ctx, captureBytes, &capture); err != nil {
 		return result, err
 	}
-	if capture.Context.Engine != manifest.Engine || capture.Context.Version != "" || capture.Context.Database != "" || capture.Context.StartedAt != "" || capture.Context.FinishedAt != "" || capture.Context.Origin != nil {
+	if capture.Context.Engine != manifest.Engine || schemabundle.FormatVersion(capture) != manifest.FormatVersion ||
+		capture.Context.Version != "" || capture.Context.Database != "" || capture.Context.StartedAt != "" || capture.Context.FinishedAt != "" || capture.Context.Origin != nil {
 		return result, ErrInvalid
 	}
 	// Rebuild the baseline from typed facts. This proves the manifest's file

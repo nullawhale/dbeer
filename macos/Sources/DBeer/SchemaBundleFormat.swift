@@ -33,17 +33,22 @@ struct SchemaBundleSummary: Codable, Equatable, Sendable {
     var formatVersion: Int; var engine: String; var schemas: [String]; var manifest: SchemaBundleFile
     var included: Int; var omitted: Int; var incomplete: Int; var totalBytes: Int64
     var valid: Bool {
-        formatVersion == 1 && SchemaBundleManifest.schemasValid(schemas, engine: engine) && manifest.valid && manifest.id == "manifest" && manifest.path == "manifest.json" &&
+        SchemaBundleManifest.supportsFormatVersion(formatVersion, engine: engine) &&
+        SchemaBundleManifest.schemasValid(schemas, engine: engine) && manifest.valid && manifest.id == "manifest" && manifest.path == "manifest.json" &&
         manifest.bytes <= SchemaBundleManifest.maximumManifestBytes && included >= 0 && omitted >= 0 && incomplete >= 0 &&
         included <= 10_000 && omitted <= 10_000 - included && incomplete <= 10_000 - included - omitted &&
         totalBytes >= manifest.bytes && totalBytes <= SchemaBundleManifest.maximumBytes
     }
 }
 struct SchemaBundleManifest: Codable, Equatable, Sendable {
+    static let mariaDBDatabaseOptionsVersion = 2
     static let maximumBytes: Int64 = 128 * 1_024 * 1_024
     static let maximumManifestBytes: Int64 = 8 * 1_024 * 1_024
     var formatVersion: Int; var engine: String; var schemas: [String]; var scope: String; var excludedObjectKinds: [String]
     var capture: SchemaBundleFile; var objects: [SchemaBundleObject]; var issues: [SchemaBundleIssue]; var complete: Bool
+    static func supportsFormatVersion(_ version: Int, engine: String) -> Bool {
+        version == 1 || (version == mariaDBDatabaseOptionsVersion && engine == "mariadb")
+    }
     static func schemasValid(_ schemas: [String], engine: String) -> Bool {
         ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine) && (1...32).contains(schemas.count) &&
         schemas.allSatisfy { !$0.isEmpty && $0.utf8.count <= 256 && !$0.contains("\0") } &&
@@ -84,7 +89,7 @@ struct SchemaBundleManifest: Codable, Equatable, Sendable {
         guard let value = raw as? [String: Any], Set(value.keys) == keys, !value.values.contains(where: { $0 is NSNull }) else { throw SchemaBundleFailure.invalid }
     }
     func validate(summary: SchemaBundleSummary) throws {
-        guard formatVersion == 1, summary.valid, engine == summary.engine, schemas.map({ Data($0.utf8) }) == summary.schemas.map({ Data($0.utf8) }),
+        guard formatVersion == summary.formatVersion, summary.valid, engine == summary.engine, schemas.map({ Data($0.utf8) }) == summary.schemas.map({ Data($0.utf8) }),
               Self.schemasValid(schemas, engine: engine), scope == "supportedSchemaDefinitions", objects.count <= 10_000, issues.count <= 100_000,
               excludedObjectKinds.count <= 32, excludedObjectKinds.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }),
               capture.valid, capture.id == "capture", capture.path == "capture.json" else { throw SchemaBundleFailure.invalid }

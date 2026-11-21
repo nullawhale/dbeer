@@ -2695,6 +2695,9 @@ actor BackendClient {
         guard command.type.hasPrefix("schema."), reply.type != "error" else { return }
         guard let requested = command.schemaComparison, let response = reply.schemaComparison,
               requested.jobId == nil || requested.jobId == response.jobId else { throw BackendTransportError(.invalidMessage) }
+        if response.bundleSummary?.formatVersion == SchemaBundleManifest.mariaDBDatabaseOptionsVersion, !mariaDBDatabaseOptionsSupported {
+            throw BackendTransportError(.invalidMessage)
+        }
         if let plan = response.plan {
             guard plan.modelDigest == requested.modelDigest else { throw BackendTransportError(.invalidMessage) }
         }

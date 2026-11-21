@@ -120,20 +120,54 @@ func TestMariaDBDatabaseOptionsNativeBundleRoundTrip(t *testing.T) {
 			t.Fatal("database-root bundle build failed")
 		}
 		defer built.Close()
+		if built.Summary.FormatVersion != built.Manifest.FormatVersion {
+			t.Fatal("wire receipt did not report the portable manifest version")
+		}
 		return dir, built.Manifest
 	}
+	rejectVersion := func(dir string, from, to int) {
+		t.Helper()
+		path := filepath.Join(dir, "manifest.json")
+		original, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix := `"formatVersion": `
+		altered := strings.Replace(string(original), prefix+strconv.Itoa(from), prefix+strconv.Itoa(to), 1)
+		if altered == string(original) {
+			t.Fatal("manifest version fixture was not changed")
+		}
+		if err := os.WriteFile(path, []byte(altered), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, importErr := Read(ctx, schemabundle.Source{Path: dir}, t.TempDir(), mariadb.RenderSchemaDefinition)
+		if err := os.WriteFile(path, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(importErr, ErrInvalid) {
+			t.Fatal("the claimed version was accepted for a different portable capture shape")
+		}
+	}
 	legacyDir, legacyManifest := bundle(legacy)
-	if len(legacyManifest.Objects) != 1 || legacyManifest.Objects[0].State != "omitted" || legacyManifest.Complete {
+	if legacyManifest.FormatVersion != schemabundle.Version || len(legacyManifest.Objects) != 1 ||
+		legacyManifest.Objects[0].State != "omitted" || legacyManifest.Complete {
 		t.Fatal("legacy bundle changed its original omitted-root scope")
 	}
+	legacyCapture, err := os.ReadFile(filepath.Join(legacyDir, legacyManifest.Capture.Path))
+	if err != nil || strings.Contains(string(legacyCapture), "mariaDBDatabaseOptions") {
+		t.Fatal("legacy capture changed its portable v1 shape")
+	}
+	rejectVersion(legacyDir, schemabundle.Version, schemabundle.MariaDBDatabaseOptionsVersion)
 	old, err := Read(ctx, schemabundle.Source{Path: legacyDir}, t.TempDir(), mariadb.RenderSchemaDefinition)
 	if err != nil || !reflect.DeepEqual(old.Capture.Inventories, legacy.Inventories) {
 		t.Fatal("legacy bundle inventory did not reopen")
 	}
 	dir, manifest := bundle(left)
-	if !manifest.Complete || len(manifest.Objects) != 1 || manifest.Objects[0].State != "included" || manifest.Objects[0].Ref.Kind != "schema" {
+	if manifest.FormatVersion != schemabundle.MariaDBDatabaseOptionsVersion || !manifest.Complete ||
+		len(manifest.Objects) != 1 || manifest.Objects[0].State != "included" || manifest.Objects[0].Ref.Kind != "schema" {
 		t.Fatal("a complete opted schema root was omitted")
 	}
+	rejectVersion(dir, schemabundle.MariaDBDatabaseOptionsVersion, schemabundle.Version)
 	_, repeated := bundle(capture(reader, commented, true))
 	if !reflect.DeepEqual(repeated, manifest) {
 		t.Fatal("repeated observed database options changed canonical bundle bytes")

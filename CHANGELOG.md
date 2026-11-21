@@ -8,7 +8,7 @@
 
 - Review a standalone MariaDB InnoDB CREATE TABLE migration with an explicit primary key.
 
-- Capture MariaDB database defaults in schema bundles and support explicit truncation of one reviewed finite RANGE partition.
+- Capture MariaDB database defaults in portable schema bundle v2 and support explicit truncation of one reviewed finite RANGE partition.
 
 - Compose reviewed MariaDB ordinary-table appends and table renames as separate retained migration steps.
 
