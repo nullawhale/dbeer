@@ -26,7 +26,7 @@ struct DuckDBSchemaComparisonTests {
         forged.source?.connection?.duckdbFileIdentity = .init(device: "1", inode: "2")
         #expect(!forged.valid(for: "schema.start"))
         let bundle = SchemaComparisonRequest(source: .init(connection: source), schemas: ["main"])
-        #expect(!bundle.valid(for: "schema.bundle.start"))
+        #expect(bundle.valid(for: "schema.bundle.start"))
 
         let client = BackendClient(executableURL: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-u", "-c", """
         import json,sys
@@ -42,6 +42,7 @@ struct DuckDBSchemaComparisonTests {
         """])
         try await client.start()
         await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(.compareSchema("start", request)) }
+        await #expect(throws: BackendRequestError.invalidCommand) { try await client.request(.compareSchema("bundle.start", bundle)) }
         _ = await client.shutdown()
     }
 

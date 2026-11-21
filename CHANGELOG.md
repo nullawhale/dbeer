@@ -35,6 +35,10 @@
   manifest and table counts.
 - Copy supported data from a read-only DuckDB table to a reviewed new table
   on PostgreSQL, MySQL, or MariaDB.
+- Filter read-only DuckDB tables with typed conditions and follow declared
+  foreign keys to matching rows in the same file.
+- Export supported DuckDB schema definitions for version control. Compare an
+  unchanged export against a live read-only file.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

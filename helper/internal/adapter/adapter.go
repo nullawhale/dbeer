@@ -24,6 +24,10 @@ type DuckDBCatalogSession interface {
 	Catalog(context.Context, protocol.Command) protocol.Response
 }
 
+type DuckDBBrowseFilterSession interface {
+	SupportsDuckDBBrowseFilters() bool
+}
+
 // DuckDBReviewedChangesSession admits the current narrow native grid editor.
 type DuckDBReviewedChangesSession interface {
 	SupportsReviewedChanges() bool

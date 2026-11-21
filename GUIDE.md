@@ -44,7 +44,11 @@ catalog lists persistent tables and views in the selected database's root schema
 Inspect a relation to see column metadata, keys and its definition. The data
 grid displays up to 200 rows per page. Tables with an eligible primary key can
 open additional pages. Views and keyless tables display their first page.
-Custom browse filters are outside this preview.
+Use the grid filters on an ordinary read-only table to combine supported
+conditions with AND or OR. The filters support null checks, exact BIGINT and
+DECIMAL comparisons, literal text matching, BLOB equality and UUID equality.
+Follow a declared foreign key from a loaded row to open matching rows in the
+referenced table in the same file.
 
 Open **ER Diagram** from a connected DuckDB schema or table to build a diagram
 from declared foreign keys. The table picker searches the selected schema.
@@ -81,6 +85,10 @@ Compare the schema of two ordinary read-only DuckDB profiles in **Schema
 Comparison**. Basic numeric and Boolean columns and their primary and unique
 keys are compared in native ordinal order. The report shows incomplete evidence
 when definitions such as custom types or richer properties cannot be normalized.
+Use **Export Schema Bundle** on a read-only DuckDB profile to save supported
+table definitions and their typed metadata for version control. In **Schema
+Comparison**, select an unchanged export as the source and a read-only profile
+as the target to check for drift. The comparison is informational.
 
 On a connected DuckDB profile, use **Backup Database** to save a standalone
 database file at a new path. Close other tabs or profiles connected to that
@@ -2276,10 +2284,10 @@ synchronization SQL plan as described below.
 
 ## Schema bundles for Git
 
-Choose **Export Schema Bundle…** in a PostgreSQL, MySQL or SQLite connection's
-menu, enter the exact schemas and explicitly start **Capture Schema**. Capture
-uses a separate read-only connection with a deadline and Stop. Opening the sheet
-or restoring a workspace does not connect.
+Choose **Export Schema Bundle…** in a PostgreSQL, MySQL, SQLite or read-only
+DuckDB connection's menu. Enter the exact schemas and start **Capture Schema**.
+Capture uses a separate read-only connection with a deadline and Stop. Opening
+the sheet or restoring a workspace does not connect.
 
 Export into a new directory name. The bundle contains stable SQL files, a typed
 metadata snapshot and a manifest with dependencies, SHA-256 checksums and every

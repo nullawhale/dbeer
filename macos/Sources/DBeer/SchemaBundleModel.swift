@@ -47,7 +47,7 @@ final class SchemaBundleModel: ObservableObject, Identifiable {
          current: @escaping @MainActor () -> Bool = { true }, startAllowed: @escaping @MainActor () -> Bool = { true },
          factory: @escaping @MainActor (UUID) -> any SchemaComparisonBackend = { SchemaBundleHelperBackend(owner: $0) }) {
         self.profile = profile; self.resolve = resolve; self.current = current; self.startAllowed = startAllowed; self.factory = factory
-        schemas = [profile.engine == .postgresql ? "public" : profile.engine == .sqlite ? "main" : profile.database]
+        schemas = [profile.engine == .postgresql ? "public" : profile.engine.usesLocalDatabaseFile ? "main" : profile.database]
     }
     var isWorking: Bool { hasStarted && phase.isWorking }
     var canStart: Bool { !hasStarted && startAllowed() && current() && SchemaBundleManifest.schemasValid(schemas, engine: profile.engine.rawValue) }

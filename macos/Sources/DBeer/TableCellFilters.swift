@@ -92,8 +92,9 @@ enum TableCellFilters {
             guard condition.isValid else { throw TableCellFilterError(message: "This SQLite value exceeds the filter limit or cannot be compared exactly.") }
             return condition
         }
+        let binaryColumn = column.engine == .duckdb ? column.nativeType == "BLOB" : column.encoding == "base64"
         guard ["text", "binary"].contains(value.kind), let text = value.value,
-              (value.kind == "binary") == (column.encoding == "base64"),
+              (value.kind == "binary") == binaryColumn,
               value.kind != "binary" || Data(base64Encoded: text)?.base64EncodedString() == text else {
             throw TableCellFilterError(message: "A DEFAULT or unresolved value cannot identify a filter operand.")
         }

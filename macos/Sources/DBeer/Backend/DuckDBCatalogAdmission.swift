@@ -3,13 +3,25 @@ import Foundation
 enum DuckDBCatalogAdmission {
     static let catalogCapability = "duckdbCatalogV1"
     static let browseCapability = "duckdbBrowseV1"
-    static let capabilities: Set<String> = [catalogCapability, browseCapability]
+    static let filterCapability = "duckdbBrowseFiltersV1"
+    static let capabilities: Set<String> = [catalogCapability, browseCapability, filterCapability]
+
+    static func supportsFilters(_ capabilities: Set<String>) -> Bool {
+        Self.capabilities.isSubset(of: capabilities) && capabilities.contains("browseFilterTreeV1")
+    }
 
     static func admits(_ request: CatalogRequest, capabilities: Set<String>) -> Bool {
         guard capabilities.contains(catalogCapability), request.cursor == nil, request.typeChange == nil,
               request.relationshipScope == nil, request.identity?.isEmpty != false,
-              request.sort?.isEmpty != false, request.filters?.isEmpty != false, request.filterExpression == nil,
+              request.sort?.isEmpty != false,
               (request.kind == "search") == (request.search?.isEmpty == false) else { return false }
+        let hasFilters = request.filters?.isEmpty == false || request.filterExpression != nil
+        if hasFilters {
+            guard request.kind == "browse", request.objectKind == "table", supportsFilters(capabilities),
+                  request.filterExpression == nil || request.filters?.isEmpty != false,
+                  let expression = request.filterExpression ?? CatalogFilterExpression.conjunction(request.filters ?? []),
+                  allowsExpression(expression) else { return false }
+        }
         let tableOrView = request.objectKind == "table" || request.objectKind == "view"
         switch request.kind {
         case "schemas":
@@ -30,8 +42,68 @@ enum DuckDBCatalogAdmission {
         }
     }
 
-    static func allowsConfiguration(_ configuration: TableBrowseConfiguration) -> Bool {
-        configuration.filterExpression == nil && configuration.relationshipScope == nil && configuration.sort.isEmpty
+    static func allowsConfiguration(_ configuration: TableBrowseConfiguration, tableKind: String? = nil,
+                                    capabilities: Set<String> = []) -> Bool {
+        guard configuration.relationshipScope == nil, configuration.sort.isEmpty else { return false }
+        guard let expression = configuration.filterExpression else { return true }
+        return tableKind == "table" && supportsFilters(capabilities) && allowsExpression(expression)
+    }
+
+    private static func allowsExpression(_ expression: CatalogFilterExpression) -> Bool {
+        expression.isValid && !expression.hasNativeOperands && !expression.hasSQLiteOperands &&
+            conditions(in: expression).reduce(0) { $0 + ($1.value?.utf8.count ?? 0) } <= 1_024 * 1_024
+    }
+
+    private static func conditions(in expression: CatalogFilterExpression) -> [CatalogFilter] {
+        if let condition = expression.condition { return [condition] }
+        return (expression.children ?? []).flatMap(conditions(in:))
+    }
+
+    static func filtersMatchColumns(_ expression: CatalogFilterExpression?, columns: [[String: String]]) -> Bool {
+        guard let expression else { return true }
+        guard allowsExpression(expression) else { return false }
+        return conditions(in: expression).allSatisfy { condition in
+            let matches = columns.filter { ($0["name"] ?? "").utf8.elementsEqual(condition.column.utf8) }
+            guard matches.count == 1, let column = matches.first, (column["generated"] ?? "").isEmpty,
+                  let type = column["nativeType"], filterOperators(for: type).contains(condition.operator) else { return false }
+            guard let value = condition.value else { return ["isNull", "isNotNull"].contains(condition.operator) }
+            if let width = integerWidths[type] {
+                guard let integer = Int64(value), String(integer) == value else { return false }
+                if width == 64 { return true }
+                let limit: Int64 = 1 << (width - 1)
+                return (-limit..<limit).contains(integer)
+            }
+            if let decimal = decimalType(type) { return exactDecimal(value, precision: decimal.0, scale: decimal.1) }
+            if type == "UUID" { return UUID(uuidString: value)?.uuidString.lowercased() == value }
+            if type == "BLOB" { return Data(base64Encoded: value)?.base64EncodedString() == value }
+            return true
+        }
+    }
+
+    static func filterOperators(for type: String) -> Set<String> {
+        let comparison: Set<String> = ["eq", "ne", "isNull", "isNotNull"]
+        if integerWidths[type] != nil || decimalType(type) != nil { return comparison.union(["lt", "lte", "gt", "gte"]) }
+        if type == "VARCHAR" { return comparison.union(["contains"]) }
+        return ["BLOB", "UUID"].contains(type) ? comparison : []
+    }
+
+    private static let integerWidths = ["TINYINT": 8, "SMALLINT": 16, "INTEGER": 32, "BIGINT": 64]
+
+    private static func decimalType(_ name: String) -> (Int, Int)? {
+        guard name.hasPrefix("DECIMAL("), name.hasSuffix(")") else { return nil }
+        let parts = name.dropFirst(8).dropLast().split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 2, let precision = Int(parts[0]), let scale = Int(parts[1]),
+              (1...38).contains(precision), (0...precision).contains(scale), name == "DECIMAL(\(precision),\(scale))" else { return nil }
+        return (precision, scale)
+    }
+
+    private static func exactDecimal(_ value: String, precision: Int, scale: Int) -> Bool {
+        let unsigned = value.first == "-" ? value.dropFirst() : value[...]
+        let parts = unsigned.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count), let whole = parts.first, !whole.isEmpty,
+              whole == "0" || whole.first != "0" && whole.utf8.count <= precision - scale,
+              parts.count == 1 || (!parts[1].isEmpty && parts[1].utf8.count <= scale) else { return false }
+        return parts.allSatisfy { $0.utf8.allSatisfy { (48...57).contains($0) } }
     }
 
     static func hasStablePageOrder(_ table: TableReference, columns: [[String: String]]) -> Bool {

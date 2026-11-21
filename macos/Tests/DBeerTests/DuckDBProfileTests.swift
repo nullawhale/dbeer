@@ -292,6 +292,25 @@ struct DuckDBProfileTests {
             await next.value
             #expect(data.page == 1 && data.grid?.rows.count == 50 && data.tableResult?.rows?.first?.first == "201")
 
+            let secondPage = try #require(data.grid)
+            try #require(data.runtime.map { DuckDBCatalogAdmission.supportsFilters($0.capabilities) } == true)
+            TableBrowseNavigation.addCellFilter(.init(action: .equal, cell: .init(row: 0, column: 0), rows: []),
+                document: data, workspace: workspace, grid: secondPage)
+            #expect(data.hasPendingBrowseChanges && data.grid?.rows.count == 50)
+            let apply = try #require(TableBrowseNavigation.apply(document: data, workspace: workspace))
+            await apply.value
+            #expect(data.page == 0 && data.tableResult?.rows == [["201", "1", "seed"]])
+            #expect(data.tableSnapshotSource == nil)
+
+            let childData = try #require(await workspace.openData(child))
+            let childKey = try #require(childData.tableForeignKeys.first)
+            let childRow = try #require(childData.grid?.rows.first)
+            let existing = Set(workspace.documents.map(\.id))
+            await workspace.followForeignKey(childKey, rowID: childRow.id, in: childData, inNewTab: true)
+            let relatedData = try #require(workspace.documents.first { !existing.contains($0.id) })
+            #expect(relatedData.table?.name == "g2 Parent" && relatedData.tableResult?.rows == [["10", "1", "seed"]])
+            #expect(relatedData.browseConfiguration.filterExpression?.conditionCount == 2 && childData.grid?.rows.count == 1)
+
             let viewGroup = try #require(schemaNode.children?.first { $0.objectKind == "view" })
             await workspace.expand(viewGroup)
             let view = try #require(viewGroup.children?.first { $0.name == "g2 View" })

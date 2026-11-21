@@ -42,6 +42,43 @@ struct DuckDBCatalogAdmissionTests {
         #expect(!DuckDBCatalogAdmission.hasStablePageOrder(table, columns: [["name": "a", "primaryKey": "1", "nullable": "true"]]))
     }
 
+    @Test func filtersRequireNegotiatedTableScopeAndExactTypedOperands() throws {
+        let capable = paired.union([DuckDBCatalogAdmission.filterCapability, "browseFilterTreeV1"])
+        let grouped = CatalogFilterExpression.group("and", [
+            .predicate(.init(column: "amount", operator: "gte", value: "9007199254740993.1201")),
+            .group("or", [.predicate(.init(column: "payload", operator: "eq", value: "AP8=")),
+                          .predicate(.init(column: "payload", operator: "isNull"))])
+        ])
+        var request = CatalogRequest(kind: "browse", schema: "main", object: "items", objectKind: "table", page: 1,
+                                     filterExpression: grouped)
+        #expect(DuckDBCatalogAdmission.admits(request, capabilities: capable))
+        #expect(!DuckDBCatalogAdmission.admits(request, capabilities: paired))
+        request.objectKind = "view"
+        #expect(!DuckDBCatalogAdmission.admits(request, capabilities: capable))
+        request.objectKind = "table"
+        request.filters = [.init(column: "amount", operator: "eq", value: "0")]
+        #expect(!DuckDBCatalogAdmission.admits(request, capabilities: capable))
+        let metadata = [["name": "amount", "nativeType": "DECIMAL(38,4)"], ["name": "payload", "nativeType": "BLOB"],
+                        ["name": "key", "nativeType": "BIGINT"], ["name": "tiny", "nativeType": "TINYINT"]]
+        #expect(DuckDBCatalogAdmission.filtersMatchColumns(grouped, columns: metadata))
+        #expect(!DuckDBCatalogAdmission.filtersMatchColumns(grouped, columns: [metadata[0]]))
+        for condition in [CatalogFilter(column: "amount", operator: "eq", value: "1.00001"),
+                          .init(column: "payload", operator: "eq", value: "AP8"),
+                          .init(column: "key", operator: "eq", value: "9223372036854775808"),
+                          .init(column: "tiny", operator: "eq", value: "128")] {
+            #expect(!DuckDBCatalogAdmission.filtersMatchColumns(.predicate(condition), columns: metadata))
+        }
+        let blob = ResultColumn(index: 0, name: "payload", engine: .duckdb, nativeType: "BLOB")
+        let draft = try TableCellFilters.adding(.exclude, column: blob, values: [.init(kind: "binary", value: "AP8=")], to: .init())
+        #expect(draft.filterExpression?.children?.compactMap(\.condition?.operator) == ["ne", "isNull"])
+        #expect(DuckDBCatalogAdmission.filtersMatchColumns(draft.filterExpression, columns: metadata))
+        let uuidColumn = ResultColumn(index: 0, name: "identifier", engine: .duckdb, nativeType: "UUID")
+        let uuid = "018fb660-65b3-778e-a96b-dcdfcb72db01"
+        let captured = try #require(NativeValue(kind: "native", value: uuid, engine: "duckdb", nativeType: "UUID").navigationChangeValue(for: uuidColumn))
+        let uuidDraft = try TableCellFilters.adding(.equal, column: uuidColumn, values: [captured], to: .init())
+        #expect(uuidDraft.filterExpression?.condition?.value == uuid)
+    }
+
     @Test func generatedStatementsMatchExactRequestedObjectAndNoAdditionalSQL() {
         func result(kind: String, text: String) -> BackendMessage {
             .init(type: "query.result", requestId: "typed-catalog",

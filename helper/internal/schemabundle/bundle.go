@@ -79,7 +79,7 @@ func digest(b []byte) string   { h := sha256.Sum256(b); return hex.EncodeToStrin
 func refKey(ref sc.Ref) string { b, _ := json.Marshal(ref); return string(b) }
 func id(ref sc.Ref) string     { return digest([]byte(refKey(ref))) }
 func Supported(engine string) bool {
-	return engine == "postgresql" || engine == "mysql" || engine == "mariadb" || engine == "sqlite"
+	return engine == "postgresql" || engine == "mysql" || engine == "mariadb" || engine == "sqlite" || engine == "duckdb"
 }
 
 // FormatVersion is independent of the capability used to transport a bundle.
@@ -472,6 +472,8 @@ func builtin(engine string, ref sc.Ref) bool {
 		return ref.Schema == "" && (ref.Kind == "type" || ref.Kind == "collation")
 	case "sqlite":
 		return ref.Schema == "sqlite" && ref.Kind == "type"
+	case "duckdb":
+		return ref.Schema == "duckdb" && ref.Kind == "type"
 	}
 	return false
 }

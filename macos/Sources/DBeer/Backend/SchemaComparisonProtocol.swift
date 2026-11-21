@@ -59,6 +59,7 @@ struct SchemaComparisonSide: Codable, Equatable, Sendable {
 
 enum DuckDBSchemaComparisonAdmission {
     static let capability = "duckdbSchemaComparisonV1"
+    static let bundleCapability = "duckdbSchemaBundleV1"
 
     static func ordinary(_ settings: ConnectionSettings?) -> Bool {
         guard let settings, settings.engine == .duckdb else { return false }
@@ -89,8 +90,14 @@ struct SchemaComparisonRequest: Codable, Equatable, Sendable {
         if type != "schema.import.start", bundle != nil { return false }
         if let mariaDBDatabaseOptions, !mariaDBDatabaseOptions || !["schema.start", "schema.bundle.start"].contains(type) || source?.engine != .mariadb { return false }
         if usesDuckDB {
-            guard type == "schema.start", DuckDBSchemaComparisonAdmission.ordinary(source?.connection),
-                  DuckDBSchemaComparisonAdmission.ordinary(target?.connection) else { return false }
+            let liveSource = DuckDBSchemaComparisonAdmission.ordinary(source?.connection)
+            if type == "schema.bundle.start" {
+                guard liveSource && target == nil else { return false }
+            } else {
+                let verifiedBundle = source?.bundle.map { $0.databaseEngine == .duckdb && $0.valid(inspecting: false) } == true
+                guard type == "schema.start", liveSource || verifiedBundle,
+                      DuckDBSchemaComparisonAdmission.ordinary(target?.connection) else { return false }
+            }
         }
         let job = jobId.map(BackendMessage.validID) == true
         if type != "schema.plan", modelDigest != nil { return false }
@@ -140,7 +147,10 @@ struct SchemaCaptureContext: Codable, Equatable, Sendable {
         ["postgresql", "mysql", "mariadb", "cassandra", "sqlite", "duckdb"].contains(engine) && version.utf8.count <= 4_096 && database.utf8.count <= 256 &&
         ["repeatableRead", "bestEffort"].contains(consistency) && ["complete", "partial", "unknown"].contains(visibility) &&
         startedAt.utf8.count <= 64 && finishedAt.utf8.count <= 64 &&
-        (origin.map { $0.valid && ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine) && version.isEmpty && database.isEmpty && startedAt.isEmpty && finishedAt.isEmpty } ?? (!startedAt.isEmpty && !finishedAt.isEmpty))
+        (origin.map {
+            $0.valid && (["postgresql", "mysql", "mariadb", "sqlite"].contains(engine) || engine == "duckdb" && $0.kind == "bundle") &&
+                version.isEmpty && database.isEmpty && startedAt.isEmpty && finishedAt.isEmpty
+        } ?? (!startedAt.isEmpty && !finishedAt.isEmpty))
     }
 }
 struct SchemaComparisonScope: Codable, Equatable, Sendable { var kind: String; var excludedObjectKinds: [String] }

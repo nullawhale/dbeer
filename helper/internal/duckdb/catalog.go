@@ -223,8 +223,8 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 		(request.ObjectKind != "" && request.ObjectKind != "table" && request.ObjectKind != "view") {
 		return s.failure(ctx, c, "validation", "Invalid DuckDB catalog request.", false)
 	}
-	if request.Cursor != "" || len(request.Sort) != 0 || len(request.Filters) != 0 || request.FilterExpression != nil || request.RelationshipScope != nil {
-		return s.failure(ctx, c, "capability", "DuckDB browsing uses its default order without filters or cursors.", false)
+	if request.Cursor != "" || len(request.Sort) != 0 || request.RelationshipScope != nil {
+		return s.failure(ctx, c, "capability", "Use DuckDB's default table order and offset pages.", false)
 	}
 	if ctx.Err() != nil {
 		return s.failure(ctx, c, "cancelled", "DuckDB catalog inspection was cancelled.", false)
@@ -346,6 +346,22 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		return s.failure(ctx, c, "capability", "DuckDB views and tables without a primary key support only the first page.", false), nil
 	}
 	sql := "SELECT * FROM " + relation.name(request.Schema, request.Object, true)
+	expression, _ := request.EffectiveFilterExpression()
+	var args []any
+	if expression != nil {
+		if relation.kind != "table" || !s.SupportsDuckDBBrowseFilters() {
+			return s.failure(ctx, c, "capability", "DuckDB filters require an ordinary table browser.", false), nil
+		}
+		predicate, bound, err := s.compileBrowseFilters(ctx, relation, *expression)
+		if errors.Is(err, errDuckDBBrowseFilter) {
+			return s.failure(ctx, c, "validation", err.Error(), false), nil
+		}
+		if err != nil {
+			return protocol.Response{}, err
+		}
+		sql += " WHERE " + predicate
+		args = bound
+	}
 	if relation.primaryKey {
 		order, err := s.catalogPrimaryKeyOrder(ctx, relation)
 		if err != nil {
@@ -362,9 +378,22 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		before, _ = s.reviewedChangeTable(ctx, request.Schema, request.Object)
 	}
 	c.Type, c.SQL, c.Catalog, c.Stream = "execute", sql, nil, false
-	result := s.Execute(ctx, c)
+	var result protocol.Response
+	if expression == nil {
+		result = s.Execute(ctx, c)
+	} else {
+		if !s.sameFile() {
+			s.Close()
+			return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), false), nil
+		}
+		result = s.collectRead(ctx, c, nil, func(callbacks rawReadCallbacks) (rawReadReceipt, error) {
+			return runRawSelect(ctx, s.conn, sql, args, callbacks)
+		})
+	}
 	if result.Type == "query.result" {
-		result.SQL = sql
+		if expression == nil {
+			result.SQL = sql
+		}
 		if before.identity != "" {
 			after, err := s.reviewedChangeTable(ctx, request.Schema, request.Object)
 			if err == nil && after == before {

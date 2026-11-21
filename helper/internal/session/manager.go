@@ -695,6 +695,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						if _, ok := physical.(adapter.DuckDBCatalogSession); ok {
 							response.Capabilities = append(response.Capabilities, "catalog", protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability)
+							if filters, ok := physical.(adapter.DuckDBBrowseFilterSession); ok && filters.SupportsDuckDBBrowseFilters() {
+								response.Capabilities = append(response.Capabilities, protocol.BrowseFilterTreeCapability, protocol.DuckDBBrowseFiltersCapability)
+							}
 						}
 						if ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBRunToFileSupported(physical) {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBRunToFileCapability)

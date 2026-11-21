@@ -75,7 +75,11 @@ func (r SchemaComparisonRequest) DuckDBScopeValid(kind string) bool {
 		return c.DatabaseEngine() == "duckdb" && c.Valid() && c.Policy != nil && c.Policy.ReadOnly &&
 			!c.DuckDB.ReviewedWrites && c.DuckDBFileIdentity == nil
 	}
-	return kind == "schema.start" && ordinary(r.Source) && ordinary(r.Target)
+	if kind == "schema.bundle.start" {
+		return r.Target == nil && ordinary(r.Source)
+	}
+	bundle := r.Source != nil && r.Source.Bundle != nil && r.Source.Bundle.Engine == "duckdb" && r.Source.Valid() && !r.Source.Bundle.AllowSQLChanges
+	return kind == "schema.start" && (ordinary(r.Source) || bundle) && ordinary(r.Target)
 }
 
 type SchemaComparisonResponse struct {

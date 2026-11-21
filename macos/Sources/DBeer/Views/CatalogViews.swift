@@ -126,7 +126,7 @@ struct ProfileCatalogRow: View {
             }
         }
         menu.addCatalogAction(profile.engine == .mongodb ? "New JSON Script" : "New SQL Tab") { workspace.newDocument(profileID: profile.id) }
-        if [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine) {
+        if workspace.supportsSchemaBundle(profile) {
             menu.addCatalogAction("Export Schema Bundle…", enabled: workspace.canManageWorkspace) { workspace.showSchemaBundle(profile) }
         }
         if profile.engine != .duckdb {

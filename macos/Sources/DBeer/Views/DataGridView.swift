@@ -25,6 +25,7 @@ struct DataGridView: View {
     }
     private var supportsForeignKeys: Bool {
         guard let engine = grid.columns.first?.engine else { return false }
+        if engine == .duckdb { return TableBrowseNavigation.supportsCustomConfiguration(document: document, workspace: workspace) }
         return [.postgresql, .mysql, .mariadb, .sqlite].contains(engine)
     }
     private var selectedRelationshipRowID: UUID? {
@@ -175,7 +176,8 @@ struct DataGridView: View {
         view.onToggleRowDetails = { showingRowDetails.wrappedValue.toggle() }
         view.sortOrders = document.browseDraftConfiguration.sort
         let customConfiguration = TableBrowseNavigation.supportsCustomConfiguration(document: document, workspace: workspace)
-        if document.table != nil && canNavigate && grid.columns.first?.engine != .mongodb && customConfiguration {
+        if document.table != nil && canNavigate && grid.columns.first?.engine != .mongodb &&
+            TableBrowseNavigation.supportsCustomSorting(document: document, workspace: workspace) {
             view.onSortColumn = { index in
                 TableBrowseNavigation.sort(column: grid.columns[index].name, document: document, workspace: workspace)
             }
@@ -242,7 +244,10 @@ struct DataGridView: View {
             Button("Columns…") { showingColumns.wrappedValue = true }.controlHover()
                 .accessibilityIdentifier("gridColumns")
                 .popover(isPresented: showingColumns.projectedValue) { columnDetails }
-            if supportsForeignKeys { relatedRowsMenu; localRelationshipsMenu }
+            if supportsForeignKeys {
+                relatedRowsMenu
+                if grid.columns.first?.engine != .duckdb { localRelationshipsMenu }
+            }
             Spacer(minLength: 4)
             if !usesCursors {
                 ControlIconButton(systemName: "chevron.left") {
@@ -288,13 +293,15 @@ struct DataGridView: View {
             } else {
                 Text("Select one row to follow a foreign key")
             }
-            Divider()
-            Button("Find Incoming Relations…") {
-                showingIncoming.wrappedValue = true
-                Task { await workspace.discoverIncomingRows(document) }
-            }.disabled(!workspace.supportsRelationshipDiscovery(profileID: document.profileID) || document.incomingRelationships?.isBusy == true)
-            if document.incomingRelationships != nil {
-                Button("Show Incoming Relations…") { showingIncoming.wrappedValue = true }
+            if grid.columns.first?.engine != .duckdb {
+                Divider()
+                Button("Find Incoming Relations…") {
+                    showingIncoming.wrappedValue = true
+                    Task { await workspace.discoverIncomingRows(document) }
+                }.disabled(!workspace.supportsRelationshipDiscovery(profileID: document.profileID) || document.incomingRelationships?.isBusy == true)
+                if document.incomingRelationships != nil {
+                    Button("Show Incoming Relations…") { showingIncoming.wrappedValue = true }
+                }
             }
             Divider()
             Button(document.foreignKeysError == nil ? "Refresh Foreign Keys" : "Retry Foreign Keys") {

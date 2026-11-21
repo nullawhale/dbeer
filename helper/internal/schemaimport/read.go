@@ -251,6 +251,9 @@ func Read(ctx context.Context, source schemabundle.Source, workdir string, rende
 	if !inspecting && source.Engine != manifest.Engine {
 		return result, ErrChanged
 	}
+	if manifest.Engine == "duckdb" && source.AllowSQLChanges {
+		return result, ErrUnsupported
+	}
 	captureBytes, err := p.read(ctx, "capture.json", manifest.Capture.Bytes)
 	if err != nil {
 		return result, err
@@ -355,17 +358,28 @@ func Read(ctx context.Context, source schemabundle.Source, workdir string, rende
 	if err != nil {
 		return result, ErrInvalid
 	}
-	imported, manual, err := importDefinitions(ctx, capture, manifest, files, render)
-	if err != nil {
-		return result, err
-	}
-	imported, manual, err = reconcile(ctx, imported)
-	if err != nil {
-		return result, err
-	}
-	imported, err = schemabundle.Canonical(ctx, imported)
-	if err != nil {
-		return result, err
+	imported, manual := capture, 0
+	if manifest.Engine == "duckdb" {
+		// DuckDB imports the verified typed capture. The regenerated baseline
+		// and byte checks above already bind every unchanged SQL file.
+		for _, object := range manifest.Objects {
+			if object.State != "included" {
+				manual++
+			}
+		}
+	} else {
+		imported, manual, err = importDefinitions(ctx, capture, manifest, files, render)
+		if err != nil {
+			return result, err
+		}
+		imported, manual, err = reconcile(ctx, imported)
+		if err != nil {
+			return result, err
+		}
+		imported, err = schemabundle.Canonical(ctx, imported)
+		if err != nil {
+			return result, err
+		}
 	}
 	if err = p.check(ctx, names); err != nil {
 		return result, err

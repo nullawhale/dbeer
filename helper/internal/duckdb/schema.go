@@ -5,7 +5,6 @@ package duckdb
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	sc "dbeer/helper/internal/schemacompare"
@@ -197,14 +196,6 @@ func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any,
 		}
 	}
 	return sink.Table(t)
-}
-
-func normalizedSchemaType(native string) bool {
-	switch native {
-	case "BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT":
-		return true
-	}
-	return strings.HasPrefix(native, "DECIMAL(") && strings.HasSuffix(native, ")") && !strings.ContainsAny(native, "[]")
 }
 
 func (s *Session) captureSchemaKeys(ctx context.Context, args []any, table *sc.Table) error {

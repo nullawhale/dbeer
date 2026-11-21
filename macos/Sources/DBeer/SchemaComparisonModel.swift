@@ -133,6 +133,7 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
     var canStart: Bool {
         guard !hasStarted, !isInspecting, startAllowed(), mappings.valid,
               let sourceEngine, sourceEngine == targetEngine else { return false }
+        if sourceEngine == .duckdb, targetMode == .bundle { return false }
         let selected = [sourceMode == .connection ? profiles.first { $0.id == sourceID } : nil,
                         targetMode == .connection ? profiles.first { $0.id == targetID } : nil].compactMap { $0 }
         guard current(selected) else { return false }

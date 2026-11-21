@@ -105,6 +105,10 @@ extension NativeValue {
 
     /// Native textual wire data is admitted only by the existing declaration/OID-backed navigation path.
     func navigationChangeValue(for column: ResultColumn) -> ChangeValue? {
+        if column.engine == .duckdb, column.nativeType == "UUID", kind == "native", engine == "duckdb", nativeType == "UUID",
+           matches(column), let value, UUID(uuidString: value)?.uuidString.lowercased() == value {
+            return .init(kind: "text", value: value)
+        }
         guard valid, [.postgresql, .mysql, .mariadb].contains(column.engine), engine == column.engine.rawValue,
               typeIdentity?.hasPrefix("unresolved:") != true,
               nativeType.map({ Data($0.utf8) == Data(column.nativeType.utf8) }) == true,

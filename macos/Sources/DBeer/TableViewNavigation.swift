@@ -97,6 +97,13 @@ struct TableForeignKey: Identifiable, Equatable, Sendable {
                       value.kind != "binary" || Data(base64Encoded: text) != nil else {
                     throw TableNavigationFailure("The foreign-key value cannot be represented by the table filter. Use SQL to inspect this relationship.")
                 }
+                let column = sourceColumns[index]
+                if column.engine == .duckdb {
+                    guard DuckDBCatalogAdmission.filterOperators(for: column.nativeType).contains("eq"),
+                          (value.kind == "binary") == (column.nativeType == "BLOB") else {
+                        throw TableNavigationFailure("This DuckDB key type is outside the supported table filter scope.")
+                    }
+                }
                 return CatalogFilter(column: pair.target, operator: "eq", value: text)
             default: throw TableNavigationFailure("The foreign-key value has an unsupported representation.")
             }

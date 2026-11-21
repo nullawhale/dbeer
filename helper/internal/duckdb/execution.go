@@ -53,7 +53,12 @@ func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adap
 			c.ResultValues != protocol.NativeResultValuesFormat || sink == nil || c.Authorization == "") {
 		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
 	}
+	return s.collectRead(ctx, c, sink, func(callbacks rawReadCallbacks) (rawReadReceipt, error) {
+		return runRawRead(ctx, s.conn, c.SQL, callbacks)
+	})
+}
 
+func (s *Session) collectRead(ctx context.Context, c protocol.Command, sink adapter.ResultSink, run func(rawReadCallbacks) (rawReadReceipt, error)) protocol.Response {
 	started := time.Now()
 	result := duckDBResult{
 		response: protocol.Response{Type: "query.result", RequestID: c.RequestID, SessionID: c.SessionID, QueryID: c.QueryID,
@@ -64,7 +69,7 @@ func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adap
 		result.response.NativeValues = [][]protocol.NativeValue{}
 	}
 
-	receipt, err := runRawRead(ctx, s.conn, c.SQL, rawReadCallbacks{
+	receipt, err := run(rawReadCallbacks{
 		Begin: result.begin,
 		BeforeFetch: func(context.Context) error {
 			if !s.sameFile() {

@@ -55,6 +55,8 @@ func renderSchemaDefinition(ctx context.Context, capture schemacompare.Capture, 
 	switch capture.Context.Engine {
 	case "sqlite":
 		return sqlitedb.RenderSchemaDefinition(ctx, capture, ref)
+	case "duckdb":
+		return duckdb.RenderSchemaDefinition(ctx, capture, ref)
 	case "postgresql":
 		return postgres.RenderSchemaDefinition(ctx, capture, ref)
 	case "mysql":
@@ -253,7 +255,8 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 						protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability, protocol.DuckDBCreateCapability,
 						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBLogicalBackupCapability,
 						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability,
-						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability)
+						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBSchemaBundleCapability,
+						protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability, protocol.DuckDBBrowseFiltersCapability)
 				}
 				if duckdb.ExplainAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBExplainCapability)

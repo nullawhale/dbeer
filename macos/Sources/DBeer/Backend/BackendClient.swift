@@ -119,6 +119,7 @@ actor BackendClient {
     private var resultComparisonSupported = false
     private var schemaComparisonSupported = false
     private var duckDBSchemaComparisonSupported = false
+    private var duckDBSchemaBundleSupported = false
     private var duckDBSchemaComparisonJobs: Set<String> = []
     private var schemaBundleSupported = false
     private var mariaDBDatabaseOptionsSupported = false
@@ -1501,7 +1502,8 @@ actor BackendClient {
                   command.protocolVersion == nil, command.stream == nil, command.export == nil, command.changes == nil,
                   command.operations == nil, command.authorization == nil, command.sequence == nil, command.sshTrust == nil,
                   command.insert == nil, command.comparison == nil else { throw BackendRequestError.invalidCommand }
-            if command.schemaComparison?.usesDuckDB == true && !duckDBSchemaComparisonSupported ||
+            let supportsDuckDB = command.type == "schema.bundle.start" ? duckDBSchemaBundleSupported : duckDBSchemaComparisonSupported
+            if command.schemaComparison?.usesDuckDB == true && !supportsDuckDB ||
                 command.type == "schema.plan" && command.schemaComparison?.jobId.map(duckDBSchemaComparisonJobs.contains) == true {
                 throw BackendRequestError.invalidCommand
             }
@@ -1750,6 +1752,8 @@ actor BackendClient {
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
             (!capabilities.contains(DuckDBReviewedWriteAdmission.rowsCapability) || (reviewedWrites && duckDBReviewedRowsSupported)) &&
             capabilities.contains(DuckDBAgentFileIdentity.capability) == expectsAgentIdentity &&
+            (!capabilities.contains(DuckDBCatalogAdmission.filterCapability) ||
+                (DuckDBCatalogAdmission.supportsFilters(capabilities) && !expectsAgentIdentity)) &&
             (!capabilities.contains(DuckDBBackupRequest.capability) || (duckDBBackupSupported && !expectsAgentIdentity && !reviewedWrites)) &&
             (!capabilities.contains(DuckDBBackupKind.logical.capability) ||
                 (duckDBLogicalBackupSupported && !expectsAgentIdentity && !reviewedWrites &&
@@ -2053,6 +2057,7 @@ actor BackendClient {
             resultComparisonSupported = reply.capabilities?.contains("resultComparisonV1") == true
             schemaComparisonSupported = reply.capabilities?.contains("schemaComparisonV1") == true
             duckDBSchemaComparisonSupported = reply.capabilities?.contains(DuckDBSchemaComparisonAdmission.capability) == true
+            duckDBSchemaBundleSupported = reply.capabilities?.contains(DuckDBSchemaComparisonAdmission.bundleCapability) == true
             schemaBundleSupported = reply.capabilities?.contains("schemaBundleV1") == true
             mariaDBDatabaseOptionsSupported = reply.capabilities?.contains("schemaMariaDBDatabaseOptionsV1") == true
             schemaBundleSourceSupported = reply.capabilities?.contains("schemaBundleSourceV1") == true
@@ -3448,9 +3453,14 @@ actor BackendClient {
         guard let requested = command.schemaComparison, let response = reply.schemaComparison,
               requested.jobId == nil || requested.jobId == response.jobId else { throw BackendTransportError(.invalidMessage) }
         let duckDB = requested.usesDuckDB || duckDBSchemaComparisonJobs.contains(response.jobId)
-        if duckDB || response.summary?.engine == "duckdb" {
-            guard duckDB, duckDBSchemaComparisonSupported,
-                  response.summary.map({ $0.engine == "duckdb" }) ?? true, response.plan == nil else {
+        if response.importSummary?.source.databaseEngine == .duckdb, !duckDBSchemaBundleSupported {
+            throw BackendTransportError(.invalidMessage)
+        }
+        if duckDB || response.summary?.engine == "duckdb" || response.bundleSummary?.engine == "duckdb" {
+            let bundle = command.type.hasPrefix("schema.bundle.")
+            guard duckDB, bundle ? duckDBSchemaBundleSupported : duckDBSchemaComparisonSupported,
+                  response.summary.map({ $0.engine == "duckdb" }) ?? true,
+                  response.bundleSummary.map({ $0.engine == "duckdb" }) ?? true, response.plan == nil else {
                 throw BackendTransportError(.invalidMessage)
             }
         }

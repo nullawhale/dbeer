@@ -2026,8 +2026,9 @@ final class ApplicationWorkspace: ObservableObject {
                 }
                 if runtime.engine == .duckdb {
                     guard runtime.capabilities.contains(DuckDBCatalogAdmission.browseCapability),
-                          DuckDBCatalogAdmission.allowsConfiguration(document.browseConfiguration) else {
-                        document.localError = "This helper cannot load the saved DuckDB table view. Use an unfiltered, unsorted view with DuckDB browsing support."
+                          DuckDBCatalogAdmission.allowsConfiguration(document.browseConfiguration, tableKind: table.kind,
+                            capabilities: runtime.capabilities) else {
+                        document.localError = "This DuckDB view requires supported table filters and the default order. Reconnect with a compatible helper or edit the saved view."
                         return
                     }
                 }
@@ -2053,9 +2054,12 @@ final class ApplicationWorkspace: ObservableObject {
                 guard canStartOperation(document, forNavigating: forNavigating), !document.stopRequested else { return }
                 let historyProfile = SQLHistoryProfile(profile, currentKeyspace: runtime.currentKeyspace)
                 let configuration = document.browseConfiguration
-                if runtime.engine == .duckdb, !DuckDBCatalogAdmission.allowsConfiguration(configuration) {
-                    document.localError = "DuckDB table filters and custom sorting are unavailable."
-                    return
+                if runtime.engine == .duckdb {
+                    guard DuckDBCatalogAdmission.allowsConfiguration(configuration, tableKind: table.kind, capabilities: runtime.capabilities),
+                          DuckDBCatalogAdmission.filtersMatchColumns(configuration.filterExpression, columns: metadata) else {
+                        document.localError = "Choose supported DuckDB columns and exact filter values using the default order."
+                        return
+                    }
                 }
                 if let scope = configuration.relationshipScope,
                    runtime.engine != .sqlite || !runtime.capabilities.contains(SQLiteRelationshipScope.capability) || !scope.matches(table) {
