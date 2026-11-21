@@ -138,14 +138,21 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         self.mariaDBMixedRebuildSupported = mariaDBMixedRebuildSupported
         self.mariaDBMixedReorderSupported = mariaDBMixedReorderSupported
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.sessionIsKnownClosed = sessionIsKnownClosed; self.changed = changed
+        if isDuckDBCreate { draft = initialDraft }
     }
+    var isDuckDBCreate: Bool { profile.engine == .duckdb && originalCreate }
+
+    private var initialDraft: StructureDraft {
+        if isDuckDBCreate { return DuckDBStructureCreateAdmission.draft() }
+        return .init(columns: create ? [Self.emptyColumn] : [])
+    }
+
     static var emptyColumn: StructureColumn {
         .init(name: "", type: .init(kind: "integer"), nullable: true, default: .init(kind: "none"))
     }
     var hasDraft: Bool {
         guard outcome == nil else { return false }
-        let initial = StructureDraft(columns: create ? [Self.emptyColumn] : [])
-        return preview != nil || draft != initial
+        return preview != nil || draft != initialDraft
     }
 
     var destructiveAvailable: Bool { [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine) && destructiveSupported() }
@@ -367,7 +374,8 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     }
     private var needsAuthoring: Bool { draft.requiresAuthoringV2 || !create && draft.columns.count > 1 }
     var canReconcileRenamedTarget: Bool { outcomeReview?.plan.resultTarget != nil && outcome?.state == "outcomeUnknown" }
-    var canPreview: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && baseline != nil && advancedDraftPermitted && draft.valid(for: profile.engine) && hasExactReconstructionOrder && authoringPermitted && outcome == nil && (operationSupport?.permits("structure.preview", legacyAllowed: true) ?? true) }
+    var canPreview: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && baseline != nil && advancedDraftPermitted &&
+        (!isDuckDBCreate || DuckDBStructureCreateAdmission.validDraft(draft)) && draft.valid(for: profile.engine) && hasExactReconstructionOrder && authoringPermitted && outcome == nil && (operationSupport?.permits("structure.preview", legacyAllowed: true) ?? true) }
     var canApply: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && preview != nil && authoringPermitted && outcome == nil && !profile.policy.readOnly && (operationSupport?.availability("structure.apply").map { $0.state == .available } ?? true) }
     var canValidateData: Bool {
         !isBusy && !closing && operationsAllowed() && !invalidated && (destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted || mariaDBDecimalNarrowingDraftPermitted) &&
@@ -433,6 +441,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         return reply
     }
     func load(useResultTarget: Bool = false) async {
+        guard !isDuckDBCreate || outcome == nil else { return }
         guard !isBusy, !closing, !targetWasDropped, operationsAllowed(), target.valid, validateBinding() else { return }
         isBusy = true; cancelRequested = false; error = nil; preview = nil; validation = nil; statusNotice = nil
         let reconcilingExecution = outcomeReview != nil
@@ -509,7 +518,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             outcomeReview = nil
             outcome = nil
             executionSessionID = nil
-            draft = restoredDraftDocument?.draft ?? .init(columns: create ? [Self.emptyColumn] : [])
+            draft = restoredDraftDocument?.draft ?? initialDraft
             restoredDraftDocument = nil
             fileNotice = nil
             if reconcilingExecution {
@@ -643,7 +652,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         let apply = StructureApply(planId: plan.id, digest: plan.digest, executionId: UUID().uuidString)
         defer { isBusy = false; isApplying = false }
         do {
-            if plan.requiresDestructiveAuthoring || reviewedDraft.requiresDestructiveAuthoring || reviewedDraft.hasReconstructionIntent {
+            if isDuckDBCreate || plan.requiresDestructiveAuthoring || reviewedDraft.requiresDestructiveAuthoring || reviewedDraft.hasReconstructionIntent {
                 guard await confirmPlan(plan, reviewedDraft) else { return }
                 try requireBinding()
                 guard preview == plan, draft == reviewedDraft, authoringPermitted else {
@@ -714,7 +723,8 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
                 throw BackendTransportError(.invalidMessage)
             }
             guard let retained = reply.outcome else {
-                statusNotice = "The original helper has no retained report. Inspect and load the current structure to resolve the existing outcome."
+                statusNotice = isDuckDBCreate ? "The original helper has no retained report. Use the Connections catalog to inspect the current table." :
+                    "The original helper has no retained report. Inspect and load the current structure to resolve the existing outcome."
                 return
             }
             guard matchesExecution(retained, plan: review.plan, executionID: review.id),
@@ -745,9 +755,11 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             case "applying":
                 statusNotice = "The original execution is still in progress. Check its status again after completion."
             case "outcomeUnknown":
-                statusNotice = "The helper still reports an unknown outcome. Inspect and load the current structure before another preview."
+                statusNotice = isDuckDBCreate ? "The helper still reports an unknown outcome. Use the Connections catalog to inspect the current table." :
+                    "The helper still reports an unknown outcome. Inspect and load the current structure before another preview."
             default:
-                statusNotice = "Retained execution acknowledgement loaded. Load the current structure before preparing another preview."
+                statusNotice = isDuckDBCreate ? "Retained execution acknowledgement loaded. Use the Connections catalog to inspect the current table." :
+                    "Retained execution acknowledgement loaded. Load the current structure before preparing another preview."
             }
         } catch {
             self.error = "Execution status could not be verified. Retained execution evidence is kept. " + error.localizedDescription
@@ -759,6 +771,10 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
               value.planId.utf8.elementsEqual(plan.id.utf8), value.steps.count == plan.sql.count,
               value.droppedTarget == (plan.droppedTarget && value.state == "applied") else { return false }
         if plan.droppedTarget && profile.engine == .mariadb { return value.observed == nil }
+        if isDuckDBCreate {
+            guard let observed = value.observed else { return value.state == "applying" || value.refreshError?.isEmpty == false }
+            return value.state == "applied" && DuckDBStructureCreateAdmission.observes(observed, target: plan.target, draft: outcomeReview?.draft ?? draft)
+        }
         guard let observed = value.observed else { return true }
         let reviewed = outcomeReview?.draft ?? draft
         if reviewed.mariaDBTimestampHistoryAppend {
@@ -796,7 +812,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         return .init(engine: profile.engine, target: target, draft: draft)
     }
     var canSaveDraft: Bool { !isBusy && !closing && portableDraft.valid }
-    var canOpenDraft: Bool { !isBusy && !closing && !invalidated && outcome == nil }
+    var canOpenDraft: Bool { !isDuckDBCreate && !isBusy && !closing && !invalidated && outcome == nil }
     var draftFileLabel: String? {
         guard let draftFileURL else { return nil }
         return draftFileURL.lastPathComponent + (savedDraftDocument == portableDraft ? " · Saved" : " · Edited")
@@ -874,7 +890,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     func discard(forClosing: Bool = false) {
         guard !isBusy, forClosing || !closing else { return }
         restoredDraftDocument = nil
-        draft = .init(columns: create ? [Self.emptyColumn] : []); preview = nil
+        draft = initialDraft; preview = nil
     }
     func stop() async {
         cancelRequested = true

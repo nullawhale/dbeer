@@ -113,7 +113,26 @@ func (manager *Manager) forgetPending(command protocol.Command) {
 	manager.controlMu.Unlock()
 }
 
+type duckDBStructureCreator interface {
+	SupportsReviewedStructureCreate() bool
+	SupportsRetainedStructureStatus() bool
+}
+
 func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) bool {
+	if structure, ok := physical.(duckDBStructureCreator); ok && structure.SupportsRetainedStructureStatus() {
+		switch command.Type {
+		case "operation.assess":
+			return len(command.Operations) == 1 && command.Operations[0].Type == "structure.apply" && structure.SupportsReviewedStructureCreate()
+		case "structure.load", "structure.preview", "structure.apply":
+			return command.Structure != nil && command.Structure.ValidDuckDBCreate(command.Type) && structure.SupportsReviewedStructureCreate()
+		case "structure.status", "structure.close":
+			return command.Structure != nil && command.Structure.ValidDuckDBCreate(command.Type)
+		case "cancel", "disconnect":
+			return true
+		default:
+			return false
+		}
+	}
 	switch command.Type {
 	case "execute", "operation.assess", "cancel", "disconnect":
 		return true
@@ -549,7 +568,13 @@ func (owner *owner) run(connectCommand protocol.Command) {
 			if managedDuckDBOwner {
 				changes, ok := physical.(adapter.DuckDBReviewedChangesSession)
 				if !ok || !changes.SupportsReviewedChanges() {
-					err = &adapter.ConnectionError{Category: "capability", Message: "Native DuckDB reviewed updates are unavailable."}
+					err = &adapter.ConnectionError{Category: "capability", Message: "Native DuckDB reviewed writes are unavailable."}
+				}
+				if owner.structureOnly {
+					creator, ok := physical.(duckDBStructureCreator)
+					if !ok || !creator.SupportsReviewedStructureCreate() {
+						err = &adapter.ConnectionError{Category: "capability", Message: "Native DuckDB reviewed table creation is unavailable."}
+					}
 				}
 			}
 			if owner.monitorOnly {
@@ -677,11 +702,20 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if engine == "duckdb" {
+						if owner.structureOnly {
+							response.Capabilities = []string{"cancel", "executionPolicy", "operationAssessment", tableedit.Capability,
+								protocol.DuckDBReviewedWriteCapability, protocol.DuckDBStructureCreateCapability}
+							outgoing = append(outgoing, response)
+							continue
+						}
 						if managedDuckDBOwner {
 							response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
 								return capability == protocol.DuckDBReadOnlyCapability || capability == "serverReadOnly"
 							})
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, "gridEditing")
+							if _, ok := physical.(duckDBStructureCreator); ok {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability)
+							}
 						}
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBPhysicalBackupCapability)
@@ -808,7 +842,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				owner.manager.forgetPending(command)
 				owner.invalidateGrant()
 				response := rejectedCommand(command, "capability", "This operation is unavailable for the selected DuckDB owner.")
-				response.Connected, response.TransactionStatus = physical != nil, txStatus
+				if physical != nil && txStatus != "unknown" {
+					response.Connected, response.TransactionStatus = true, txStatus
+				}
 				outgoing = append(outgoing, response)
 				continue
 			}

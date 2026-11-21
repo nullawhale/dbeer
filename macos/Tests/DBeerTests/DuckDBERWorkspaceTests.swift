@@ -91,6 +91,22 @@ struct DuckDBERWorkspaceTests {
             #expect(graph.relationships.count == 2 && graph.relationships.allSatisfy { $0.target.profileID == first.id })
             #expect(graph.sourceState(first.id).context?.sessionID != graph.sourceState(second.id).context?.sessionID)
 
+            let diagramFile = directory.appendingPathComponent("two-files.svg")
+            await workspace.exportERDiagram(diagram, scope: .diagram, format: .svg, options: .init(), to: diagramFile)
+            #expect(workspace.erDiagramExports[diagram.id]?.model.phase == .completed)
+            let svg = try String(contentsOf: diagramFile, encoding: .utf8)
+            let encoded = try #require(svg.components(separatedBy: "data-format=\"base64-json-v1\">").last?
+                .components(separatedBy: "</metadata>").first)
+            let metadata = try #require(Data(base64Encoded: encoded))
+            let exported = try #require(JSONSerialization.jsonObject(with: metadata) as? [String: Any])
+            let tables = try #require(exported["tables"] as? [[String: Any]])
+            let edges = try #require(exported["relationships"] as? [[String: Any]])
+            #expect(tables.count == 4 && edges.count == 2)
+            let exportedEdge = try #require(edges.first { $0["sourceName"] as? String == "Child Record" })
+            let columns = try #require(exportedEdge["columns"] as? [[String: String]])
+            #expect(exportedEdge["kind"] as? String == "declared" && exportedEdge["targetName"] as? String == "Parent Record")
+            #expect(columns == [["source": "Ref B", "target": "B"], ["source": "Ref A", "target": "A"]])
+
             await workspace.flushDocuments()
             await workspace.shutdown()
             let reopenedWorkspace = makeWorkspace()

@@ -3794,12 +3794,13 @@ final class ApplicationWorkspace: ObservableObject {
         invalidateStructureMetadata(profileID)
     }
 
-    func recordStructureOutcome(_ profileID: UUID, schema: String, table: String, review: TableStructureExecutionReview) {
+    func recordStructureOutcome(_ profileID: UUID, schema: String, table: String, review: TableStructureExecutionReview, refreshMetadata: Bool = true) {
         if let index = structureOutcomeReports.firstIndex(where: { $0.outcome.executionId == review.outcome.executionId }) {
             structureOutcomeReports[index].review = review
         } else {
             structureOutcomeReports.append(.init(profileID: profileID, schema: schema, table: table, review: review))
         }
+        guard refreshMetadata else { return }
         schemaComparison?.dismissPlan()
         dataComparison?.dismissPlan()
         invalidateStructureMetadata(profileID)

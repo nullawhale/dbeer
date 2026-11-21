@@ -179,8 +179,9 @@ type ObservedColumn struct {
 	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
-	CandidateMariaDBMixedRebuild bool `json:"-"`
-	MariaDBMixedRebuildAvailable bool `json:"mariaDBMixedRebuildAvailable,omitempty"`
+	DuckDBCatalog                string `json:"duckDBCatalog,omitempty"`
+	CandidateMariaDBMixedRebuild bool   `json:"-"`
+	MariaDBMixedRebuildAvailable bool   `json:"mariaDBMixedRebuildAvailable,omitempty"`
 
 	MariaDBTimestampHistoryObserved bool `json:"-"`
 	MariaDBTimestampHistory         bool `json:"mariaDBTimestampHistory,omitempty"`
@@ -292,6 +293,23 @@ type Request struct {
 	BaselineID                         string            `json:"baselineId,omitempty"`
 	Draft                              *Draft            `json:"draft,omitempty"`
 	Apply                              *Apply            `json:"apply,omitempty"`
+}
+
+// ValidDuckDBCreate excludes options for other engines from the dedicated
+// DuckDB structure route; the adapter validates the retained typed draft.
+func (r Request) ValidDuckDBCreate(command string) bool {
+	switch command {
+	case "structure.load":
+		return r.Valid(command) && r.Target != nil && r.Target.Schema == "main" && r.Target.Create && !r.Target.Reconcile && r == (Request{Target: r.Target})
+	case "structure.preview":
+		return r.Valid(command) && r == (Request{BaselineID: r.BaselineID, Draft: r.Draft})
+	case "structure.apply":
+		return r.Valid(command) && r == (Request{Apply: r.Apply})
+	case "structure.status", "structure.close":
+		return r == (Request{})
+	default:
+		return false
+	}
 }
 
 func (r Request) Valid(command string) bool {
@@ -615,6 +633,21 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	s.plan = nil
 	s.baseline = nil
+	if b.Engine == "duckdb" {
+		observedTarget := b.Target
+		observedTarget.Create = false
+		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
+			fresh := *executions[0].Observation
+			if b.Target.Create && fresh.Engine == b.Engine && fresh.Target == observedTarget && fresh.Scope == b.Scope && ValidBaseline(fresh) {
+				fresh.ID = Token()
+				s.outcome.Observed = &fresh
+			}
+		}
+		if s.outcome.Observed == nil {
+			s.outcome.RefreshError = "Inspect the current DuckDB table separately to reconcile this retained result."
+		}
+		return Reply{Outcome: s.outcome}, nil
+	}
 	if p.DroppedTarget && s.outcome.State == "applied" {
 		s.outcome.DroppedTarget = true
 		if len(p.Conditions) == 1 && p.Conditions[0].NativeTargetID != "" && s.outcome.Steps[0].Message != "" {

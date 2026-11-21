@@ -126,6 +126,14 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			if _, ok := duckDBExplainSupport(sessions[0]); !ok {
 				return protocol.ErrorResponse(command, "capability", "DuckDB Explain is unavailable for this owner.")
 			}
+		case "structure.apply":
+			if policy.ReadOnly || !owner.structureOnly || len(sessions) == 0 {
+				return protocol.ErrorResponse(command, "capability", "DuckDB reviewed table creation requires its dedicated managed owner.")
+			}
+			structure, ok := sessions[0].(duckDBStructureCreator)
+			if !ok || !structure.SupportsReviewedStructureCreate() {
+				return protocol.ErrorResponse(command, "capability", "Native DuckDB reviewed table creation is unavailable.")
+			}
 		case "changes.apply":
 			if policy.ReadOnly || len(sessions) == 0 {
 				return protocol.ErrorResponse(command, "capability", "DuckDB reviewed updates require a managed owner.")

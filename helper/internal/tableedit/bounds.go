@@ -2,11 +2,20 @@ package tableedit
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
+	"unicode/utf8"
 )
 
 func ValidBaseline(b Baseline) bool {
-	if !b.Advanced.Valid(b.Engine) || !b.Target.Valid() || b.Target.Reconcile || !IsDigest(b.Fingerprint) || b.Engine != "postgresql" && b.Engine != "mysql" && b.Engine != "mariadb" && b.Engine != "sqlite" || len(b.Columns) > MaxColumns || len(b.Keys) > 256 || len(b.Indexes) > 256 || len(b.Limitations) > 64 {
+	if !b.Advanced.Valid(b.Engine) || !b.Target.Valid() || b.Target.Reconcile || !IsDigest(b.Fingerprint) || b.Engine != "postgresql" && b.Engine != "mysql" && b.Engine != "mariadb" && b.Engine != "sqlite" && b.Engine != "duckdb" || len(b.Columns) > MaxColumns || len(b.Keys) > 256 || len(b.Indexes) > 256 || len(b.Limitations) > 64 {
+		return false
+	}
+	if b.Engine == "duckdb" {
+		if !validDuckDBCreateBaseline(b) {
+			return false
+		}
+	} else if b.DuckDBCatalog != "" {
 		return false
 	}
 	raw, e := json.Marshal(b)
@@ -51,4 +60,29 @@ func ValidBaseline(b Baseline) bool {
 		}
 	}
 	return true
+}
+
+func validDuckDBCreateBaseline(b Baseline) bool {
+	if b.Target.Schema != "main" || !IsDigest(b.Scope) || b.DuckDBCatalog == "" || len(b.DuckDBCatalog) > 256 ||
+		!utf8.ValidString(b.DuckDBCatalog) || strings.ContainsRune(b.DuckDBCatalog, 0) || len(b.Indexes) != 0 ||
+		b.Advanced != nil || b.DependencyProof {
+		return false
+	}
+	if b.Target.Create {
+		return b.NativeTargetID == "" && len(b.Columns)+len(b.Keys) == 0
+	}
+	if !IsDigest(b.NativeTargetID) || len(b.Columns) != 2 || len(b.Keys) != 1 || b.Columns[0].Name == b.Columns[1].Name {
+		return false
+	}
+	key := b.Keys[0]
+	if key.Kind != "primary" || key.Name != "PRIMARY" || len(key.Columns) != 1 || key.Reference != nil || len(key.ReferenceColumns) != 0 || key.OnDelete != "" || key.OnUpdate != "" {
+		return false
+	}
+	for _, c := range b.Columns {
+		if !reflect.DeepEqual(c, ObservedColumn{Name: c.Name, NativeType: "BIGINT", Nullable: c.Nullable}) ||
+			c.Nullable == (c.Name == key.Columns[0]) {
+			return false
+		}
+	}
+	return b.Columns[0].Nullable != b.Columns[1].Nullable
 }

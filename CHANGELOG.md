@@ -39,6 +39,8 @@
   foreign keys to matching rows in the same file.
 - Export supported DuckDB schema definitions for version control. Compare an
   unchanged export against a live read-only file.
+- Review creation of an eligible two-column BIGINT table in an opted-in
+  DuckDB file and verify its exact definition before committing.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

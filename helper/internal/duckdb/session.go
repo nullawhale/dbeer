@@ -50,6 +50,7 @@ type Session struct {
 	agentIdentityVerified  bool
 	transferSourceVerified bool
 	managedWrites          bool
+	managedStructure       bool
 	managedChangesIdentity string
 	readOnlyActive         bool
 	changesReview          *reviewedChangeLease
@@ -236,7 +237,8 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
 	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest,
-		transferSourceVerified: transferSource, managedWrites: managedWrites, managedChangesIdentity: instanceIdentity}
+		transferSourceVerified: transferSource, managedWrites: managedWrites,
+		managedStructure: settings.SessionPurpose == "structure", managedChangesIdentity: instanceIdentity}
 	if !session.sameFile() {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "conflict", Message: "The selected DuckDB file changed while opening it."}
@@ -283,7 +285,12 @@ func (s *Session) AgentFileIdentityVerified() bool {
 	return s.conn.Ptr != nil && s.agentIdentityVerified
 }
 
-func (s *Session) TransactionStatus() string { return "idle" }
+func (s *Session) TransactionStatus() string {
+	if s.managedStructure && s.conn.Ptr == nil {
+		return "unknown"
+	}
+	return "idle"
+}
 
 func (s *Session) Close() {
 	s.changesReview = nil

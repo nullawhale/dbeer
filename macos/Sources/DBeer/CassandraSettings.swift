@@ -25,7 +25,8 @@ extension ConnectionSettings {
            engine != .duckdb || !identity.isValid || !policy.readOnly || duckdb?.reviewedWrites == true { return false }
         if engine.usesLocalDatabaseFile {
             let validFile = engine == .duckdb ? duckdb?.isValid == true && sqlite == nil &&
-                policy.readOnly == (duckdb?.reviewedWrites != true) && sessionPurpose == nil
+                policy.readOnly == (duckdb?.reviewedWrites != true) &&
+                (sessionPurpose == nil || sessionPurpose == "structure" && duckdb?.reviewedWrites == true && duckdbFileIdentity == nil)
                 : sqlite?.isValid == true && duckdb == nil
             return validFile && host.isEmpty && port == 0 && database.isEmpty && user.isEmpty &&
                 password.isEmpty && passwordCommand == nil && ssh == nil && sslMode == "disable" && sslRootCert == nil &&

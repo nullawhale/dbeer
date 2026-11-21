@@ -205,12 +205,10 @@ struct CatalogBranchView: View {
         if workspace.canOpenERDiagram(node) {
             menu.addCatalogAction("Open ER Diagram…") { workspace.openERDiagram(node) }
         }
-        if workspace.canEditTableStructure(node) {
-            if node.kind == .schema || node.kind == .group {
-                menu.addCatalogAction("Create Table…") { Task { await workspace.openTableStructure(node, create: true) } }
-            } else {
-                menu.addCatalogAction("Edit Structure…") { Task { await workspace.openTableStructure(node, create: false) } }
-            }
+        if workspace.canCreateTableStructure(node) {
+            menu.addCatalogAction("Create Table…") { Task { await workspace.openTableStructure(node, create: true) } }
+        } else if node.kind == .object, workspace.canEditTableStructure(node) {
+            menu.addCatalogAction("Edit Structure…") { Task { await workspace.openTableStructure(node, create: false) } }
         }
         if workspace.canManagePhysicalStructure(node) {
             menu.addCatalogAction(PhysicalOperationLabels.title(for: workspace.services[node.profileID]?.engine) + "…") { workspace.openPhysicalStructure(node) }

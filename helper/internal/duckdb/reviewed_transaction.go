@@ -190,7 +190,7 @@ func (tx *reviewedTransaction) ApplyNext(ctx context.Context) error {
 		tx.finishFailure(step, reviewedTxRollbackOnly, false)
 		return err
 	}
-	if !step.CountKnown || step.Affected != 1 {
+	if tx.plan[index].kind != db.StatementTypeCreate && (!step.CountKnown || step.Affected != 1) {
 		tx.receipt.State = reviewedTxRollbackOnly
 		return errReviewedWriteCount
 	}

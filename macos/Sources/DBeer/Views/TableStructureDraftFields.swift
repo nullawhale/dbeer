@@ -33,7 +33,9 @@ struct TableStructureDraftFields: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
-            if model.mariaDBTimestampHistoryAppendAvailable {
+            if model.isDuckDBCreate {
+                duckDBCreateFields
+            } else if model.mariaDBTimestampHistoryAppendAvailable {
                 mariaDBTimestampHistoryAppendFields
             } else if model.mariaDBNativeStorageAppendAvailable {
                 mariaDBNativeStorageAppendFields
@@ -100,6 +102,19 @@ struct TableStructureDraftFields: View {
             }
         }.disabled(!canEdit)
     }
+    private var duckDBCreateFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Primary key name (BIGINT)", text: Binding(get: { model.draft.columns.first?.name ?? "" }, set: { name in
+                guard canEdit else { return }
+                model.draft = DuckDBStructureCreateAdmission.draft(primary: name, value: model.draft.columns.dropFirst().first?.name ?? "")
+            })).textFieldStyle(.roundedBorder)
+            TextField("Nullable column name (BIGINT)", text: Binding(get: { model.draft.columns.dropFirst().first?.name ?? "" }, set: { name in
+                guard canEdit else { return }
+                model.draft = DuckDBStructureCreateAdmission.draft(primary: model.draft.columns.first?.name ?? "", value: name)
+            })).textFieldStyle(.roundedBorder)
+        }
+    }
+
     private func mariaDBVarcharWidenFields(_ change: StructureColumnChange) -> some View {
         GroupBox("Widen VARCHAR Without Rebuild") {
             VStack(alignment: .leading, spacing: 8) {

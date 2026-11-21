@@ -105,6 +105,8 @@ actor BackendClient {
     private var isDuckDBLogicalRestoreWorker: Bool { arguments == [DuckDBLogicalRestoreProtocol.workerArgument] }
     private var duckDBReadOnlySupported = false
     private var duckDBReviewedWritesSupported = false
+    private var duckDBStructureCreateSupported = false
+    private var duckDBStructureCreateOwners: [String: DuckDBStructureCreateOwner] = [:]
     private var duckDBReviewedRowsSupported = false
     private var duckDBAgentFileIdentitySupported = false
     private var duckDBCatalogCapabilities: Set<String> = []
@@ -1018,6 +1020,21 @@ actor BackendClient {
             try duckDBLogicalRestorePhase?.admit(command)
             return try await send(command)
         }
+        if let session = command.sessionId {
+            if duckDBStructureCreateOwners[session] != nil {
+                guard captureAdmission == nil, onEvent == nil,
+                      !pending.values.contains(where: { $0.command.sessionId == session }) || ["cancel", "structure.status"].contains(command.type) else {
+                    throw BackendRequestError.invalidCommand
+                }
+                if Task.isCancelled { throw BackendRequestError.cancelledBeforeDispatch }
+                try duckDBStructureCreateOwners[session]?.admit(command, live: sessionEngines[session] == .duckdb)
+                return try await send(command)
+            }
+            if sessionEngines[session] == .duckdb &&
+                (command.type.hasPrefix("structure.") || command.operations?.contains(where: { $0.type.hasPrefix("structure.") }) == true) {
+                throw BackendRequestError.invalidCommand
+            }
+        }
         if captureAdmission != nil {
             guard command.type == "explain.run" else { throw BackendRequestError.invalidCommand }
             try checkCaptureAdmission(captureAdmission)
@@ -1576,8 +1593,10 @@ actor BackendClient {
             }
         }
         if let purpose = command.connection?.sessionPurpose {
-            guard ["structure", "import", "monitor"].contains(purpose), ["connect", "ssh.probe", "ssh.trust"].contains(command.type),
-                  command.connection.map({ (purpose == "monitor" ? [.postgresql, .mysql, .mariadb] : [.postgresql, .mysql, .mariadb, .sqlite]).contains($0.engine) }) == true else {
+            let localCreate = command.connection?.engine == .duckdb && purpose == "structure" && command.type == "connect" &&
+                command.connection?.duckdb?.reviewedWrites == true && duckDBStructureCreateSupported
+            guard localCreate || ["structure", "import", "monitor"].contains(purpose) && ["connect", "ssh.probe", "ssh.trust"].contains(command.type) &&
+                command.connection.map({ (purpose == "monitor" ? [.postgresql, .mysql, .mariadb] : [.postgresql, .mysql, .mariadb, .sqlite]).contains($0.engine) }) == true else {
                 throw BackendRequestError.invalidCommand
             }
             if purpose == "import", !tableImportSupported { throw BackendRequestError.unsupportedTableImport }
@@ -1747,7 +1766,14 @@ actor BackendClient {
         let reviewedWrites = connection?.duckdb?.reviewedWrites == true
         let expectsAgentIdentity = connection?.duckdbFileIdentity != nil
         let explains = capabilities.contains(DuckDBExplainAdmission.capability)
-        return capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
+        let creates = capabilities.contains(DuckDBStructureCreateAdmission.capability)
+        if connection?.sessionPurpose == "structure" {
+            return duckDBStructureCreateSupported && duckDBReviewedWritesSupported && reviewedWrites && !expectsAgentIdentity &&
+                reply.capabilities?.count == DuckDBStructureCreateAdmission.dedicatedCapabilities.count &&
+                capabilities == DuckDBStructureCreateAdmission.dedicatedCapabilities && reply.transactionStatus == .idle &&
+                reply.explainSupport == nil
+        }
+        return (!creates || duckDBStructureCreateSupported && reviewedWrites && !expectsAgentIdentity) && capabilities.contains(DuckDBReviewedWriteAdmission.capability) == reviewedWrites &&
             capabilities.contains(duckDBReadOnlyCapability) == !reviewedWrites &&
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
             (!capabilities.contains(DuckDBReviewedWriteAdmission.rowsCapability) || (reviewedWrites && duckDBReviewedRowsSupported)) &&
@@ -1881,6 +1907,7 @@ actor BackendClient {
         try validateTerminalTuningAndExplain(reply, request: request)
         try validateDuckDBRunToFilePayload(reply, request: request)
         try validateDuckDBLogicalRestoreTerminal(reply, command: request.command)
+        try validateDuckDBCreateTerminal(reply, request: request)
         try updateTerminalSession(reply, command: request.command)
         try validateOwnedTerminalPayload(reply, request: request)
         retainTerminalStructureReceipts(reply, command: request.command, admission: structureReceipt)
@@ -1906,6 +1933,22 @@ actor BackendClient {
         if isDuckDBLogicalRestoreWorker, DuckDBLogicalRestoreProtocol.isRestoreCommand(command.type) {
             guard duckDBLogicalRestorePhase != nil else { throw BackendTransportError(.invalidMessage) }
             try duckDBLogicalRestorePhase?.receive(reply, command: command)
+        }
+    }
+
+    @inline(never)
+    private func validateDuckDBCreateTerminal(_ reply: BackendMessage, request: Pending) throws {
+        guard let session = request.command.sessionId else { return }
+        if let owner = duckDBStructureCreateOwners[session] {
+            var updated = owner
+            try updated.receive(reply, command: request.command, started: request.started)
+            if reply.type == "disconnect.ack" || reply.type == "structure.close.result" {
+                duckDBStructureCreateOwners.removeValue(forKey: session)
+            } else {
+                duckDBStructureCreateOwners[session] = updated
+            }
+        } else if reply.structure?.baseline?.engine == "duckdb" || reply.structure?.outcome?.observed?.engine == "duckdb" {
+            throw BackendTransportError(.invalidMessage)
         }
     }
 
@@ -2044,6 +2087,7 @@ actor BackendClient {
             duckDBLogicalBackupSupported = reply.capabilities?.contains(DuckDBBackupKind.logical.capability) == true
             duckDBReadOnlySupported = reply.capabilities?.contains(duckDBReadOnlyCapability) == true
             duckDBReviewedWritesSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) == true
+            duckDBStructureCreateSupported = reply.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true
             duckDBReviewedRowsSupported = reply.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) == true
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.capabilities)
@@ -2166,6 +2210,9 @@ actor BackendClient {
                 sessionExplainOptionSupport[session] = support
             } else { sessionExplainOptionSupport.removeValue(forKey: session) }
             let capabilities = Set(reply.capabilities ?? [])
+            if reply.engine == .duckdb && command.connection?.sessionPurpose == "structure" {
+                duckDBStructureCreateOwners[session] = DuckDBStructureCreateOwner()
+            }
             var structureCapabilities = capabilities.intersection(["tableStructureAdvancedKindsV1", "tableStructureIndexAuthoringV1", "tableStructureDestructiveV1", "tableStructureReconstructionV1", structureMigrationsCapability, structurePhysicalCapability])
             if mariaDBStoredAppendSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
                 capabilities.contains(structureMariaDBStoredAppendCapability) {
@@ -3630,6 +3677,7 @@ actor BackendClient {
     }
 
     private func outputEnded() {
+        duckDBStructureCreateOwners.removeAll()
         retainedStructureCapabilities.removeAll()
         mariaDBPhysicalOwners.removeAll()
         mariaDBStorageSources.removeAll()
@@ -3688,6 +3736,7 @@ actor BackendClient {
         guard failure == nil else { return }
         failure = error
         ready = false
+        duckDBStructureCreateOwners.removeAll()
         retainedStructureCapabilities.removeAll()
         mariaDBPhysicalOwners.removeAll()
         mariaDBStorageSources.removeAll()

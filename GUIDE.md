@@ -81,6 +81,13 @@ Preview and Apply preserve the file and table binding and verify the original
 values from up to 32 pending rows in one native transaction. SQL tabs still run
 reads. Read-only profiles retain the native catalog, backup and MCP workflows.
 
+On a connected profile with **Allow Reviewed Changes**, use **Create Table**
+under the `main` schema to review a two-column BIGINT table. Choose a name
+and a primary-key column. The other column accepts NULL. The dedicated
+operation previews the exact SQL and verifies the new table inside its native
+transaction before committing. DBeer retains the result on the original
+operation owner.
+
 Compare the schema of two ordinary read-only DuckDB profiles in **Schema
 Comparison**. Basic numeric and Boolean columns and their primary and unique
 keys are compared in native ordinal order. The report shows incomplete evidence

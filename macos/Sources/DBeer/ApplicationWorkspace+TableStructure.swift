@@ -31,9 +31,18 @@ extension ApplicationWorkspace {
               service.permitsOperation("structure.preview", legacyAllowed: service.capabilities.contains("tableStructureEditorV1")) else { return false }
         return node.kind == .schema || node.kind == .group && node.objectKind == "table" || node.kind == .object && node.objectKind == "table"
     }
+    func canCreateTableStructure(_ node: CatalogNode) -> Bool {
+        guard node.kind == .schema || node.kind == .group && node.objectKind == "table" else { return false }
+        guard let service = services[node.profileID], service.engine == .duckdb else { return canEditTableStructure(node) }
+        return canManageWorkspace && structureEditor == nil && tableImporter == nil && migrationComposer == nil &&
+            physicalStructure == nil && canStartTableStructure(node.profileID) && service.connectionState == .connected &&
+            service.duckdb?.reviewedWrites == true && !service.policy.readOnly && node.schema == "main" &&
+            service.capabilities.contains(DuckDBStructureCreateAdmission.capability)
+    }
+
     func openTableStructure(_ node: CatalogNode, create: Bool, bindingIsCurrent: @escaping () -> Bool = { true },
                             initialDraft: StructureDraft? = nil, changed: @escaping (TableStructureExecutionReview) -> Void = { _ in }) async {
-        guard structureEditor == nil, canEditTableStructure(node),
+        guard structureEditor == nil, create ? canCreateTableStructure(node) : canEditTableStructure(node),
               let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
               let service = services[profile.id], let originSession = service.sessionId else { return }
         let encoder = JSONEncoder()
@@ -43,6 +52,7 @@ extension ApplicationWorkspace {
         let sshSnapshot = service.ssh
         let current: @MainActor () -> Bool = { [weak self, weak service] in
             guard bindingIsCurrent(), let self, let service, self.services[profile.id] === service, service.connectionState == .connected,
+                  profile.engine != .duckdb || self.canManageWorkspace,
                   service.sessionId == originSession,
                   let saved = self.library.savedConnections.first(where: { $0.id == profile.id }) else { return false }
             var savedIdentity = saved; savedIdentity.name = ""
@@ -52,7 +62,7 @@ extension ApplicationWorkspace {
                 sslRootCert: service.sslRootCert.isEmpty ? nil : service.sslRootCert,
                 engine: service.engine, policy: service.policy, contactPoints: service.contactPoints,
                 localDatacenter: service.localDatacenter, consistency: service.consistency,
-                ssh: service.ssh, passwordCommand: service.passwordCommand, mongodb: service.mongodb, sqlite: service.sqlite)
+                ssh: service.ssh, passwordCommand: service.passwordCommand, mongodb: service.mongodb, sqlite: service.sqlite, duckdb: service.duckdb)
             return (try? encoder.encode(SavedConnection(id: profile.id, name: "", settings: live))) == profileBytes
         }
         guard current() else { return }
@@ -77,6 +87,14 @@ extension ApplicationWorkspace {
                 guard current(), response.operationSupport?.permits("structure.preview", legacyAllowed: response.capabilities?.contains("tableStructureEditorV1") == true) ?? (response.capabilities?.contains("tableStructureEditorV1") == true) else {
                     _ = try? await client.request(.disconnect(sessionId: session))
                     throw ExecutionPolicyError(message: "The connection changed or the helper does not support structure editing.")
+                }
+                if profile.engine == .duckdb {
+                    guard response.capabilities?.contains(DuckDBStructureCreateAdmission.capability) == true else {
+                        _ = try? await client.request(.disconnect(sessionId: session))
+                        throw ExecutionPolicyError(message: "The helper does not support reviewed DuckDB table creation.")
+                    }
+                    lease.client = client
+                    return session
                 }
                 let supportsExplicitCreate = await client.supportsMariaDBExplicitCreate(sessionId: session)
                 let supportsHistoryAppend = await client.supportsMariaDBTimestampHistoryAppend(sessionId: session)
@@ -186,7 +204,7 @@ extension ApplicationWorkspace {
                 let review = ["Apply this exact reviewed structure plan?", "Plan: " + plan.id, "Digest: " + plan.digest,
                     "Target: " + plan.target.schema + "." + plan.target.table,
                     plan.sql.joined(separator: "\n\n"), (plan.risks + consequences).joined(separator: "\n"),
-                    draft.mariaDBTimestampHistory || draft.mariaDBTimestampHistoryAppend ? "" : "Data validation is a separate observation and cannot guarantee later writes or conversions will succeed."].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    profile.engine == .duckdb || draft.mariaDBTimestampHistory || draft.mariaDBTimestampHistoryAppend ? "" : "Data validation is a separate observation and cannot guarantee later writes or conversions will succeed."].filter { !$0.isEmpty }.joined(separator: "\n\n")
                 return await self.executionDecision(.standalone(profile: profile, preview: review))
             }, authorizeValidation: { [weak self] validation, plan, session in
                 guard let self, current(), let client = lease.client else { throw ExecutionPolicyError(message: "The connection changed.") }
@@ -202,9 +220,20 @@ extension ApplicationWorkspace {
                 return await client.hasExited()
             }, changed: { [weak self] review in
                 guard let self else { return }
-                // Retain staged data changes; require an explicit reload before further edits.
-                for document in self.documents where document.profileID == profile.id { document.markQueryResultStale() }
-                self.recordStructureOutcome(profile.id, schema: review.plan.target.schema, table: review.plan.target.table, review: review)
+                let observedCreate = profile.engine == .duckdb && review.outcome.state == "applied" && current() &&
+                    review.outcome.observed.map { DuckDBStructureCreateAdmission.observes($0, target: review.plan.target, draft: review.draft) } == true
+                let refresh = profile.engine != .duckdb || observedCreate
+                if refresh {
+                    for document in self.documents where document.profileID == profile.id { document.markQueryResultStale() }
+                }
+                self.recordStructureOutcome(profile.id, schema: review.plan.target.schema, table: review.plan.target.table,
+                    review: review, refreshMetadata: refresh)
+                if observedCreate {
+                    Task { @MainActor [weak self] in
+                        guard current() else { return }
+                        await self?.loadSchemas(profile.id)
+                    }
+                }
                 changed(review)
             })
         structureEditor = model

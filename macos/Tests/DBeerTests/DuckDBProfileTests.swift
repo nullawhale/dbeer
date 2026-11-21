@@ -454,9 +454,15 @@ struct DuckDBProfileTests {
             #expect(ExplainRanking(analyzed).entries.isEmpty)
             #expect(document.runtime === runtime && runtime.sessionId == owner && runtime.transactionStatus == .idle && runtime.result == initialRows)
 
+            let baseline = try #require(await workspace.planArtifacts.save(estimate, title: "DuckDB estimate", baselineName: "Estimate"))
             let saved = try #require(await workspace.planArtifacts.save(executed, title: "DuckDB reviewed plan", baselineName: nil))
             let reopened = try await workspace.planArtifacts.store.load(saved.id)
             #expect(reopened.result == analyzed && reopened.request.context == nil && reopened.request.sql == sql)
+            let savedEstimate = try await workspace.planArtifacts.store.load(baseline.id)
+            let comparison = PlanComparison(before: savedEstimate, after: reopened)
+            #expect(savedEstimate.result == plan && savedEstimate.request.context == nil)
+            #expect(comparison.comparableEngine && comparison.shapeAvailable && !comparison.incomplete && !comparison.metricsComparable)
+            #expect(comparison.matches.flatMap(\.after).contains { $0.metrics["operatorRows"]?.value == "250" })
         } catch {
             await workspace.shutdown()
             throw error

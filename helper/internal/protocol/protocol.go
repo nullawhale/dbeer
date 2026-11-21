@@ -789,7 +789,21 @@ func parseConnectionFields(raw json.RawMessage, allowDuckDBSessionOptions bool) 
 		return connection, false
 	}
 	if _, exists := fields["sessionPurpose"]; exists {
-		if !stringField(fields, "sessionPurpose", &connection.SessionPurpose) || (connection.SessionPurpose != "structure" && connection.SessionPurpose != "import" && connection.SessionPurpose != "monitor") || (connection.DatabaseEngine() != "postgresql" && connection.DatabaseEngine() != "mysql" && connection.DatabaseEngine() != "mariadb" && (connection.DatabaseEngine() != "sqlite" || connection.SessionPurpose == "monitor")) {
+		if !stringField(fields, "sessionPurpose", &connection.SessionPurpose) ||
+			(connection.SessionPurpose != "structure" && connection.SessionPurpose != "import" && connection.SessionPurpose != "monitor") {
+			return connection, false
+		}
+		switch connection.DatabaseEngine() {
+		case "postgresql", "mysql", "mariadb":
+		case "sqlite":
+			if connection.SessionPurpose == "monitor" {
+				return connection, false
+			}
+		case "duckdb":
+			if !allowDuckDBSessionOptions || connection.SessionPurpose != "structure" {
+				return connection, false
+			}
+		default:
 			return connection, false
 		}
 	}

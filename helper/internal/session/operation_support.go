@@ -9,7 +9,7 @@ func attachOperationSupport(response *protocol.Response, engine string, policy p
 			attachResultOperationSupport(response.ResultSets[i].Source, engine, policy)
 		}
 	}
-	if response.Structure == nil {
+	if response.Structure == nil || engine == "duckdb" {
 		return
 	}
 	preview := protocol.OperationAvailability{Operation: "structure.preview", State: "requiresMetadata", Reason: "Load the target structure before preparing a preview."}
