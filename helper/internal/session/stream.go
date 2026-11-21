@@ -184,7 +184,7 @@ func (sink *streamSink) Row(index int, row []*string) error {
 		return nil
 	}
 	if set.batchBytes+len(encoded)+nativeBytes > chunkTarget && len(set.batch) > 0 {
-		if err := sink.flush(index); err != nil {
+		if err := sink.Flush(index); err != nil {
 			return err
 		}
 	}
@@ -199,12 +199,12 @@ func (sink *streamSink) Row(index int, row []*string) error {
 	sink.bytes += len(encoded) + typedBytes + 1
 	sink.rows++
 	if set.batchBytes >= chunkTarget {
-		return sink.flush(index)
+		return sink.Flush(index)
 	}
 	return nil
 }
 
-func (sink *streamSink) flush(index int) error {
+func (sink *streamSink) Flush(index int) error {
 	set := sink.sets[index]
 	if len(set.batch) == 0 {
 		return sink.err
@@ -229,7 +229,7 @@ func (sink *streamSink) End(index int, summary protocol.ResultSet) error {
 		return errors.New("Invalid result sequence.")
 	}
 	set := sink.sets[index]
-	err := sink.flush(index)
+	err := sink.Flush(index)
 	set.ended = true
 	set.summary = summary
 	set.summary.NativeValues = nil
@@ -357,6 +357,18 @@ func (sinks fanoutSink) Row(index int, row []*string) error {
 	}
 	return first
 }
+
+func (sinks fanoutSink) Flush(index int) error {
+	for _, sink := range sinks {
+		if flush, ok := sink.(adapter.ResultFlushSink); ok {
+			if err := flush.Flush(index); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (sinks fanoutSink) End(index int, summary protocol.ResultSet) error {
 	var first error
 	for _, sink := range sinks {

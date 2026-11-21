@@ -5,10 +5,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"dbeer/helper/internal/protocol"
 )
@@ -40,4 +42,121 @@ func TestDuckDBFramedCreateUsesExplicitLocalDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened.Close()
+}
+
+func TestDuckDBFramedStreamingCreditAndIndependentCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stream.duckdb")
+	settings := protocol.Connection{Engine: "duckdb", SSLMode: "disable", DuckDB: &protocol.DuckDBSettings{Path: path}}
+	input, writer := io.Pipe()
+	reader, output := io.Pipe()
+	defer input.Close()
+	defer writer.Close()
+	defer reader.Close()
+	defer output.Close()
+	ended := make(chan error, 1)
+	go func() { ended <- run(input, output) }()
+	encoder, decoder := json.NewEncoder(writer), json.NewDecoder(reader)
+	replies := make(chan protocol.Response, 8)
+	go func() {
+		defer close(replies)
+		for {
+			var response protocol.Response
+			if decoder.Decode(&response) != nil {
+				return
+			}
+			select {
+			case replies <- response:
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	send := func(command protocol.Command) {
+		t.Helper()
+		if encoder.Encode(command) != nil {
+			t.Fatal("could not send DuckDB test command")
+		}
+	}
+	read := func() protocol.Response {
+		t.Helper()
+		select {
+		case reply, open := <-replies:
+			if !open {
+				t.Fatal("DuckDB helper reply stream closed")
+			}
+			return reply
+		case <-time.After(5 * time.Second):
+			t.Fatal("DuckDB helper did not settle")
+			return protocol.Response{}
+		}
+	}
+	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
+	if read().Type != "hello.ack" {
+		t.Fatal("DuckDB helper did not negotiate")
+	}
+	send(protocol.Command{Type: "duckdb.create", RequestID: "create", Connection: &settings})
+	if read().Type != "duckdb.create.result" {
+		t.Fatal("DuckDB test file could not be created")
+	}
+	connect := func(id string) string {
+		t.Helper()
+		send(protocol.Command{Type: "connect", RequestID: id, Connection: &settings})
+		response := read()
+		if response.Type != "connect.result" || response.RequestID != id || response.SessionID == "" {
+			t.Fatal("DuckDB test owner could not connect")
+		}
+		return response.SessionID
+	}
+	primary, peer := connect("primary"), connect("peer")
+	long := protocol.Command{Type: "execute", RequestID: "long", QueryID: "long-query", SessionID: primary,
+		SQL: `SELECT i FROM range(1000000000) q(i)`, Stream: true, ResultValues: protocol.NativeResultValuesFormat}
+	send(long)
+	if read().Type != "query.started" {
+		t.Fatal("DuckDB native stream did not begin")
+	}
+	if header := read(); header.Type != "query.chunk" || header.Sequence != 1 || len(header.Columns) != 1 || len(header.Rows) != 0 {
+		t.Fatal("DuckDB stream emitted rows before its metadata credit")
+	}
+	assertPeerRead := func(id, sid string) {
+		t.Helper()
+		send(protocol.Command{Type: "execute", RequestID: id, QueryID: id + "-q", SessionID: sid,
+			SQL: `SELECT 9007199254740993::BIGINT AS exact`, ResultValues: protocol.NativeResultValuesFormat})
+		if started := read(); started.Type != "query.started" || started.RequestID != id {
+			t.Fatal("unacknowledged DuckDB stream blocked another owner")
+		}
+		terminal := read()
+		if terminal.Type != "query.result" || terminal.RequestID != id || len(terminal.NativeValues) != 1 || *terminal.NativeValues[0][0].Value != "9007199254740993" {
+			t.Fatal("unacknowledged DuckDB stream affected another owner or exact result")
+		}
+	}
+	assertPeerRead("peer-read", peer)
+	send(protocol.Command{Type: "stream.ack", RequestID: "metadata-credit", SessionID: primary, QueryID: long.QueryID, Sequence: 1})
+	chunk := read()
+	if chunk.Type != "query.chunk" || chunk.Sequence != 2 || chunk.RequestID != long.RequestID || len(chunk.Rows) == 0 ||
+		len(chunk.Rows) != len(chunk.NativeValues) || *chunk.NativeValues[0][0].Value != "0" {
+		t.Fatal("DuckDB stream did not deliver its exact first bounded native chunk")
+	}
+	assertPeerRead("peer-after-chunk", peer)
+	send(protocol.Command{Type: "cancel", RequestID: "stop", QueryID: long.QueryID, SessionID: primary})
+	first, second := read(), read()
+	if first.Type == "cancel.ack" {
+		first, second = second, first
+	}
+	if first.Type != "error" || first.QueryID != long.QueryID || first.Category != "cancelled" || !first.Connected ||
+		first.SQLCompleted || second.Type != "cancel.ack" || second.RequestID != "stop" {
+		t.Fatal("Stop did not retire only the paused native query with an incomplete result")
+	}
+	assertPeerRead("original-reused", primary)
+	send(protocol.Command{Type: "shutdown", RequestID: "shutdown"})
+	if read().Type != "shutdown.ack" {
+		t.Fatal("DuckDB helper did not acknowledge shutdown")
+	}
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal("DuckDB helper returned a transport error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DuckDB helper did not retire its owners")
+	}
 }

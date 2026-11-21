@@ -31,10 +31,11 @@ Restored tabs stay disconnected. Profile exports contain the
 filename, and importing a profile requires choosing the local file again.
 
 The preview supports `SELECT`, `VALUES`, read-only CTEs and simple `SHOW` and
-`DESCRIBE` statements. Results retain exact integers and decimals, binary values,
-fixed arrays, structs and unions. Cast JSON, temporal values, variable-length
-lists and maps to `VARCHAR` if you need to inspect them in this preview. The grid
-retains up to 1,000 rows within its result size limits. DuckDB runs with read-only
+`DESCRIBE` statements. Native streaming retains exact integers and decimals,
+binary values, original JSON text, ordered maps, lists, fixed arrays, structs and
+unions within its decoding limits. Cast temporal and ENUM values to `VARCHAR`
+for display in this preview. The grid retains up to 1,000 rows within its result
+size limits. DuckDB runs with read-only
 file access, external data reads and extension loading disabled, and no disk
 spill. The preview accepts single read statements without parameters. The
 catalog lists persistent tables and views in the selected database's root schemas.
@@ -44,8 +45,7 @@ open additional pages. Views and keyless tables display their first page.
 Data editing, custom browse filters and backups are outside this preview.
 
 Disconnect before moving or replacing an open file. Choose a regular file with
-one filesystem name. The native driver reserves `?` and `#` in connection strings,
-so those characters are unavailable in file paths. If another application holds
+one filesystem name. DuckDB reserves `?` and `#` in connection paths. If another application holds
 a write lock, close it before opening the database in DBeer.
 
 ## MariaDB partial support

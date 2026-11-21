@@ -4,18 +4,15 @@ package duckdb
 
 import (
 	"context"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
-	"io"
-	"strings"
 	"time"
-	"unicode/utf8"
 
+	"dbeer/helper/internal/adapter"
 	"dbeer/helper/internal/protocol"
-	"dbeer/helper/internal/safety"
-	native "github.com/duckdb/duckdb-go/v2"
 )
+
+var errDuckDBFileChanged = errors.New("The selected DuckDB file changed. Disconnect and explicitly reconnect before continuing.")
 
 func (s *Session) failure(ctx context.Context, c protocol.Command, category, message string, started bool) protocol.Response {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -24,7 +21,7 @@ func (s *Session) failure(ctx context.Context, c protocol.Command, category, mes
 		category, message = "cancelled", "DuckDB execution was cancelled."
 	}
 	r := protocol.ErrorResponse(c, category, message)
-	r.Connected = s.conn != nil
+	r.Connected = s.conn.Ptr != nil
 	if r.Connected {
 		r.TransactionStatus = s.TransactionStatus()
 	}
@@ -33,155 +30,149 @@ func (s *Session) failure(ctx context.Context, c protocol.Command, category, mes
 }
 
 func (s *Session) Execute(ctx context.Context, c protocol.Command) protocol.Response {
-	if s.conn == nil || !s.sameFile() {
-		s.Close()
-		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed. Disconnect and explicitly reconnect before continuing.", false)
-	}
-	if c.Type != "execute" || c.Export != nil || len(c.Parameters) != 0 || !utf8.ValidString(c.SQL) || strings.ContainsRune(c.SQL, 0) {
-		return s.failure(ctx, c, "policy", "DuckDB accepts a single read-only SQL statement without parameters.", false)
-	}
-	statements := safety.Classify("duckdb", c.SQL)
-	if len(statements) != 1 || statements[0].Kind != safety.Read {
-		return s.failure(ctx, c, "policy", "DuckDB accepts a single read-only SQL statement without parameters.", false)
-	}
-	if ctx.Err() != nil {
-		return s.failure(ctx, c, "cancelled", "DuckDB execution was cancelled.", false)
-	}
-	var retire bool
-	defer func() {
-		if retire {
-			s.Close()
-		}
-	}()
-	started := time.Now()
-	// PrepareContext executes all but the final statement. Prepare uses the
-	// native parser to require exactly one statement without executing any.
-	prepared, err := s.conn.Prepare(c.SQL)
-	if err != nil {
-		return s.failure(ctx, c, "sql", "DuckDB could not prepare the query. Check its SQL, referenced objects and file-access restrictions.", false)
-	}
-	defer prepared.Close()
-	stmt := prepared.(*native.Stmt)
-	kind, err := stmt.StatementType()
-	if err != nil || kind != native.STATEMENT_TYPE_SELECT || stmt.NumInput() != 0 {
-		return s.failure(ctx, c, "policy", "DuckDB requires a native read query without parameters.", false)
-	}
-	count, err := stmt.ColumnCount()
-	if err != nil || count < 1 || count > 4096 {
-		return s.failure(ctx, c, "result", "The DuckDB query returned unsupported column metadata.", false)
-	}
-	types := make([]native.TypeInfo, count)
-	nodes := count
-	for i := range types {
-		logical, err := stmt.ColumnType(i)
-		if err == nil && logical == native.TYPE_SQLNULL {
-			continue
-		}
-		info, err := stmt.ColumnTypeInfo(i)
-		shape := captureShape(info, 0)
-		if err != nil || shape == 0 || nodes+shape-1 > protocol.MaxNativeValueNodes {
-			return s.failure(ctx, c, "result", errResultType.Error(), false)
-		}
-		nodes += shape - 1
-		types[i] = info
-	}
-	if !s.sameFile() {
-		retire = true
-		r := s.failure(ctx, c, "conflict", "The selected DuckDB file changed before execution.", false)
-		r.Connected, r.TransactionStatus = false, ""
-		return r
-	}
-	rows, err := stmt.QueryContext(ctx, nil)
-	if err != nil {
-		return s.failure(ctx, c, "sql", "The DuckDB query failed. Check the expression and read-only connection limits.", true)
-	}
-	defer rows.Close()
-	result, err := collect(ctx, c, rows, types)
-	if !s.sameFile() {
-		retire = true
-		r := s.failure(ctx, c, "conflict", "The selected DuckDB file changed during execution.", true)
-		r.Connected, r.TransactionStatus, r.SQLCompleted = false, "", true
-		return r
-	}
-	if err != nil {
-		failure := s.failure(ctx, c, "result", err.Error(), true)
-		failure.SQLCompleted = true
-		return failure
-	}
-	result.DurationMS = float64(time.Since(started)) / float64(time.Millisecond)
-	return result
+	return s.ExecuteWithSink(ctx, c, nil)
 }
 
-func collect(ctx context.Context, c protocol.Command, rows driver.Rows, types []native.TypeInfo) (protocol.Response, error) {
-	names := rows.Columns()
-	if len(names) != len(types) {
-		return protocol.Response{}, errResultType
+func (s *Session) ExecuteWithSink(ctx context.Context, c protocol.Command, sink adapter.ResultSink) protocol.Response {
+	if s.conn.Ptr == nil || !s.sameFile() {
+		s.Close()
+		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), false)
 	}
-	metadata := rows.(driver.RowsColumnTypeDatabaseTypeName)
-	r := protocol.Response{Type: "query.result", RequestID: c.RequestID, SessionID: c.SessionID, QueryID: c.QueryID,
-		Columns: make([]protocol.Column, len(names)), Rows: [][]*string{},
-		Connected: true, TransactionStatus: "idle", CommandTag: "SELECT"}
-	for i, name := range names {
-		kind := metadata.ColumnTypeDatabaseTypeName(i)
-		if len(name) > 65536 || len(kind) == 0 || len(kind) > 65536 || !utf8.ValidString(name) || !utf8.ValidString(kind) {
-			return r, errResultType
-		}
-		r.Columns[i] = protocol.Column{Index: i, Name: name, Engine: "duckdb", NativeType: kind}
+	if c.Type != "execute" || c.Export != nil || len(c.Parameters) != 0 {
+		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
 	}
-	header, err := json.Marshal(r.Columns)
-	if err != nil || len(header) > 1<<20 {
-		return r, errResultType
+
+	started := time.Now()
+	result := duckDBResult{
+		response: protocol.Response{Type: "query.result", RequestID: c.RequestID, SessionID: c.SessionID, QueryID: c.QueryID,
+			Rows: [][]*string{}, Connected: true, TransactionStatus: "idle", CommandTag: "SELECT"},
+		sink: sink, wantsNative: c.ResultValues == protocol.NativeResultValuesFormat,
 	}
-	wantsNative := c.ResultValues == protocol.NativeResultValuesFormat
-	if wantsNative {
-		r.NativeValues = [][]protocol.NativeValue{}
+	if result.wantsNative {
+		result.response.NativeValues = [][]protocol.NativeValue{}
 	}
-	var nativeBudget protocol.NativeMatrixBudget
-	var displayBytes int
-	raw := make([]driver.Value, len(names))
-	for {
-		if err := ctx.Err(); err != nil {
-			return r, err
-		}
-		if err := rows.Next(raw); err == io.EOF {
-			break
-		} else if err != nil {
-			return r, errResultType
-		}
-		r.RowCount++
-		if r.Truncated || len(r.Rows) == 1000 {
-			r.Truncated = true
-			continue
-		}
-		nativeRow := make([]protocol.NativeValue, len(names))
-		displayRow := make([]*string, len(names))
-		nodes := 0
-		for i, rawValue := range raw {
-			value, err := captureValue(rawValue, types[i], &nodes)
-			if err != nil || !value.Valid() {
-				return r, errResultType
+
+	receipt, err := runRawRead(ctx, s.conn, c.SQL, rawReadCallbacks{
+		Begin: result.begin,
+		BeforeFetch: func(context.Context) error {
+			if !s.sameFile() {
+				return errDuckDBFileChanged
 			}
-			value.Engine, value.NativeType = "duckdb", r.Columns[i].NativeType
-			nativeRow[i] = value
-			if value.Kind != "null" {
-				text := display(value, false)
-				displayRow[i] = &text
-			}
-		}
-		encoded, err := json.Marshal(displayRow)
-		if err != nil || displayBytes+len(encoded)+1 > 4<<20 || !nativeBudget.Append(nativeRow, len(names)) {
-			r.Truncated = true
-			continue
-		}
-		displayBytes += len(encoded) + 1
-		r.Rows = append(r.Rows, displayRow)
-		if wantsNative {
-			r.NativeValues = append(r.NativeValues, nativeRow)
-		}
+			return nil
+		},
+		ReceiveChunk: func(chunk rawChunk) error { return result.receive(ctx, chunk) },
+	})
+	if errors.Is(err, errDuckDBFileChanged) || !s.sameFile() {
+		s.Close()
+		failed := s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), receipt.Dispatched)
+		failed.SQLCompleted = receipt.Terminal == rawTerminalEOF
+		return failed
 	}
+	if err != nil {
+		category, message := "sql", "The DuckDB query failed. Check the expression and read-only connection limits."
+		switch {
+		case errors.Is(err, errRawAdmission):
+			category, message = "policy", errRawAdmission.Error()
+		case errors.Is(err, errRawPrepare):
+			message = "DuckDB could not prepare the query. Check its SQL, referenced objects and file-access restrictions."
+		case errors.Is(err, errRawLimit), errors.Is(err, errRawShape), errors.Is(err, errRawUnstreamed):
+			category, message = "result", err.Error()
+		case errors.Is(err, errRawInterrupted):
+			category, message = "cancelled", errRawInterrupted.Error()
+		}
+		failed := s.failure(ctx, c, category, message, receipt.Dispatched)
+		failed.SQLCompleted = receipt.Terminal == rawTerminalEOF
+		return failed
+	}
+
+	r := result.response
+	r.RowCount = int64(receipt.Rows)
 	r.DisplayedRowCount = len(r.Rows)
+	r.DurationMS = float64(time.Since(started)) / float64(time.Millisecond)
 	if r.Truncated {
 		r.DisplayNotice = "The displayed DuckDB result reached its row or byte limit."
 	}
-	return r, nil
+	if sink != nil {
+		summary := protocol.ResultSet{Columns: r.Columns, Rows: r.Rows, NativeValues: r.NativeValues, CommandTag: r.CommandTag,
+			RowCount: r.RowCount, DisplayedRowCount: r.DisplayedRowCount, Truncated: r.Truncated, DisplayNotice: r.DisplayNotice}
+		if err := sink.End(0, summary); err != nil {
+			failed := s.failure(ctx, c, "result", "DuckDB completed the query, but its result could not be delivered.", true)
+			failed.SQLCompleted = true
+			return failed
+		}
+	}
+	return r
+}
+
+type duckDBResult struct {
+	response     protocol.Response
+	sink         adapter.ResultSink
+	wantsNative  bool
+	nativeBudget protocol.NativeMatrixBudget
+	displayBytes int
+}
+
+func (r *duckDBResult) begin(columns []protocol.Column) error {
+	r.response.Columns = columns
+	encoded, err := json.Marshal(columns)
+	if err != nil || len(encoded) > 1<<20 {
+		return errRawShape
+	}
+	if r.sink != nil {
+		return r.sink.Begin(0, columns)
+	}
+	return nil
+}
+
+func (r *duckDBResult) receive(ctx context.Context, chunk rawChunk) error {
+	for i := uint64(0); i < chunk.RowCount(); i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if r.response.Truncated && r.sink == nil {
+			break
+		}
+		row, err := chunk.Row(i)
+		if err != nil {
+			return err
+		}
+		rendered := make([]*string, len(row))
+		for col, value := range row {
+			if value.Kind != "null" {
+				text := displayRawValue(value, false)
+				rendered[col] = &text
+			}
+		}
+		if r.sink != nil {
+			if r.wantsNative {
+				if err := adapter.DeliverNativeRow(r.sink, 0, row); err != nil {
+					return err
+				}
+			}
+			if err := r.sink.Row(0, rendered); err != nil {
+				return err
+			}
+		}
+		if !r.response.Truncated {
+			r.retain(row, rendered)
+		}
+	}
+	if flush, ok := r.sink.(adapter.ResultFlushSink); ok {
+		return flush.Flush(0)
+	}
+	return nil
+}
+
+func (r *duckDBResult) retain(row []protocol.NativeValue, rendered []*string) {
+	encoded, err := json.Marshal(rendered)
+	if err != nil || len(r.response.Rows) == 1000 || r.displayBytes+len(encoded)+1 > 4<<20 ||
+		!r.nativeBudget.Append(row, len(r.response.Columns)) {
+		r.response.Truncated = true
+		return
+	}
+	r.displayBytes += len(encoded) + 1
+	r.response.Rows = append(r.response.Rows, rendered)
+	if r.wantsNative {
+		r.response.NativeValues = append(r.response.NativeValues, row)
+	}
 }

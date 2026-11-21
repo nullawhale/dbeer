@@ -7,6 +7,8 @@
   for supported result types.
 - Create an empty DuckDB file at a chosen unused path. Browse the read-only
   catalog, inspect definitions and keys, and open bounded table or view data.
+- Stream DuckDB query results with client backpressure and preserve original
+  JSON text, variable-length lists and ordered maps within the result limits.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

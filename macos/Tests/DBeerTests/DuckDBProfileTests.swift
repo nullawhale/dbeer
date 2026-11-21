@@ -102,6 +102,8 @@ struct DuckDBProfileTests {
             await workspace.start()
             let first = workspace.newDocument(profileID: profile.id, text: "SELECT exact FROM native_fixture")
             let second = workspace.newDocument(profileID: profile.id, text: "SELECT absent FROM native_fixture")
+            let exactJSON = #"{"n":9007199254740993,"n":2}"#
+            let nested = workspace.newDocument(profileID: profile.id, text: "SELECT '\(exactJSON)'::JSON, map([3, 1], [9, NULL]) FROM native_fixture")
             #expect(workspace.services.isEmpty && first.runtime == nil && second.runtime == nil)
             await workspace.connectProfile(profile.id)
             let service = try #require(workspace.services[profile.id])
@@ -112,6 +114,7 @@ struct DuckDBProfileTests {
                     !service.capabilities.contains("tableStructureEditorV1"))
             await workspace.run(first, sql: first.text)
             await workspace.run(second, sql: second.text)
+            await workspace.run(nested, sql: nested.text)
             let firstRuntime = try #require(first.runtime)
             let secondRuntime = try #require(second.runtime)
             let sessions = try [service.sessionId, firstRuntime.sessionId, secondRuntime.sessionId].map { try #require($0) }
@@ -122,6 +125,12 @@ struct DuckDBProfileTests {
             #expect(firstRuntime.result?.nativeValues?.first?.first?.engine == "duckdb")
             #expect(secondRuntime.result?.rows == [[nil]])
             #expect(secondRuntime.result?.nativeValues?.first?.first?.kind == "null")
+            let nestedRuntime = try #require(nested.runtime)
+            let values = try #require(nestedRuntime.result?.nativeValues?.first)
+            try #require(nestedRuntime.queryFailure == nil && values.count == 2)
+            #expect(values[0].value == exactJSON && values[0].nativeType == "JSON")
+            #expect(values[1].entries?.map { $0.key.value } == ["3", "1"])
+            #expect(values[1].entries?.last?.value.kind == "null")
             restoredId = first.id
         } catch {
             await workspace.shutdown()

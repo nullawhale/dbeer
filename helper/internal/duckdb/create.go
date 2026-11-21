@@ -43,7 +43,7 @@ func Create(ctx context.Context, path string) error {
 	if unix.Fstatfs(parentFD, &filesystem) != nil || filesystem.Flags&unix.MNT_LOCAL == 0 {
 		return errors.New("Choose a DuckDB destination on a local filesystem.")
 	}
-	if _, err := readonlyDSN(filepath.Join(parent, filepath.Base(path))); err != nil {
+	if err := validateNativeFilePath(filepath.Join(parent, filepath.Base(path))); err != nil {
 		return err
 	}
 

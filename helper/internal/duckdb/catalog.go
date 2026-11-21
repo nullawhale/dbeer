@@ -4,9 +4,7 @@ package duckdb
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
-	"io"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -123,27 +121,69 @@ func (r catalogRelation) args() []any {
 	return []any{r.database, r.schemaOID, r.oid}
 }
 
-func (s *Session) catalogQuery(ctx context.Context, sql string, args ...any) (driver.Rows, error) {
-	values := make([]driver.NamedValue, len(args))
-	for index, value := range args {
-		values[index] = driver.NamedValue{Ordinal: index + 1, Value: value}
-	}
-	return s.conn.QueryContext(ctx, sql, values)
+func (s *Session) catalogQuery(ctx context.Context, sql string, args ...any) ([]string, [][]any, error) {
+	var names []string
+	var rows [][]any
+	bytes := 0
+	_, err := runRawSelect(ctx, s.conn, sql, args, rawReadCallbacks{
+		Begin: func(columns []protocol.Column) error {
+			for _, col := range columns {
+				names = append(names, col.Name)
+			}
+			return nil
+		},
+		ReceiveChunk: func(chunk rawChunk) error {
+			for i := uint64(0); i < chunk.RowCount(); i++ {
+				if len(rows) == 1000 {
+					return errDuckDBCatalogLimit
+				}
+				typed, err := chunk.Row(i)
+				if err != nil {
+					return err
+				}
+				values := make([]any, len(typed))
+				for col, value := range typed {
+					switch value.Kind {
+					case "null":
+					case "text":
+						text := *value.Value
+						if len(text) > 256<<10 || bytes+len(text) > 1<<20 {
+							return errDuckDBCatalogLimit
+						}
+						bytes += len(text)
+						values[col] = text
+					case "boolean":
+						values[col] = *value.Value == "true"
+					case "integer":
+						value, err := strconv.ParseInt(*value.Value, 10, 64)
+						if err != nil {
+							return errRawShape
+						}
+						values[col] = value
+					default:
+						return errRawShape
+					}
+				}
+				rows = append(rows, values)
+			}
+			return nil
+		},
+	})
+	return names, rows, err
 }
 
 func (s *Session) lookupCatalogRelation(ctx context.Context, request protocol.CatalogRequest) (catalogRelation, error) {
-	rows, err := s.catalogQuery(ctx, visibleCatalogRelations+`
+	_, rows, err := s.catalogQuery(ctx, visibleCatalogRelations+`
 		SELECT database_name, schema_oid, oid, kind, sql, has_primary_key
 		FROM visible_relations WHERE schema_name = ? AND name = ? AND (? = '' OR kind = ?) LIMIT 2`,
 		request.Schema, request.Object, request.ObjectKind, request.ObjectKind)
 	if err != nil {
 		return catalogRelation{}, err
 	}
-	defer rows.Close()
-	values := make([]driver.Value, 6)
-	if err = rows.Next(values); err != nil {
-		return catalogRelation{}, err
+	if len(rows) != 1 {
+		return catalogRelation{}, errors.New("DuckDB catalog relation identity is unavailable or ambiguous.")
 	}
+	values := rows[0]
 	r := catalogRelation{
 		database: values[0].(string), schemaOID: values[1].(int64), oid: values[2].(int64),
 		kind: values[3].(string), primaryKey: values[5].(bool),
@@ -151,17 +191,12 @@ func (s *Session) lookupCatalogRelation(ctx context.Context, request protocol.Ca
 	if definition, ok := values[4].(string); ok {
 		r.definition = &definition
 	}
-	if err := rows.Next(values); err == nil {
-		return catalogRelation{}, errors.New("Ambiguous DuckDB catalog relation.")
-	} else if !errors.Is(err, io.EOF) {
-		return catalogRelation{}, err
-	}
 	return r, nil
 }
 
 // Catalog handles the bounded read-only catalog operations for a native owner.
 func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Response {
-	if s.conn == nil || !s.sameFile() {
+	if s.conn.Ptr == nil || !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed. Disconnect and explicitly reconnect before continuing.", false)
 	}
@@ -177,7 +212,7 @@ func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Resp
 		return s.failure(ctx, c, "cancelled", "DuckDB catalog inspection was cancelled.", false)
 	}
 	result, err := s.catalog(ctx, c, *request)
-	if s.conn != nil && !s.sameFile() {
+	if s.conn.Ptr != nil && !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed during catalog inspection.", true)
 	}
@@ -258,36 +293,21 @@ func catalogRecord(c protocol.Command, names []string, values ...*string) (proto
 }
 
 func (s *Session) readCatalog(ctx context.Context, c protocol.Command, sql string, args ...any) (protocol.Response, error) {
-	rows, err := s.catalogQuery(ctx, sql, args...)
+	names, rows, err := s.catalogQuery(ctx, sql, args...)
 	if err != nil {
 		return protocol.Response{}, err
 	}
-	defer rows.Close()
-	names := rows.Columns()
 	result := catalogReply(c, names)
-	values := make([]driver.Value, len(names))
-	bytes := 0
-	for {
-		err := rows.Next(values)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return protocol.Response{}, err
-		}
-		if len(result.Rows) == 1000 {
-			return protocol.Response{}, errDuckDBCatalogLimit
-		}
+	for _, values := range rows {
 		row := make([]*string, len(names))
 		for index, value := range values {
 			if value == nil {
 				continue
 			}
 			text, ok := value.(string)
-			if !ok || len(text) > 256<<10 || !utf8.ValidString(text) || bytes+len(text) > 1<<20 {
-				return protocol.Response{}, errDuckDBCatalogLimit
+			if !ok {
+				return protocol.Response{}, errRawShape
 			}
-			bytes += len(text)
 			row[index] = &text
 		}
 		result.Rows = append(result.Rows, row)
@@ -321,24 +341,13 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 }
 
 func (s *Session) catalogPrimaryKeyOrder(ctx context.Context, relation catalogRelation) ([]string, error) {
-	rows, err := s.catalogQuery(ctx, catalogColumns, relation.args()...)
+	_, rows, err := s.catalogQuery(ctx, catalogColumns, relation.args()...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var order [1000]string
-	values := make([]driver.Value, len(rows.Columns()))
 	count := 0
-	for columns := 0; ; columns++ {
-		if err := rows.Next(values); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return nil, err
-		}
-		if columns == len(order) {
-			return nil, errDuckDBCatalogLimit
-		}
+	for _, values := range rows {
 		position, err := strconv.Atoi(values[5].(string))
 		if err != nil || position < 0 || position > len(order) {
 			return nil, errDuckDBCatalogLimit

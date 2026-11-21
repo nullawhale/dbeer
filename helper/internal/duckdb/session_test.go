@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"dbeer/helper/internal/protocol"
+	db "github.com/duckdb/duckdb-go-bindings"
 	native "github.com/duckdb/duckdb-go/v2"
 )
 
@@ -136,21 +137,19 @@ func TestDuckDBNativeReadOnlyBoundaries(t *testing.T) {
 	if err := os.WriteFile(foreign, []byte("value\n42\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := physical.conn.QueryContext(t.Context(), `SELECT * FROM read_csv_auto('`+foreign+`')`, nil); err == nil {
-		rows.Close()
+	var outside db.Result
+	state := db.Query(physical.conn, `SELECT * FROM read_csv_auto('`+foreign+`')`, &outside)
+	db.DestroyResult(&outside)
+	if state == db.StateSuccess {
 		t.Fatal("native settings allowed a direct external file read")
 	}
 	for label, sql := range map[string]string{
-		"write":       "DELETE FROM sample",
-		"batch":       "SELECT 1; SELECT 2",
-		"enable":      "SET enable_external_access = true",
-		"load":        "LOAD httpfs",
-		"read CSV":    "SELECT * FROM read_csv_auto('" + foreign + "')",
-		"JSON":        `SELECT '{"x":9007199254740993,"x":2}'::JSON`,
-		"nested JSON": `SELECT {'x': '[9007199254740993]'::JSON}`,
-		"raw time":    `SELECT '24:00:00'::TIME`,
-		"large map":   `SELECT map(range(100000), range(100000))`,
-		"large list":  `SELECT range(10000000)`,
+		"write":    "DELETE FROM sample",
+		"batch":    "SELECT 1; SELECT 2",
+		"enable":   "SET enable_external_access = true",
+		"load":     "LOAD httpfs",
+		"read CSV": "SELECT * FROM read_csv_auto('" + foreign + "')",
+		"raw time": `SELECT '24:00:00'::TIME`,
 	} {
 		r := query(t.Context(), physical, sql)
 		if r.Type != "error" || !r.SQLNotExecuted || !r.Connected || strings.Contains(r.Message, foreign) {
@@ -173,6 +172,18 @@ func TestDuckDBNativeReadOnlyBoundaries(t *testing.T) {
 	}
 }
 
+func TestDuckDBNativeExistingFilenameCannotBecomeOptions(t *testing.T) {
+	path := createFixture(t, "selected file")
+	selected := filepath.Join(filepath.Dir(path), "name?access_mode=READ_WRITE.duckdb")
+	if err := os.Rename(path, selected); err != nil {
+		t.Fatal(err)
+	}
+	if physical, err := Open(t.Context(), connection(selected)); err == nil {
+		physical.Close()
+		t.Fatal("an ambiguous filename reached the native database open")
+	}
+}
+
 func TestDuckDBNativeIndependentOwnersCancellationAndReplacement(t *testing.T) {
 	path := createFixture(t, "before")
 	alias := filepath.Join(filepath.Dir(path), "alias.duckdb")
@@ -180,7 +191,7 @@ func TestDuckDBNativeIndependentOwnersCancellationAndReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, second := open(t, path), open(t, alias)
-	if first.conn == second.conn || first.identity != second.identity {
+	if first.conn.Ptr == second.conn.Ptr || first.identity != second.identity {
 		t.Fatal("local file aliases failed to acquire independent connections on one instance")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)

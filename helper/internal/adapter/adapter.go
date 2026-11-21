@@ -32,6 +32,12 @@ type ResultSink interface {
 	End(resultIndex int, summary protocol.ResultSet) error
 }
 
+// ResultFlushSink delivers pending rows and waits for client credit before
+// the adapter asks the database for another native chunk.
+type ResultFlushSink interface {
+	Flush(resultIndex int) error
+}
+
 // NativeResultSink receives the same captured row immediately before Row.
 // Existing display-only sinks remain valid; durable and streaming sinks retain it.
 type NativeResultSink interface {
