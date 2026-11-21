@@ -5,6 +5,7 @@ private final class TableStructureSessionLease {
     var client: BackendClient?
     var supportsMariaDBDropTable = false
     var supportsMariaDBAutoIncrementRemoval = false
+    var supportsMariaDBAutoIncrementEnable = false
     var mariaDBExplicitCreateSupported = false
     var supportsMariaDBNumericReorder = false
     var supportsMariaDBNumericRebuild = false
@@ -74,6 +75,7 @@ extension ApplicationWorkspace {
                 let supportsDropTable = await client.supportsMariaDBDropTable(sessionId: session)
                 let supportsVirtual = await client.supportsMariaDBVirtualExpression(sessionId: session)
                 let supportsAutoIncrementRemoval = await client.supportsMariaDBAutoIncrementRemoval(sessionId: session)
+                let supportsAutoIncrementEnable = await client.supportsMariaDBAutoIncrementEnable(sessionId: session)
                 let supportsCollation = await client.supportsMariaDBCollation(sessionId: session)
                 let supportsStorageAppend = await client.supportsMariaDBNativeStorageAppend(sessionId: session)
                 let supportsIntegerNarrowing = await client.supportsMariaDBIntegerNarrowing(sessionId: session)
@@ -88,6 +90,7 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBDropTable = supportsDropTable
                 lease.supportsMariaDBVirtualExpression = supportsVirtual
                 lease.supportsMariaDBAutoIncrementRemoval = supportsAutoIncrementRemoval
+                lease.supportsMariaDBAutoIncrementEnable = supportsAutoIncrementEnable
                 lease.supportsMariaDBCollation = supportsCollation
                 lease.supportsMariaDBNativeStorageAppend = supportsStorageAppend
                 lease.supportsMariaDBIntegerNarrowing = supportsIntegerNarrowing
@@ -112,6 +115,8 @@ extension ApplicationWorkspace {
                 lease.supportsMariaDBDropTable && service?.capabilities.contains(structureMariaDBDropTableCapability) == true
             }, mariaDBAutoIncrementRemovalSupported: { [weak service] in
                 lease.supportsMariaDBAutoIncrementRemoval && service?.capabilities.contains(structureMariaDBAutoIncrementRemovalCapability) == true
+            }, mariaDBAutoIncrementEnableSupported: { [weak service] in
+                lease.supportsMariaDBAutoIncrementEnable && service?.capabilities.contains(structureMariaDBAutoIncrementEnableCapability) == true
             }, mariaDBSignednessSupported: { [weak service] in
                 service?.capabilities.contains(structureMariaDBSignednessCapability) == true
             }, mariaDBRequiredBackfillSupported: { [weak service] in

@@ -60,6 +60,9 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool {
 				return column.CandidateMariaDBIntegerNarrowing != ""
 			})
+		owner.mariaDBAutoIncrementEnableLoaded = err == nil && c.Structure.ObserveMariaDBAutoIncrementEnable &&
+			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
+			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool { return column.AutoIncrementEnableCandidate != "" })
 	case "structure.preview":
 		if owner.migration.NeedsReconciliation() {
 			return reject("policy", "Reconcile retained migration execution before preparing another structure draft.")
@@ -67,6 +70,10 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.migration.Close()
 		owner.invalidateGrant()
 		result, err = owner.structure.PreviewContext(ctx, a, c.Structure.BaselineID, *c.Structure.Draft)
+		if err == nil && result.Plan.IsMariaDBAutoIncrementEnable() && !owner.mariaDBAutoIncrementEnableLoaded {
+			owner.structure.Close()
+			return reject("unsupported", "Load the table with the scoped MariaDB AUTO_INCREMENT enable observation before reviewing COPY.")
+		}
 		if err == nil && result.Plan.IsMariaDBNativeStorageAppend() && !owner.mariaDBNativeStorageAppendLoaded {
 			owner.structure.Close()
 			return reject("unsupported", "Load the table with the scoped MariaDB storage append option before reviewing COPY.")
@@ -86,6 +93,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.structure.Close()
 		owner.mariaDBNativeStorageAppendLoaded = false
 		owner.mariaDBIntegerNarrowingLoaded = false
+		owner.mariaDBAutoIncrementEnableLoaded = false
 	default:
 		return reject("protocol", "Unknown structure operation.")
 	}
@@ -109,6 +117,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		}
 		request := *c.Structure
 		request.ObserveMariaDBNativeStorageAppend = c.Type == "structure.load" && owner.mariaDBNativeStorageAppendLoaded
+		request.ObserveMariaDBAutoIncrementEnable = c.Type == "structure.load" && owner.mariaDBAutoIncrementEnableLoaded
 		wireReply := structureWireReply(result, request)
 		r.Structure = &wireReply
 	}

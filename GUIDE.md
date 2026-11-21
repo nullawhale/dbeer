@@ -135,8 +135,9 @@ Remove Empty Final RANGE Partition applies to the same finite RANGE layout
 with at least two partitions. The last partition must still be empty when the
 dedicated owner takes the write lock. MariaDB uses its native defaults. Apply
 verifies the remaining boundaries, InnoDB dictionary identities, indexes and
-exact rows before releasing the lock. Removing the tail lowers the exclusive
-upper bound for future inserts.
+exact rows before releasing the lock. The original execution receipt retains
+that observation. Removing the tail lowers the exclusive upper bound for
+future inserts.
 
 Required-column backfill supports one new signed `INT` or `BIGINT` column on
 an ordinary InnoDB table. The reviewed expression uses integer literals, exact
@@ -204,6 +205,15 @@ key on an eligible ordinary InnoDB table. Apply requires a dedicated write
 lock and complete InnoDB dictionary visibility. It uses `ALGORITHM=INSTANT,
 LOCK=NONE` and verifies the original table identity, retained values and
 `LAST_INSERT_ID()` on the owner. Future inserts must supply the key value.
+
+Enable AUTO_INCREMENT reviews the same class of existing signed integer key
+without an identity. Apply uses `ALGORITHM=COPY, LOCK=EXCLUSIVE` and verifies
+the new InnoDB dictionary identity, original rows and owner's
+`LAST_INSERT_ID()`. The server and owner must use increment and offset 1 with
+no pending forced insert ID. Apply checks the locked values and verifies the
+next counter is one greater than the greatest stored positive key, or 1 when
+there is no positive key. A stored zero requires an already active
+`NO_AUTO_VALUE_ON_ZERO`. An exhausted key range refuses before COPY.
 
 Stored generation on existing tables, other changes to existing generated or
 AUTO_INCREMENT columns, other physical reordering or reconstruction,

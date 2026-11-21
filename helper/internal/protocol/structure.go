@@ -17,6 +17,7 @@ const StructureMariaDBCollationCapability = "tableStructureMariaDBCollationV1"
 const StructureMariaDBVirtualExpressionCapability = "tableStructureMariaDBVirtualExpressionV1"
 const StructureMariaDBGeneratedColumnsCapability = "tableStructureMariaDBGeneratedColumnsV1"
 const StructureMariaDBAutoIncrementCreateCapability = "tableStructureMariaDBAutoIncrementCreateV1"
+const StructureMariaDBAutoIncrementEnableCapability = "tableStructureMariaDBAutoIncrementEnableV1"
 const StructureMariaDBAutoIncrementRemovalCapability = "tableStructureMariaDBAutoIncrementRemovalV1"
 const StructureMariaDBRequiredBackfillCapability = "tableStructureMariaDBRequiredBackfillV1"
 const StructureMariaDBNumericReorderCapability = "tableStructureMariaDBNumericReorderV1"
@@ -40,7 +41,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBCollation|observeMariaDBNumericRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing")
 	if !ok {
 		return r, false
 	}
@@ -52,7 +53,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBIntegerNarrowing"} {
+	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBAutoIncrementEnable"} {
 		if marker, present := fields[name]; present {
 			if string(marker) != "true" || command != "structure.load" {
 				return r, false

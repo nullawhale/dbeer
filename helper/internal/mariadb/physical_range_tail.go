@@ -275,6 +275,7 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 	removing := p.Draft.Intent.Kind == tableedit.MariaDBRangeTailDropOperation
 	qualified := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
 	var refusalMessage string
+	var observation *tableedit.PhysicalObject
 	dispatched, acknowledged, changedAfterError, verified := false, false, false, false
 	const proofFailed = "MariaDB acknowledged the ALTER, but preservation of the reviewed layout, original native partition identities or exact rows could not be verified. Reconcile without retrying."
 	guard := func(message string) error { return &adapter.ConnectionError{Category: "conflict", Message: message} }
@@ -401,11 +402,16 @@ func (s *Session) applyMariaDBRangeTail(ctx context.Context, p tableedit.Physica
 			}
 		}
 		verified = !nativeWarnings
+		if removing && verified {
+			object := mariaDBRangeTailObject(after, afterLayout)
+			object.Limitations = []string{mariaDBRangeTailDropLimitation}
+			observation = &object
+		}
 		return nil
 	})
 	switch {
 	case acknowledged && verified:
-		return tableedit.Execution{State: "applied"}
+		return tableedit.Execution{State: "applied", PhysicalObservation: observation}
 	case acknowledged:
 		return tableedit.Execution{State: "applied", Message: proofFailed}
 	case !dispatched:

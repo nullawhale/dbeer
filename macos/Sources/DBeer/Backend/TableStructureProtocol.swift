@@ -181,14 +181,15 @@ struct StructureObservedColumn: Codable, Equatable, Sendable {
     var collation: StructureTypeReference? = nil
     var mariaDBVirtualExpression: String? = nil
     var mariaDBAutoIncrementRemovalDefinition: String? = nil
+    var mariaDBAutoIncrementEnableDefinition: String? = nil
     var mariaDBCollation: String? = nil
     var mariaDBIntegerNarrowingDefinition: String? = nil
 }
 extension StructureObservedColumn {
-    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression, mariaDBAutoIncrementRemovalDefinition, mariaDBCollation, mariaDBIntegerNarrowingDefinition }
+    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression, mariaDBAutoIncrementRemovalDefinition, mariaDBAutoIncrementEnableDefinition, mariaDBCollation, mariaDBIntegerNarrowingDefinition }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression", "mariaDBAutoIncrementRemovalDefinition", "mariaDBCollation", "mariaDBIntegerNarrowingDefinition"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression", "mariaDBAutoIncrementRemovalDefinition", "mariaDBAutoIncrementEnableDefinition", "mariaDBCollation", "mariaDBIntegerNarrowingDefinition"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         nativeType = try c.decode(String.self, forKey: .nativeType)
@@ -215,6 +216,9 @@ extension StructureObservedColumn {
             let definition = try c.decode(String.self, forKey: .mariaDBIntegerNarrowingDefinition)
             guard !definition.isEmpty, definition.utf8.count <= 8192 else { throw BackendTransportError(.invalidMessage) }
             mariaDBIntegerNarrowingDefinition = definition
+        }
+        if c.contains(.mariaDBAutoIncrementEnableDefinition) {
+            mariaDBAutoIncrementEnableDefinition = try c.decode(String.self, forKey: .mariaDBAutoIncrementEnableDefinition)
         }
         if c.contains(.mariaDBCollation) {
             let source = try c.decode(String.self, forKey: .mariaDBCollation)
@@ -330,6 +334,7 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var observeMariaDBSignedness: Bool? = nil
     var observeMariaDBVirtualExpression: Bool? = nil
     var observeMariaDBAutoIncrementRemoval: Bool? = nil
+    var observeMariaDBAutoIncrementEnable: Bool? = nil
     var observeMariaDBCollation: Bool? = nil
     var observeMariaDBNumericRebuild: Bool? = nil
     var mariaDBCreateEngine: String? = nil
@@ -337,10 +342,10 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var observeMariaDBIntegerNarrowing: Bool? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -367,6 +372,10 @@ extension StructureRequest {
         if c.contains(.observeMariaDBAutoIncrementRemoval) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBAutoIncrementRemoval) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBAutoIncrementRemoval = true
+        }
+        if c.contains(.observeMariaDBAutoIncrementEnable) {
+            guard try c.decode(Bool.self, forKey: .observeMariaDBAutoIncrementEnable) else { throw BackendTransportError(.invalidMessage) }
+            observeMariaDBAutoIncrementEnable = true
         }
         if c.contains(.observeMariaDBCollation) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBCollation) else { throw BackendTransportError(.invalidMessage) }
@@ -703,6 +712,7 @@ extension StructureRequest {
         if let observeMariaDBSignedness, !observeMariaDBSignedness || !Self.permitsMariaDBSignednessObservation(for: type) { return false }
         if let observeMariaDBVirtualExpression, !observeMariaDBVirtualExpression || type != "structure.load" || target?.create != false { return false }
         if let observeMariaDBAutoIncrementRemoval, !observeMariaDBAutoIncrementRemoval || type != "structure.load" || target?.create != false { return false }
+        if let observeMariaDBAutoIncrementEnable, !observeMariaDBAutoIncrementEnable || type != "structure.load" || target?.create != false || target?.reconcile == true { return false }
         if let observeMariaDBCollation, !observeMariaDBCollation || type != "structure.load" || target?.create != false { return false }
         if let observeMariaDBNumericRebuild, !observeMariaDBNumericRebuild || type != "structure.load" || target?.create != false { return false }
         if let engine = mariaDBCreateEngine {
@@ -1163,7 +1173,7 @@ extension StructureColumnChange {
     }
 }
 extension StructureDraft {
-    var hasDestructiveIntent: Bool { dropTable || (changes ?? []).contains { $0.requiresDestructiveAuthoring || (authoringVersion ?? 0) >= 4 && ($0.type != nil || $0.isMariaDBAutoIncrementRemovalOnly) } }
+    var hasDestructiveIntent: Bool { dropTable || (changes ?? []).contains { $0.requiresDestructiveAuthoring || (authoringVersion ?? 0) >= 4 && ($0.type != nil || $0.isMariaDBAutoIncrementRemovalOnly || $0.isMariaDBAutoIncrementEnableOnly) } }
     var requiresDestructiveAuthoring: Bool { authoringVersion == 4 || hasDestructiveIntent }
     var isMariaDBSingleColumnDrop: Bool {
         authoringVersion == 4 && !dropTable && renameTable == nil && !hasReconstructionIntent && columns.isEmpty &&

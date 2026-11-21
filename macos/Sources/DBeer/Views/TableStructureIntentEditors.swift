@@ -33,6 +33,12 @@ struct TableStructureIntentEditors: View {
                             model.draft = StructureDraft(columns: [], changes: [.init(name: column.name, identity: .init(kind: "none"))], authoringVersion: 4)
                         }.controlHover().disabled(model.hasDraft)
                     }
+                    if let column = model.mariaDBAutoIncrementEnableColumn {
+                        Button("Enable AUTO_INCREMENT") {
+                            guard canEdit, !model.hasDraft else { return }
+                            model.draft = StructureDraft(columns: [], changes: [.init(name: column.name, identity: .init(kind: "autoIncrement"))], authoringVersion: 4)
+                        }.controlHover().disabled(model.hasDraft)
+                    }
                     Button("Change Column") {
                         guard canEdit, !operationLimitReached else { return }
                         model.draft.changes = changes + [.init(name: "")]
@@ -48,9 +54,10 @@ struct TableStructureIntentEditors: View {
                 }.controlHover().disabled(operationLimitReached || !model.permitsAdvanced("key"))
             }
             ForEach(changes.indices, id: \.self) { i in
-                if model.profile.engine == .mariadb, changes[i].isMariaDBAutoIncrementRemovalOnly {
+                if model.profile.engine == .mariadb, changes[i].isMariaDBAutoIncrementRemovalOnly || changes[i].isMariaDBAutoIncrementEnableOnly {
                     HStack {
-                        Text("Remove AUTO_INCREMENT from \(changes[i].name)")
+                        let enabling = changes[i].isMariaDBAutoIncrementEnableOnly
+                        Text(enabling ? "Enable AUTO_INCREMENT on \(changes[i].name)" : "Remove AUTO_INCREMENT from \(changes[i].name)")
                         Spacer()
                         ControlIconButton(systemName: "minus.circle") {
                             guard canEdit, changes.indices.contains(i) else { return }

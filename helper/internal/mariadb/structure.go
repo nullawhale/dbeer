@@ -39,7 +39,7 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 	if mariaDBNativeStorageAppendEngine(baseline) != "" {
 		baseline.MariaDBNativeStorageAppendReady = mariaDBNativeStorageAppendSource(baseline) == nil
 	}
-	removalColumn := ""
+	identityColumn := ""
 	if baseline.NativeTargetID != "" && mariaDBStructureIdentityGrants(baseline) {
 		order := make([]string, len(baseline.Columns))
 		for i, column := range baseline.Columns {
@@ -49,18 +49,25 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 		baseline.CandidateMariaDBNumericRebuild = err == nil
 		for _, key := range baseline.Keys {
 			if key.Supported && key.Kind == "primary" && len(key.Columns) == 1 {
-				removalColumn = key.Columns[0]
+				identityColumn = key.Columns[0]
 				break
 			}
 		}
 	}
 	for i := range baseline.Columns {
 		column := &baseline.Columns[i]
-		if column.Name == removalColumn {
-			change := tableedit.ColumnChange{Name: column.Name, Identity: &tableedit.Identity{Kind: "none"}}
-			definition, err := mariaDBIdentityRemovalDefinition(baseline, change)
-			if err == nil && len(definition) <= 8192 {
-				column.AutoIncrementRemovalCandidate = definition
+		if column.Name == identityColumn {
+			old, found := tableedit.FindColumn(baseline, column.Name)
+			if found && old.Identity.Value != nil {
+				target, candidate := "none", &column.AutoIncrementRemovalCandidate
+				if old.Identity.Value.Kind == "none" {
+					target, candidate = "autoIncrement", &column.AutoIncrementEnableCandidate
+				}
+				change := tableedit.ColumnChange{Name: column.Name, Identity: &tableedit.Identity{Kind: target}}
+				definition, err := mariaDBIdentityChangeDefinition(baseline, change)
+				if err == nil && len(definition) <= 8192 {
+					*candidate = definition
+				}
 			}
 		}
 		if column.Collation != nil && column.Collation.Schema == "" && mariaDBIndependentCollation(column.Collation.Name) {

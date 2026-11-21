@@ -13,6 +13,58 @@ import (
 	wire "github.com/go-mysql-org/go-mysql/mysql"
 )
 
+type mariaDBRangeTailRecreatedOwner struct {
+	*Session
+	t       *testing.T
+	replace func()
+}
+
+func (owner mariaDBRangeTailRecreatedOwner) PhysicalExecute(ctx context.Context, plan tableedit.PhysicalPlan, progress func(int, string)) []tableedit.Execution {
+	executions := owner.Session.PhysicalExecute(ctx, plan, progress)
+	owner.replace()
+	return executions
+}
+
+func (owner mariaDBRangeTailRecreatedOwner) PhysicalObserve(context.Context, tableedit.PhysicalPlan) ([]tableedit.PhysicalObject, error) {
+	owner.t.Error("acknowledged removal attempted a name-only refresh after releasing the owner lock")
+	return nil, tableedit.ErrStale
+}
+
+func TestMariaDBPhysicalRangeTailDropRetainsLockedObservationAfterReplacement(t *testing.T) {
+	owner, peer := schemaNativeAdmin(t), schemaNativeAdmin(t)
+	ctx := context.Background()
+	target := tableedit.Target{Schema: dataIntegrationSettings(t).Database, Table: fmt.Sprintf("g1_recreate_tail_%d", time.Now().UnixNano())}
+	q := QuoteIdentifier(target.Schema) + "." + QuoteIdentifier(target.Table)
+	dataRun(t, peer, "CREATE TABLE "+q+" (id INT PRIMARY KEY) ENGINE=InnoDB COMMENT='original native target' PARTITION BY RANGE(id) (PARTITION kept VALUES LESS THAN(10), PARTITION removed VALUES LESS THAN(20))")
+	defer dataRun(t, peer, "DROP TABLE IF EXISTS "+q)
+	dataRun(t, peer, "INSERT INTO "+q+" VALUES (1)")
+	var store tableedit.PhysicalStore
+	reviewed, err := store.Preview(ctx, owner, tableedit.PhysicalDraft{Version: 1, Target: target, Intent: tableedit.PhysicalIntent{
+		Kind: tableedit.MariaDBRangeTailDropOperation, Partitions: []string{"removed"},
+	}})
+	if err != nil || reviewed.Plan == nil {
+		t.Fatalf("could not review original range tail: %v", err)
+	}
+	id := tableedit.Token()
+	result, err := store.Apply(ctx, mariaDBRangeTailRecreatedOwner{owner, t, func() {
+		dataRun(t, peer, "DROP TABLE "+q)
+		dataRun(t, peer, "CREATE TABLE "+q+" (id INT PRIMARY KEY) ENGINE=InnoDB COMMENT='same name replacement' PARTITION BY RANGE(id) (PARTITION kept VALUES LESS THAN(10))")
+		dataRun(t, peer, "INSERT INTO "+q+" VALUES (2)")
+	}}, tableedit.Apply{PlanID: reviewed.Plan.ID, Digest: reviewed.Plan.Digest, ExecutionID: id})
+	if err != nil || result.Outcome == nil || result.Outcome.ExecutionID != id || result.Outcome.State != "applied" ||
+		result.Outcome.Steps[0].Message != "" || !result.Outcome.Reconciled || len(result.Outcome.Observed) != 1 {
+		t.Fatalf("original removal observation was lost: %v, %+v", err, result.Outcome)
+	}
+	object := result.Outcome.Observed[0]
+	if !strings.Contains(object.Definition, "original native target") || len(object.Partitions) != 1 || object.Partitions[0].Name != "kept" {
+		t.Fatal("the same-name replacement was associated with the original receipt")
+	}
+	retained := store.Status().Outcome
+	if retained == nil || retained.ExecutionID != id || !reflect.DeepEqual(retained.Observed, result.Outcome.Observed) {
+		t.Fatal("status lost the original lock-held observation")
+	}
+}
+
 func TestMariaDBPhysicalRangeTailDropLive(t *testing.T) {
 	owner := schemaNativeAdmin(t)
 	dictionaryReader := schemaNativeAdmin(t)

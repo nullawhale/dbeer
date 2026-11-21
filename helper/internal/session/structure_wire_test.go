@@ -208,3 +208,21 @@ func TestStructureWireNumericRebuildAvailabilityRequiresLoadOptIn(t *testing.T) 
 		t.Fatal("retained and migration observations must omit private rebuild evidence")
 	}
 }
+
+func TestStructureWireAutoIncrementEnableRequiresExplicitLoadOptIn(t *testing.T) {
+	const definition = "`id` bigint(20) NOT NULL AUTO_INCREMENT COMMENT 'kept'"
+	baseline := &tableedit.Baseline{Engine: "mariadb", Columns: []tableedit.ObservedColumn{{Name: "id", AutoIncrementEnableCandidate: definition}}}
+	retained := tableedit.Reply{Baseline: baseline, Outcome: &tableedit.Outcome{Observed: baseline}}
+	for _, opted := range []bool{false, true} {
+		projected := structureWireReply(retained, tableedit.Request{ObserveMariaDBAutoIncrementEnable: opted, ObserveMariaDBAutoIncrementRemoval: true, ObserveMariaDBNumericRebuild: true})
+		column := projected.Baseline.Columns[0]
+		if (column.MariaDBAutoIncrementEnableDefinition == definition) != opted || column.MariaDBAutoIncrementRemovalDefinition != "" ||
+			projected.Outcome.Observed.Columns[0].MariaDBAutoIncrementEnableDefinition != "" {
+			t.Fatal("the new candidate escaped its own baseline load projection")
+		}
+	}
+	private, err := json.Marshal(retained)
+	if err != nil || strings.Contains(string(private), "mariaDBAutoIncrementEnableDefinition") {
+		t.Fatal("retained or migration observation leaked private COPY candidate")
+	}
+}

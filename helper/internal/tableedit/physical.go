@@ -431,6 +431,16 @@ func (s *PhysicalStore) Apply(ctx context.Context, a PhysicalAdapter, r Apply) (
 	}
 	s.outcome.Phase = "finished"
 	s.active = false
+	if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Message == "" {
+		if object := executions[0].PhysicalObservation; object != nil && object.Target == p.Draft.Target {
+			s.outcome.Observed = []PhysicalObject{*object}
+			s.outcome.Reconciled = true
+			s.reconcile = false
+			result := s.statusLocked()
+			s.mu.Unlock()
+			return result, nil
+		}
+	}
 	s.mu.Unlock()
 	// The acknowledgement is authoritative. Observation cannot convert an unknown write to applied.
 	observe := true

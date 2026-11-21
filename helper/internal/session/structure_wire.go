@@ -34,6 +34,8 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		virtualExpression := includeCandidates && request.ObserveMariaDBVirtualExpression && b.Engine == "mariadb" && slices.Contains(capabilities, protocol.StructureMariaDBVirtualExpressionCapability)
 		autoIncrementRemoval := includeCandidates && request.ObserveMariaDBAutoIncrementRemoval && b.Engine == "mariadb" && !b.Target.Create &&
 			slices.Contains(capabilities, protocol.StructureMariaDBAutoIncrementRemovalCapability)
+		autoIncrementEnable := includeCandidates && request.ObserveMariaDBAutoIncrementEnable && b.Engine == "mariadb" && !b.Target.Create &&
+			slices.Contains(capabilities, protocol.StructureMariaDBAutoIncrementEnableCapability)
 		collation := includeCandidates && request.ObserveMariaDBCollation && b.Engine == "mariadb" && slices.Contains(capabilities, protocol.StructureMariaDBCollationCapability)
 		narrowing := includeCandidates && request.ObserveMariaDBIntegerNarrowing && b.Engine == "mariadb" && !b.Target.Create && b.Advanced == nil &&
 			slices.Contains(capabilities, protocol.StructureMariaDBIntegerNarrowingCapability)
@@ -41,6 +43,10 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 			projected.Columns[i].MariaDBIntegerNarrowingDefinition = ""
 			if narrowing {
 				projected.Columns[i].MariaDBIntegerNarrowingDefinition = projected.Columns[i].CandidateMariaDBIntegerNarrowing
+			}
+			projected.Columns[i].MariaDBAutoIncrementEnableDefinition = ""
+			if autoIncrementEnable {
+				projected.Columns[i].MariaDBAutoIncrementEnableDefinition = projected.Columns[i].AutoIncrementEnableCandidate
 			}
 			if autoIncrementRemoval {
 				projected.Columns[i].MariaDBAutoIncrementRemovalDefinition = projected.Columns[i].AutoIncrementRemovalCandidate

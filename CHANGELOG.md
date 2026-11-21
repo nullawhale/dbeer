@@ -37,6 +37,8 @@
   an explicitly reviewed COPY and lock-bound preservation checks.
 - Review removal of AUTO_INCREMENT from one existing signed integer primary key
   in MariaDB, retaining the original table, stored values and execution receipt.
+- Review enabling AUTO_INCREMENT on one existing MariaDB signed integer
+  primary key, preserving exact rows and checking the initial native counter.
 - Preserve large PostgreSQL catalog OIDs in physical operations and advanced
   table structure reviews.
 

@@ -269,6 +269,7 @@ type operation struct {
 type owner struct {
 	mariaDBNativeStorageAppendLoaded bool
 	mariaDBIntegerNarrowingLoaded    bool
+	mariaDBAutoIncrementEnableLoaded bool
 
 	metadata           catalogmetadata.Store
 	structure          tableedit.Store

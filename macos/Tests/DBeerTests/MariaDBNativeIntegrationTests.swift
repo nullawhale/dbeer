@@ -79,14 +79,18 @@ import Testing
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperAutoIncrementRemovalKeepsExactRowsAndOriginalReceipt() async throws {
-        try await exercise(autoIncrementRemovalWorkflow: true)
+        try await exercise(autoIncrementEnable: false)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperAutoIncrementEnableReviewsCopyAndRetainsOriginalReceipt() async throws {
+        try await exercise(autoIncrementEnable: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperCollationConfirmsComparisonEffectAndRetainsBytes() async throws {
         try await exercise(collationWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementEnable: Bool? = nil, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -195,9 +199,9 @@ import Testing
             } else if dropTableWorkflow {
                 try await dropIndependentTable(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_drop", setAcceptance: { accept = $0 })
-            } else if autoIncrementRemovalWorkflow {
-                try await removeAutoIncrement(workspace, target: sql, profile: profile, schema: settings.database,
-                    table: table + "_identity", setAcceptance: { accept = $0 })
+            } else if let autoIncrementEnable {
+                try await changeAutoIncrement(workspace, target: sql, profile: profile, schema: settings.database,
+                    table: table + "_identity", enabling: autoIncrementEnable, setAcceptance: { accept = $0 })
             } else if signednessWorkflow {
                 try await convertSignedness(workspace, sql: sql, profile: profile, schema: settings.database, table: table + "_signedness",
                     setAcceptance: { accept = $0 })
@@ -417,10 +421,11 @@ import Testing
         }
     }
 
-    private func removeAutoIncrement(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
-                                     setAcceptance: (Bool) -> Void) async throws {
+    private func changeAutoIncrement(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String,
+                                     enabling: Bool, setAcceptance: (Bool) -> Void) async throws {
         let quoted = "`\(table)`"
-        await workspace.run(target, sql: "CREATE TABLE \(quoted) (id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'retained column' PRIMARY KEY, amount DECIMAL(65,38), bytes VARBINARY(12)) ENGINE=InnoDB")
+        let identity = enabling ? "" : " AUTO_INCREMENT"
+        await workspace.run(target, sql: "CREATE TABLE \(quoted) (id BIGINT NOT NULL\(identity) COMMENT 'retained column' PRIMARY KEY, amount DECIMAL(65,38), bytes VARBINARY(12)) ENGINE=InnoDB")
         try #require(target.runtime?.queryFailure == nil)
         do {
             await workspace.run(target, sql: "INSERT INTO \(quoted) (id, amount, bytes) VALUES (-7,NULL,NULL),(42,0.12345678901234567890123456789012345678,X'00FF'),(9007199254740993,NULL,'')")
@@ -433,12 +438,21 @@ import Testing
             await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
             let model = try #require(workspace.structureEditor)
             let baseline = try #require(model.baseline)
-            #expect(model.mariaDBAutoIncrementRemovalColumn?.name == "id" && !model.destructiveAvailable)
-            model.draft = .init(columns: [], changes: [.init(name: "id", identity: .init(kind: "none"))], allowDestructive: true, authoringVersion: 4)
+            let candidate = enabling ? model.mariaDBAutoIncrementEnableColumn : model.mariaDBAutoIncrementRemovalColumn
+            #expect(candidate?.name == "id" && !model.destructiveAvailable)
+            model.draft = .init(columns: [], changes: [.init(name: "id", identity: .init(kind: enabling ? "autoIncrement" : "none"))], authoringVersion: 4)
+            #expect(!model.canPreview)
+            model.draft.allowDestructive = true
             try #require(model.canPreview)
             await model.preparePreview()
             let plan = try #require(model.preview)
-            #expect(plan.matchesMariaDBAutoIncrementRemoval(model.draft, baseline: baseline))
+            if enabling {
+                #expect(plan.matchesMariaDBAutoIncrementEnable(model.draft, baseline: baseline))
+                #expect(plan.consequences.first?.message.contains("largest existing key at Apply") == true)
+                #expect(plan.risks.contains { $0.contains("NO_AUTO_VALUE_ON_ZERO") })
+            } else {
+                #expect(plan.matchesMariaDBAutoIncrementRemoval(model.draft, baseline: baseline))
+            }
             setAcceptance(false)
             await model.apply()
             #expect(model.outcome == nil && model.preview?.id == plan.id)
@@ -446,16 +460,25 @@ import Testing
             await model.apply()
             let applied = try #require(model.outcome)
             try #require(applied.state == "applied" && applied.steps.allSatisfy { $0.state == "applied" && $0.message?.isEmpty != false })
+            if enabling { try #require(applied.observed?.target == baseline.target && applied.refreshError == nil) }
             await model.checkExecutionStatus()
-            #expect(model.outcome?.executionId == applied.executionId)
+            #expect(model.outcome?.executionId == applied.executionId && model.outcome?.planId == plan.id)
             await workspace.run(target, sql: projection)
             #expect(target.runtime?.result?.rows == rows)
             await workspace.run(target, sql: "SELECT LAST_INSERT_ID()")
             #expect(target.runtime?.result?.rows == [["77"]])
             await workspace.run(target, sql: "INSERT INTO \(quoted) (amount, bytes) VALUES (NULL, NULL)")
-            #expect(target.runtime?.queryFailure != nil)
-            await workspace.run(target, sql: "INSERT INTO \(quoted) (id, amount, bytes) VALUES (50, NULL, NULL)")
-            try #require(target.runtime?.queryFailure == nil)
+            if enabling {
+                try #require(target.runtime?.queryFailure == nil)
+                await workspace.run(target, sql: "SELECT CAST(LAST_INSERT_ID() AS CHAR)")
+                #expect(target.runtime?.result?.rows == [["9007199254740994"]])
+                await workspace.run(target, sql: projection)
+                #expect(target.runtime?.result?.rows == rows + [["9007199254740994", nil, nil]])
+            } else {
+                #expect(target.runtime?.queryFailure != nil)
+                await workspace.run(target, sql: "INSERT INTO \(quoted) (id, amount, bytes) VALUES (50, NULL, NULL)")
+                try #require(target.runtime?.queryFailure == nil)
+            }
             await workspace.closeTableStructure()
             await workspace.run(target, sql: "DROP TABLE \(quoted)")
             try #require(target.runtime?.queryFailure == nil)

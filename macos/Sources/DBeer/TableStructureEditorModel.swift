@@ -74,6 +74,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private let mariaDBDropColumnSupported: () -> Bool
     private let mariaDBDropTableSupported: () -> Bool
     private let mariaDBAutoIncrementRemovalSupported: () -> Bool
+    private let mariaDBAutoIncrementEnableSupported: () -> Bool
     private let mariaDBSignednessSupported: () -> Bool
     private let mariaDBVirtualExpressionSupported: () -> Bool
     private let mariaDBCollationSupported: () -> Bool
@@ -98,7 +99,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
          connect: @escaping () async throws -> String,
          send: @escaping (BackendCommand) async throws -> BackendMessage,
          authorize: @escaping (StructureApply, StructurePlan, String) async throws -> String?,
-         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
+         bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementEnableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
         self.profile = profile; self.schema = schema; self.table = table; self.create = create; self.originalCreate = create; self.history = history + historyReviews.map(\.outcome); self.historyReviews = historyReviews
         self.connect = connect; self.send = send; self.authorize = authorize; self.authoringSupported = authoringSupported; self.indexAuthoringSupported = indexAuthoringSupported
         self.reconstructionSupported = reconstructionSupported; self.destructiveSupported = destructiveSupported; self.confirmPlan = confirmPlan; self.authorizeValidation = authorizeValidation
@@ -107,6 +108,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         self.mariaDBDropColumnSupported = mariaDBDropColumnSupported
         self.mariaDBDropTableSupported = mariaDBDropTableSupported
         self.mariaDBAutoIncrementRemovalSupported = mariaDBAutoIncrementRemovalSupported
+        self.mariaDBAutoIncrementEnableSupported = mariaDBAutoIncrementEnableSupported
         self.mariaDBSignednessSupported = mariaDBSignednessSupported
         self.mariaDBVirtualExpressionSupported = mariaDBVirtualExpressionSupported
         self.mariaDBCollationSupported = mariaDBCollationSupported
@@ -167,7 +169,16 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         guard !mariaDBCollationColumns.isEmpty, let baseline else { return false }
         return draft.mariaDBCollationColumn(in: baseline) != nil
     }
+    var mariaDBAutoIncrementEnableColumn: StructureObservedColumn? {
+        guard profile.engine == .mariadb, !create, mariaDBAutoIncrementEnableSupported() else { return nil }
+        return baseline?.mariaDBAutoIncrementEnableColumn
+    }
+    private var mariaDBAutoIncrementEnableDraftPermitted: Bool {
+        guard mariaDBAutoIncrementEnableColumn != nil, let baseline else { return false }
+        return draft.enablesMariaDBAutoIncrement(in: baseline)
+    }
     var destructiveDraftPermitted: Bool {
+        if draft.hasMariaDBAutoIncrementEnableShape && profile.engine == .mariadb { return mariaDBAutoIncrementEnableDraftPermitted }
         if draft.hasMariaDBAutoIncrementRemovalShape && profile.engine == .mariadb { return mariaDBAutoIncrementRemovalDraftPermitted }
         if draft.dropTable && profile.engine == .mariadb { return tableDropAvailable && draft.isMariaDBDropTable }
         if draft.isMariaDBNativeStorageAppend && profile.engine == .mariadb { return mariaDBNativeStorageAppendAvailable }
@@ -212,7 +223,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         return draft.mariaDBVirtualExpressionColumn(in: baseline) != nil
     }
     var mariaDBColumnAuthoringPermitted: Bool {
-        profile.engine != .mariadb || mariaDBVirtualExpressionDraftPermitted || mariaDBAutoIncrementRemovalDraftPermitted || draft.mariaDBColumnAuthoringPermitted(generatedColumnsSupported: mariaDBGeneratedColumnsAvailable,
+        profile.engine != .mariadb || mariaDBVirtualExpressionDraftPermitted || mariaDBAutoIncrementRemovalDraftPermitted || mariaDBAutoIncrementEnableDraftPermitted || draft.mariaDBColumnAuthoringPermitted(generatedColumnsSupported: mariaDBGeneratedColumnsAvailable,
             allowStoredGeneration: create,
             autoIncrementCreateSupported: mariaDBAutoIncrementCreateAvailable)
     }
@@ -378,6 +389,10 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             if profile.engine == .mariadb, frozen.reconstruct == true {
                 guard mariaDBNumericRebuildAvailable,
                       reply.plan?.matchesMariaDBNumericRebuild(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
+            }
+            if profile.engine == .mariadb, frozen.hasMariaDBAutoIncrementEnableShape {
+                guard mariaDBAutoIncrementEnableDraftPermitted,
+                      reply.plan?.matchesMariaDBAutoIncrementEnable(frozen, baseline: baseline) == true else { throw BackendTransportError(.invalidMessage) }
             }
             if profile.engine == .mariadb, frozen.hasMariaDBAutoIncrementRemovalShape {
                 guard mariaDBAutoIncrementRemovalDraftPermitted,

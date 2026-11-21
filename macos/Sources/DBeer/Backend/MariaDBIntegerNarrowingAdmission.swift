@@ -77,7 +77,8 @@ final class MariaDBIntegerNarrowingReceipt: Sendable {
         guard outcome.planId.utf8.elementsEqual(invocation.planId.utf8), outcome.executionId.utf8.elementsEqual(invocation.executionId.utf8),
               outcome.steps.count == 1, !outcome.droppedTarget else { return false }
         guard let observed = outcome.observed else { return outcome.state != "applied" || outcome.refreshError != nil }
-        guard outcome.state == "applied", observed.target == baseline.target, observed.engine == "mariadb", observed.advanced == nil,
+        guard outcome.state == "applied", outcome.steps[0].state == "applied", outcome.steps[0].message == nil,
+              outcome.refreshError == nil, observed.target == baseline.target, observed.engine == "mariadb", observed.advanced == nil,
               observed.columns.count == baseline.columns.count, observed.keys == baseline.keys, observed.indexes == baseline.indexes else { return false }
         return zip(baseline.columns, observed.columns).allSatisfy { original, current in
             let selected = original.name.utf8.elementsEqual(column.utf8)
