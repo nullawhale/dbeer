@@ -81,8 +81,11 @@ func (s *Session) StructureLoad(ctx context.Context, target tableedit.Target) (t
 		if column.Unsigned == nil {
 			continue
 		}
+		if !*column.Unsigned && column.NativeType == "bigint(20)" {
+			column.CandidateMariaDBIntegerNarrowing = mariaDBIntegerNarrowingDefinition(baseline, column.Name)
+		}
 		unsigned := !*column.Unsigned
-		_, _, err = mariaDBSignednessReview(baseline, tableedit.ColumnChange{Name: column.Name, Unsigned: &unsigned})
+		_, _, err = mariaDBIntegerConversionReview(baseline, tableedit.ColumnChange{Name: column.Name, Unsigned: &unsigned})
 		column.CanChangeSignedness = err == nil
 	}
 	return baseline, nil

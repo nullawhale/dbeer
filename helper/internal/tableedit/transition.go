@@ -7,6 +7,8 @@ import (
 )
 
 type Condition struct {
+	MariaDBIntegerNarrowing bool `json:",omitempty"`
+
 	MariaDBNativeStorageAppend string `json:",omitempty"`
 
 	MariaDBCreateEngine string `json:"mariaDBCreateEngine,omitempty"`

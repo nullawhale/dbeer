@@ -119,6 +119,9 @@ func TestMariaDBManagerSignednessUsesScopedCapabilityLive(t *testing.T) {
 	if connected.Type != "connect.result" || !slices.Contains(connected.Capabilities, protocol.StructureMariaDBSignednessCapability) || slices.Contains(connected.Capabilities, protocol.StructureDestructiveCapability) {
 		t.Fatal("signedness did not advertise its independent capability")
 	}
+	if !slices.Contains(connected.Capabilities, protocol.StructureMariaDBIntegerNarrowingCapability) {
+		t.Fatal("integer narrowing did not advertise its scoped capability")
+	}
 	run := func(command protocol.Command) protocol.Response {
 		t.Helper()
 		command.SessionID, command.RequestID, command.QueryID = connected.SessionID, tableedit.Token(), tableedit.Token()
@@ -201,5 +204,54 @@ func TestMariaDBManagerSignednessUsesScopedCapabilityLive(t *testing.T) {
 	checkColumns(status.Structure.Outcome.Observed, true)
 	if replay := run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}}); replay.Category != "policy" {
 		t.Fatal("signedness approval could be replayed")
+	}
+
+	target.Table += "_narrow"
+	narrow := mariadb.QuoteIdentifier(target.Schema) + "." + mariadb.QuoteIdentifier(target.Table)
+	defer setup.Execute(ctx, protocol.Command{SQL: "DROP TABLE IF EXISTS " + narrow})
+	for _, sql := range []string{"CREATE TABLE " + narrow + " (amount BIGINT) ENGINE=InnoDB", "INSERT INTO " + narrow + " VALUES (-2147483648),(2147483647),(NULL)"} {
+		if reply := setup.Execute(ctx, protocol.Command{SQL: sql}); reply.Type != "query.result" {
+			t.Fatal("native narrowing fixture could not be prepared")
+		}
+	}
+	loaded = run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target}})
+	if loaded.Structure == nil || loaded.Structure.Baseline == nil || loaded.Structure.Baseline.Columns[0].Unsigned != nil ||
+		loaded.Structure.Baseline.Columns[0].MariaDBIntegerNarrowingDefinition != "" {
+		t.Fatal("ordinary narrowing load did not preserve the legacy summary boundary")
+	}
+	draft.Changes[0] = tableedit.ColumnChange{Name: "amount", Type: &tableedit.DataType{Kind: "integer"}}
+	if denied := preview(); denied.Type != "error" || denied.Category != "unsupported" {
+		t.Fatal("legacy owner admitted a narrowing preview without an opted load")
+	}
+	loaded = run(protocol.Command{Type: "structure.load", Structure: &tableedit.Request{Target: &target, ObserveMariaDBIntegerNarrowing: true}})
+	if loaded.Structure == nil || loaded.Structure.Baseline == nil ||
+		loaded.Structure.Baseline.Columns[0].MariaDBIntegerNarrowingDefinition != "`amount` INT DEFAULT NULL" {
+		t.Fatal("the opted load did not expose the reviewed narrowing candidate")
+	}
+	prepared = preview()
+	if prepared.Structure == nil || prepared.Structure.Plan == nil || len(prepared.Structure.Plan.ValidationChecks) != 1 ||
+		prepared.Structure.Plan.ValidationChecks[0].ID != "mariadb-bigint-int-range" {
+		t.Fatal("exact narrowing was unavailable through normal manager Preview")
+	}
+	plan = prepared.Structure.Plan
+	validation, authorization = request("structure.validate")
+	validated = run(protocol.Command{Type: "structure.validate", Authorization: authorization, Structure: &tableedit.Request{Validation: &validation}})
+	if validated.Structure == nil || validated.Structure.Validation == nil || len(validated.Structure.Validation.Checks) != 1 || validated.Structure.Validation.Checks[0].State != "passed" {
+		t.Fatal("normal manager lost narrowing range validation")
+	}
+	execution, authorization = request("structure.apply")
+	applied = run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}})
+	if applied.Structure == nil || applied.Structure.Outcome == nil || applied.Structure.Outcome.State != "applied" ||
+		applied.Structure.Outcome.Observed == nil || applied.Structure.Outcome.Observed.Columns[0].NativeType != "int(11)" {
+		t.Fatal("normal manager lost the verified narrowing observation")
+	}
+	status = run(protocol.Command{Type: "structure.status", Structure: &tableedit.Request{}})
+	if status.Structure == nil || status.Structure.Outcome == nil || status.Structure.Outcome.ExecutionID != execution.ExecutionID ||
+		status.Structure.Outcome.Observed == nil || status.Structure.Outcome.Observed.Columns[0].NativeType != "int(11)" ||
+		status.Structure.Outcome.Observed.Columns[0].MariaDBIntegerNarrowingDefinition != "" {
+		t.Fatal("original-owner status lost the narrowing receipt")
+	}
+	if replay := run(protocol.Command{Type: "structure.apply", Authorization: authorization, Structure: &tableedit.Request{Apply: &execution}}); replay.Category != "policy" {
+		t.Fatal("narrowing approval could be replayed")
 	}
 }

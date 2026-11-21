@@ -268,6 +268,7 @@ type operation struct {
 
 type owner struct {
 	mariaDBNativeStorageAppendLoaded bool
+	mariaDBIntegerNarrowingLoaded    bool
 
 	metadata           catalogmetadata.Store
 	structure          tableedit.Store
@@ -599,7 +600,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if !owner.structureOnly {
 						response.Capabilities = slices.DeleteFunc(response.Capabilities, func(capability string) bool {
-							return capability == protocol.StructureMariaDBNativeStorageAppendCapability
+							return capability == protocol.StructureMariaDBNativeStorageAppendCapability || capability == protocol.StructureMariaDBIntegerNarrowingCapability
 						})
 					}
 					if support, ok := physical.(tableedit.AdvancedKindsAdapter); !ok || !support.SupportsAdvancedKinds() {

@@ -38,6 +38,10 @@ import Testing
         try await exercise(nativeStorageAppendWorkflow: true)
     }
     @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
+    func normalHelperIntegerNarrowingRetainsRangeAndCopyReceipt() async throws {
+        try await exercise(integerNarrowingWorkflow: true)
+    }
+    @Test(.enabled(if: !(ProcessInfo.processInfo.environment["DBEER_TEST_MARIADB_PORT"] ?? "").isEmpty || ProcessInfo.processInfo.environment["DBEER_REQUIRE_MARIADB"] == "1"))
     func normalHelperRequiredBackfillRetainsScopeAndStatus() async throws {
         try await exercise(backfillWorkflow: true)
     }
@@ -82,7 +86,7 @@ import Testing
         try await exercise(collationWorkflow: true)
     }
     private func exercise(explainWorkflow: Bool = false, tuningWorkflow: Bool = false, rowWorkflow: Bool = false, sqlResultWorkflow: Bool = false,
-                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false) async throws {
+                          transferWorkflow: Bool = false, basicStructureWorkflow: Bool = false, migrationWorkflow: Bool = false, dropColumnWorkflow: Bool = false, rangeAppendWorkflow: Bool = false, backfillWorkflow: Bool = false, signednessWorkflow: Bool = false, explicitCreateWorkflow: Bool = false, reorderWorkflow: Bool = false, numericRebuildWorkflow: Bool = false, dropTableWorkflow: Bool = false, virtualExpressionWorkflow: Bool = false, autoIncrementRemovalWorkflow: Bool = false, collationWorkflow: Bool = false, nativeStorageAppendWorkflow: Bool = false, integerNarrowingWorkflow: Bool = false) async throws {
         let env = ProcessInfo.processInfo.environment
         let port = try #require(Int(env["DBEER_TEST_MARIADB_PORT"] ?? ""))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -164,6 +168,8 @@ import Testing
                     stem: table, setAcceptance: { accept = $0 })
             } else if nativeStorageAppendWorkflow {
                 try await appendNativeStorage(workspace, target: sql, profile: profile, schema: settings.database, stem: table)
+            } else if integerNarrowingWorkflow {
+                try await narrowInteger(workspace, target: sql, profile: profile, schema: settings.database, table: table + "_narrow")
             } else if backfillWorkflow {
                 try await backfill(workspace, target: sql, profile: profile, schema: settings.database,
                     table: table + "_fill", setAcceptance: { accept = $0 }, confirmations: { confirmations })
@@ -840,6 +846,41 @@ import Testing
                 await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
                 throw error
             }
+        }
+    }
+
+    private func narrowInteger(_ workspace: ApplicationWorkspace, target: SQLDocument, profile: UUID, schema: String, table: String) async throws {
+        let service = try #require(workspace.services[profile])
+        #expect(!service.capabilities.contains(structureMariaDBIntegerNarrowingCapability))
+        do {
+            await workspace.run(target, sql: "CREATE TABLE \(table)(id INT PRIMARY KEY, n BIGINT COMMENT 'retained', d BIGINT DEFAULT 5) ENGINE=InnoDB")
+            await workspace.run(target, sql: "INSERT INTO \(table)(id,n) VALUES(1,-2147483648),(2,2147483647),(3,NULL),(4,2147483647)")
+            try #require(target.runtime?.queryFailure == nil && target.localError == nil)
+            await workspace.openTableStructure(CatalogNode(profileID: profile, name: table, kind: .object, schema: schema, objectKind: "table", engine: .mariadb), create: false)
+            let model = try #require(workspace.structureEditor)
+            try #require(model.error == nil && model.mariaDBIntegerNarrowingColumns.map(\.name) == ["n"] && !model.destructiveAvailable)
+            model.draft = .init(columns: [], changes: [.init(name: "n", type: .init(kind: "integer"))], allowDestructive: true, authoringVersion: 4)
+            await model.preparePreview()
+            let plan = try #require(model.preview)
+            #expect(plan.validationChecks.map(\.id) == [mariaDBIntegerNarrowingCheckID])
+            #expect(plan.sql.first?.hasSuffix("INT DEFAULT NULL COMMENT 'retained', ALGORITHM=COPY, LOCK=EXCLUSIVE;") == true)
+            await model.validateData()
+            let validation = try #require(model.validation)
+            try #require(validation.checks.first?.state == "passed" && validation.checks.first?.invalidRows == "0")
+            await model.apply()
+            let outcome = try #require(model.outcome)
+            try #require(outcome.state == "applied" && outcome.refreshError == nil && outcome.observed?.columns[1].nativeType == "int(11)")
+            await model.checkExecutionStatus()
+            #expect(model.error == nil && model.outcome == outcome && model.outcomeReview?.validation == validation)
+            await workspace.run(target, sql: "SELECT id,n,d FROM \(table) ORDER BY id")
+            #expect(target.runtime?.result?.rows == [["1", "-2147483648", "5"], ["2", "2147483647", "5"], ["3", nil, "5"], ["4", "2147483647", "5"]])
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE \(table)")
+            try #require(target.runtime?.queryFailure == nil)
+        } catch {
+            await workspace.closeTableStructure()
+            await workspace.run(target, sql: "DROP TABLE IF EXISTS \(table)")
+            throw error
         }
     }
 

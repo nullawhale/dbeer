@@ -19,6 +19,8 @@
   tables with phase-specific locks and exact retained-row checks.
 - Review signedness changes for independent MariaDB `INT` and `BIGINT`
   columns, including exact read-only range checks and locked Apply verification.
+- Review narrowing one eligible MariaDB signed `BIGINT` column to signed `INT`
+  with exact range checks and a locked COPY receipt.
 - Review creation of empty MyISAM and Aria tables with an explicit MariaDB
   storage engine and verified native creation evidence.
 - Review a forced native rebuild to move one non-primary numeric column in an

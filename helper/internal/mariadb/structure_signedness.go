@@ -18,28 +18,59 @@ func mariaDBSignednessChange(c tableedit.ColumnChange) bool {
 	return c.Unsigned != nil && c == (tableedit.ColumnChange{Name: c.Name, Unsigned: c.Unsigned})
 }
 
-func mariaDBSignednessReview(b tableedit.Baseline, change tableedit.ColumnChange) (string, tableedit.ValidationCheck, error) {
+const mariaDBIntegerNarrowingCheck = "mariadb-bigint-int-range"
+const mariaDBIntegerCopySuffix = ", ALGORITHM=COPY, LOCK=EXCLUSIVE;"
+
+func mariaDBIntegerCopyPrefix(b tableedit.Baseline) string {
+	return mariaDBDDLPrefix + "ALTER TABLE " + QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table) + " MODIFY COLUMN "
+}
+
+func mariaDBIntegerNarrowingDefinition(b tableedit.Baseline, name string) string {
+	integer := tableedit.DataType{Kind: "integer"}
+	sql, _, err := mariaDBIntegerConversionReview(b, tableedit.ColumnChange{Name: name, Type: &integer})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(sql, mariaDBIntegerCopyPrefix(b)), mariaDBIntegerCopySuffix)
+}
+
+func mariaDBIntegerNarrowing(c tableedit.ColumnChange) bool {
+	return c.Type != nil && *c.Type == (tableedit.DataType{Kind: "integer"}) && c == (tableedit.ColumnChange{Name: c.Name, Type: c.Type})
+}
+
+func mariaDBIntegerRangeFailure(checkID string) string {
+	if checkID == mariaDBIntegerNarrowingCheck {
+		return "Existing non-NULL values exceed the signed INT range."
+	}
+	return "Existing non-NULL values exceed the target signedness range."
+}
+
+func mariaDBIntegerConversionReview(b tableedit.Baseline, change tableedit.ColumnChange) (string, tableedit.ValidationCheck, error) {
 	var check tableedit.ValidationCheck
-	if !mariaDBSignednessChange(change) || b.Target.Create || b.Advanced != nil || b.Facts == nil || !b.Facts.Proof ||
+	narrowing := mariaDBIntegerNarrowing(change)
+	if !narrowing && !mariaDBSignednessChange(change) || b.Target.Create || b.Advanced != nil || b.Facts == nil || !b.Facts.Proof ||
 		b.Facts.Table.Storage.Value == nil || *b.Facts.Table.Storage.Value != "InnoDB" ||
 		!b.Facts.Table.Options.Complete || !b.Facts.Table.Dependencies.Complete || len(b.Facts.Incoming) != 0 {
-		return "", check, errors.New("MariaDB signedness conversion requires one independent integer column on an ordinary InnoDB table with complete dependency evidence.")
+		return "", check, errors.New("MariaDB integer conversion requires one independent integer column on an ordinary InnoDB table with complete dependency evidence.")
+	}
+	if narrowing && (b.NativeTargetID == "" || !mariaDBStructureIdentityGrants(b)) {
+		return "", check, errors.New("MariaDB integer narrowing requires the loaded InnoDB identity and verified direct ALTER, LOCK TABLES and PROCESS privileges.")
 	}
 	if err := tableedit.CheckConversion(b, change); err != nil {
 		return "", check, err
 	}
 	for _, setting := range []sc.Option{{Name: "foreignKeyChecks", Value: "1"}, {Name: "checkConstraintChecks", Value: "1"}, {Name: "innodbStrictMode", Value: "1"}, {Name: "ownedTriggerCount", Value: "0"}} {
 		if !slices.Contains(b.Facts.EngineContext, setting) {
-			return "", check, errors.New("MariaDB signedness conversion requires active InnoDB strict mode and constraint enforcement, with no owned triggers.")
+			return "", check, errors.New("MariaDB integer conversion requires active InnoDB strict mode and constraint enforcement, with no owned triggers.")
 		}
 	}
 	if !mariaDBStructureModeHas(b, "STRICT_ALL_TABLES") && !mariaDBStructureModeHas(b, "STRICT_TRANS_TABLES") ||
 		mariaDBStructureModeHas(b, "EMPTY_STRING_IS_NULL") || mariaDBStructureModeHas(b, "ORACLE") {
-		return "", check, errors.New("MariaDB signedness conversion requires an already active compatible strict SQL mode.")
+		return "", check, errors.New("MariaDB integer conversion requires an already active compatible strict SQL mode.")
 	}
 	for _, constraint := range b.Facts.Table.Constraints.Items {
 		if constraint.Kind.Value == nil || *constraint.Kind.Value != "p" && *constraint.Kind.Value != "u" {
-			return "", check, errors.New("MariaDB signedness conversion requires a table without foreign keys, CHECK expressions or unmodeled constraints.")
+			return "", check, errors.New("MariaDB integer conversion requires a table without foreign keys, CHECK expressions or unmodeled constraints.")
 		}
 	}
 	for _, index := range b.Indexes {
@@ -64,7 +95,11 @@ func mariaDBSignednessReview(b tableedit.Baseline, change tableedit.ColumnChange
 	}
 	typ := *column.Type.Value
 	mods := typ.Modifiers.Value
-	if typ.Ref.Name != "int" && typ.Ref.Name != "bigint" || mods.Length == nil || mods.Unsigned == *change.Unsigned {
+	if narrowing {
+		if typ.Ref.Name != "bigint" || mods.Unsigned || mods.Length == nil || *mods.Length != 20 {
+			return "", check, errors.New("Select an independent signed BIGINT with its standard native width.")
+		}
+	} else if typ.Ref.Name != "int" && typ.Ref.Name != "bigint" || mods.Length == nil || mods.Unsigned == *change.Unsigned {
 		return "", check, errors.New("Select an existing INT or BIGINT column and a different signedness.")
 	}
 	native, ok := mariaDBNativeStructure(b.NativeDefinition, mariaDBStructureMode(b), b.Target.Table)
@@ -100,30 +135,40 @@ func mariaDBSignednessReview(b tableedit.Baseline, change tableedit.ColumnChange
 		(len(attributes) != 4 || !mariaDBNativeWord(attributes[2], "COMMENT") || attributes[3].kind != "string") {
 		return "", check, tableedit.ErrUnsupported
 	}
-	// Replay the complete owning SHOW CREATE column clause with only UNSIGNED changed.
+	// Replay the owning SHOW CREATE clause with only the reviewed type or sign slot changed.
 	begin, insertAt, after := tokens[0].start, tokens[4].end, tokens[len(tokens)-1].end
-	replacement, retainAt := " UNSIGNED", insertAt
-	if unsigned {
-		replacement, retainAt = "", tokens[5].end
-	}
-	definition := b.NativeDefinition[begin:insertAt] + replacement + b.NativeDefinition[retainAt:after]
 	q := QuoteIdentifier(b.Target.Schema) + "." + QuoteIdentifier(b.Target.Table)
-	bound := " > 2147483647"
-	if typ.Ref.Name == "bigint" {
-		bound = " > 9223372036854775807"
-	}
-	if *change.Unsigned {
-		bound = " < 0"
+	id, definition, bound := "mariadb-signedness-range", "", ""
+	if narrowing {
+		id = mariaDBIntegerNarrowingCheck
+		definition = b.NativeDefinition[begin:tokens[1].start] + "INT" + b.NativeDefinition[insertAt:after]
+		if len(definition) > 8192 {
+			return "", check, tableedit.ErrUnsupported
+		}
+		bound = " NOT BETWEEN -2147483648 AND 2147483647"
+	} else {
+		replacement, retainAt := " UNSIGNED", insertAt
+		if unsigned {
+			replacement, retainAt = "", tokens[5].end
+		}
+		definition = b.NativeDefinition[begin:insertAt] + replacement + b.NativeDefinition[retainAt:after]
+		bound = " > 2147483647"
+		if typ.Ref.Name == "bigint" {
+			bound = " > 9223372036854775807"
+		}
+		if *change.Unsigned {
+			bound = " < 0"
+		}
 	}
 	// DECIMAL(20,0) represents every source integer, including UINT64_MAX.
 	count := "SET STATEMENT lock_wait_timeout=5, max_statement_time=30 FOR\nSELECT CAST(COUNT(*) AS CHAR) FROM " + q +
 		" WHERE CAST(" + QuoteIdentifier(change.Name) + " AS DECIMAL(20,0))" + bound + ";"
-	check = tableedit.ValidationCheck{ID: "mariadb-signedness-range", Summary: "Existing-value representability for " + change.Name, SQL: &count,
+	check = tableedit.ValidationCheck{ID: id, Summary: "Existing-value representability for " + change.Name, SQL: &count,
 		Risks: []string{"A scan under a bounded table read lock returns the exact count of non-NULL values outside the target range. Apply checks the same range again under the table write lock."}}
-	return mariaDBDDLPrefix + "ALTER TABLE " + q + " MODIFY COLUMN " + definition + ", ALGORITHM=COPY, LOCK=EXCLUSIVE;", check, nil
+	return mariaDBIntegerCopyPrefix(b) + definition + mariaDBIntegerCopySuffix, check, nil
 }
 
-func (s *Session) mariaDBSignednessCount(sql string) (string, error) {
+func (s *Session) mariaDBIntegerRangeCount(sql string) (string, error) {
 	r, err := s.work.client.Execute(sql)
 	if err != nil {
 		return "", err
@@ -153,8 +198,13 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 	if len(plan.Conditions) != 1 || plan.Conditions[0].Operation.Kind != "changeColumn" || plan.Conditions[0].Operation.Change == nil {
 		return []tableedit.ValidationResult{result}
 	}
-	_, retained, err := mariaDBSignednessReview(b, *plan.Conditions[0].Operation.Change)
+	condition := plan.Conditions[0]
+	_, retained, err := mariaDBIntegerConversionReview(b, *condition.Operation.Change)
 	if err != nil || check.ID != retained.ID || check.SQL == nil || *check.SQL != *retained.SQL {
+		return []tableedit.ValidationResult{result}
+	}
+	narrowing := check.ID == mariaDBIntegerNarrowingCheck
+	if narrowing != condition.MariaDBIntegerNarrowing || narrowing && condition.NativeTargetID != b.NativeTargetID {
 		return []tableedit.ValidationResult{result}
 	}
 	s.executeWith(ctx, protocol.Command{Type: "structure.validate"}, func(_ *collector, _ *wire.Result) error {
@@ -176,14 +226,20 @@ func (s *Session) StructureValidate(ctx context.Context, b tableedit.Baseline, p
 		if fresh.Fingerprint != b.Fingerprint {
 			return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
 		}
-		count, err := s.mariaDBSignednessCount(*retained.SQL)
+		if narrowing {
+			identity, err := s.readMariaDBTableIdentity(b.Target)
+			if err != nil || identity != condition.NativeTargetID {
+				return &adapter.ConnectionError{Category: "conflict", Message: tableedit.ErrStale.Error()}
+			}
+		}
+		count, err := s.mariaDBIntegerRangeCount(*retained.SQL)
 		if err != nil {
 			return err
 		}
 		result.InvalidRows = &count
 		result.State = "passed"
 		if count != "0" {
-			result.State, result.Message = "failed", "Existing non-NULL values exceed the target signedness range."
+			result.State, result.Message = "failed", mariaDBIntegerRangeFailure(check.ID)
 		}
 		return nil
 	})

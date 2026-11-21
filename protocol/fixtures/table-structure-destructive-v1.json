@@ -16,6 +16,16 @@
       "sessionId": "session",
       "queryId": "query",
       "structure": {
+        "target": {"schema": "public", "table": "samples", "create": false},
+        "observeMariaDBIntegerNarrowing": true
+      }
+    },
+    {
+      "type": "structure.load",
+      "requestId": "request",
+      "sessionId": "session",
+      "queryId": "query",
+      "structure": {
         "target": {"schema": "public", "table": "exact", "create": false},
         "observeMariaDBSignedness": true
       }
@@ -196,6 +206,9 @@
     "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"public\",\"table\":\"samples\",\"create\":false},\"observeMariaDBNativeStorageAppend\":false}}",
     "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"public\",\"table\":\"samples\",\"create\":true},\"observeMariaDBNativeStorageAppend\":true}}",
     "{\"type\":\"structure.status\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"observeMariaDBNativeStorageAppend\":true}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"public\",\"table\":\"samples\",\"create\":false},\"observeMariaDBIntegerNarrowing\":false}}",
+    "{\"type\":\"structure.load\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"target\":{\"schema\":\"public\",\"table\":\"samples\",\"create\":true},\"observeMariaDBIntegerNarrowing\":true}}",
+    "{\"type\":\"structure.status\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"observeMariaDBIntegerNarrowing\":true}}",
     "{\"type\":\"structure.status\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"observeMariaDBSignedness\":false}}",
     "{\"type\":\"structure.status\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"observeMariaDBSignedness\":null}}",
     "{\"type\":\"structure.close\",\"requestId\":\"r\",\"sessionId\":\"s\",\"queryId\":\"q\",\"structure\":{\"observeMariaDBSignedness\":true}}",

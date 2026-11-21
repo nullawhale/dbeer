@@ -149,6 +149,10 @@ actor BackendClient {
     private var mariaDBVirtualExpressionSupported = false
     private var mariaDBAutoIncrementRemovalSupported = false
     private var mariaDBCollationSupported = false
+    private var mariaDBIntegerNarrowingSupported = false
+    private var mariaDBIntegerNarrowingPlans: [String: (plan: StructurePlan, column: String)] = [:]
+    private var mariaDBIntegerNarrowingExecutions: [String: MariaDBIntegerNarrowingReceipt] = [:]
+    private var mariaDBIntegerNarrowingValidations: [String: StructureValidationOutcome] = [:]
     private var mariaDBNativeStorageAppendSupported = false
     private var mariaDBExplicitCreateSupported = false
     private var mariaDBExplicitCreates: [String: (plan: String, target: StructureTarget, engine: String)] = [:]
@@ -377,6 +381,27 @@ actor BackendClient {
               draft.mariaDBCollationColumn(in: baseline) != nil else { return nil }
         return (draft, baseline)
     }
+    func supportsMariaDBIntegerNarrowing(sessionId: String?, retainedStatus: Bool = false) -> Bool {
+        guard mariaDBIntegerNarrowingSupported, let sessionId,
+              retainedStructureCapabilities[sessionId]?.contains(structureMariaDBIntegerNarrowingCapability) == true else { return false }
+        return retainedStatus || sessionEngines[sessionId] == .mariadb && sessionCapabilities[sessionId]?.contains(structureMariaDBIntegerNarrowingCapability) == true
+    }
+
+    private func mariaDBIntegerNarrowingPreview(_ command: BackendCommand) -> (StructureDraft, StructureBaseline)? {
+        guard command.type == "structure.preview", let session = command.sessionId, supportsMariaDBIntegerNarrowing(sessionId: session),
+              let baseline = mariaDBStructureBaselines[session], command.structure?.baselineId?.utf8.elementsEqual(baseline.id.utf8) == true,
+              let draft = command.structure?.draft, draft.allowDestructive == true,
+              draft.mariaDBIntegerNarrowingColumn(in: baseline) != nil else { return nil }
+        return (draft, baseline)
+    }
+
+    private func mariaDBIntegerNarrowingInvocation(_ invocation: StructureApply?, sessionId: String?) -> MariaDBIntegerNarrowingReceipt? {
+        guard let invocation, let sessionId, supportsMariaDBIntegerNarrowing(sessionId: sessionId),
+              let reviewed = mariaDBIntegerNarrowingPlans[sessionId], let baseline = mariaDBStructureBaselines[sessionId],
+              invocation.planId.utf8.elementsEqual(reviewed.plan.id.utf8), invocation.digest == reviewed.plan.digest else { return nil }
+        return .init(invocation: invocation, baseline: baseline, column: reviewed.column)
+    }
+
     private func supportsMariaDBSignedness(sessionId: String?, retainedStatus: Bool = false) -> Bool {
         guard mariaDBSignednessSupported, let sessionId else { return false }
         if retainedStatus { return retainedStructureCapabilities[sessionId]?.contains(structureMariaDBSignednessCapability) == true }
@@ -676,6 +701,12 @@ actor BackendClient {
                       operation.structure?.valid == true, operation.sql == nil, operation.export == nil,
                       operation.changes == nil, operation.explain == nil, operation.parameters == nil,
                       operation.tableImport == nil, operation.nativeCommand == nil, operation.queryId == nil else { throw BackendRequestError.invalidCommand }
+            } else if ["structure.apply", "structure.validate"].contains(operation.type),
+                      let session = command.sessionId, mariaDBIntegerNarrowingPlans[session] != nil {
+                guard command.type == "operation.assess", command.operations?.count == 1, operation.structure?.valid == true,
+                      operation.sql == nil, operation.export == nil, operation.changes == nil, operation.explain == nil, operation.parameters == nil,
+                      operation.tableImport == nil, operation.nativeCommand == nil, operation.queryId == nil,
+                      mariaDBIntegerNarrowingInvocation(operation.structure, sessionId: session) != nil else { throw BackendRequestError.invalidCommand }
             } else if operation.type == "structure.apply", let session = command.sessionId, mariaDBNumericRebuildPlans[session] != nil {
                 guard command.type == "operation.assess", command.operations?.count == 1, operation.structure?.valid == true,
                       operation.sql == nil, operation.export == nil, operation.changes == nil, operation.explain == nil, operation.parameters == nil,
@@ -708,7 +739,8 @@ actor BackendClient {
                       operation.sql == nil, operation.export == nil, operation.changes == nil, operation.explain == nil,
                       operation.parameters == nil, operation.tableImport == nil, operation.nativeCommand == nil, operation.queryId == nil,
                       supportsDestructiveStructure(sessionId: command.sessionId) ||
-                          admitsMariaDBSignednessValidation(operation.structure, sessionId: command.sessionId) else { throw BackendRequestError.invalidCommand }
+                          admitsMariaDBSignednessValidation(operation.structure, sessionId: command.sessionId) ||
+                          mariaDBIntegerNarrowingInvocation(operation.structure, sessionId: command.sessionId) != nil else { throw BackendRequestError.invalidCommand }
             }
             if let parameters = operation.parameters {
                 guard queryParametersSupported else { throw BackendRequestError.unsupportedQueryParameters }
@@ -760,6 +792,8 @@ actor BackendClient {
                   command.insert == nil, command.sshTrust == nil else { throw BackendRequestError.invalidCommand }
         } else if command.explain != nil { throw BackendRequestError.invalidCommand }
         if command.type.hasPrefix("structure.") {
+            if command.structure?.observeMariaDBIntegerNarrowing == true,
+               !supportsMariaDBIntegerNarrowing(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
             if command.structure?.observeMariaDBNativeStorageAppend == true,
                !supportsMariaDBNativeStorageAppend(sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
             if command.type == "structure.preview", let session = command.sessionId, mariaDBNativeStorageAppendOwners.contains(session),
@@ -807,6 +841,11 @@ actor BackendClient {
                 guard mariaDBNativeStorageAppendApply(command.structure?.apply, sessionId: session) != nil else { throw BackendRequestError.invalidCommand }
             }
             if command.type == "structure.apply", let session = command.sessionId {
+                if mariaDBIntegerNarrowingPlans[session] != nil {
+                    guard mariaDBIntegerNarrowingInvocation(command.structure?.apply, sessionId: session) != nil else { throw BackendRequestError.invalidCommand }
+                }
+                if let receipt = mariaDBIntegerNarrowingExecutions[session],
+                   command.structure?.apply?.planId.utf8.elementsEqual(receipt.invocation.planId.utf8) == true { throw BackendRequestError.invalidCommand }
                 if mariaDBNumericRebuildPlans[session] != nil {
                     guard mariaDBNumericRebuildApply(command.structure?.apply, sessionId: session) != nil else { throw BackendRequestError.invalidCommand }
                 }
@@ -818,7 +857,9 @@ actor BackendClient {
             if command.structure?.draft?.requiresDestructiveAuthoring == true || command.structure?.draft?.authoringVersion == 4 || command.type == "structure.validate",
                !supportsDestructiveStructure(sessionId: command.sessionId), !admitsMariaDBColumnDrop(command), mariaDBDropTablePreview(command) == nil, mariaDBSignednessPreview(command) == nil,
                mariaDBAutoIncrementRemovalPreview(command) == nil,
-               mariaDBNativeStorageAppendPreview(command) == nil, mariaDBCollationPreview(command) == nil, !admitsMariaDBSignednessValidation(command.structure?.validation, sessionId: command.sessionId) { throw BackendRequestError.invalidCommand }
+               mariaDBNativeStorageAppendPreview(command) == nil, mariaDBCollationPreview(command) == nil, mariaDBIntegerNarrowingPreview(command) == nil,
+               !admitsMariaDBSignednessValidation(command.structure?.validation, sessionId: command.sessionId),
+               mariaDBIntegerNarrowingInvocation(command.structure?.validation, sessionId: command.sessionId) == nil { throw BackendRequestError.invalidCommand }
             // Only a live MariaDB owner admits its extensions; unknown owners retain legacy syntax.
             let engine = command.sessionId.flatMap { sessionEngines[$0] }
             if engine == .mariadb, let draft = command.structure?.draft {
@@ -1223,6 +1264,7 @@ actor BackendClient {
             mariaDBVirtualExpressionSupported = reply.capabilities?.contains(structureMariaDBVirtualExpressionCapability) == true
             mariaDBAutoIncrementRemovalSupported = reply.capabilities?.contains(structureMariaDBAutoIncrementRemovalCapability) == true
             mariaDBCollationSupported = reply.capabilities?.contains(structureMariaDBCollationCapability) == true
+            mariaDBIntegerNarrowingSupported = reply.capabilities?.contains(structureMariaDBIntegerNarrowingCapability) == true
             mariaDBNativeStorageAppendSupported = reply.capabilities?.contains(structureMariaDBNativeStorageAppendCapability) == true
             mariaDBExplicitCreateSupported = reply.capabilities?.contains(structureMariaDBExplicitCreateEngineCapability) == true
             indexAuthoringSupported = reply.capabilities?.contains("tableStructureIndexAuthoringV1") == true
@@ -1242,6 +1284,7 @@ actor BackendClient {
             mariaDBAutoIncrementRemovalExecutions.removeValue(forKey: session)
             mariaDBNumericRebuildPlans.removeValue(forKey: session)
             mariaDBNumericRebuildExecutions.removeValue(forKey: session)
+            retireMariaDBIntegerNarrowing(session)
             sessionEngines[session] = command.connection?.engine
             sessionCapabilities[session] = Set(reply.capabilities ?? [])
             if command.connection?.sessionPurpose == nil,
@@ -1272,6 +1315,10 @@ actor BackendClient {
             }
             if mariaDBNumericReorderSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericReorderCapability) {
                 structureCapabilities.insert(structureMariaDBNumericReorderCapability)
+            }
+            if mariaDBIntegerNarrowingSupported && reply.engine == .mariadb && command.connection?.sessionPurpose == "structure" &&
+                capabilities.contains(structureMariaDBIntegerNarrowingCapability) {
+                structureCapabilities.insert(structureMariaDBIntegerNarrowingCapability)
             }
             if mariaDBNumericRebuildSupported && reply.engine == .mariadb && capabilities.contains(structureMariaDBNumericRebuildCapability) {
                 structureCapabilities.insert(structureMariaDBNumericRebuildCapability)
@@ -1305,6 +1352,7 @@ actor BackendClient {
             mariaDBAutoIncrementRemovalExecutions.removeValue(forKey: session)
             mariaDBNumericRebuildPlans.removeValue(forKey: session)
             mariaDBNumericRebuildExecutions.removeValue(forKey: session)
+            retireMariaDBIntegerNarrowing(session)
             mariaDBExplicitCreates.removeValue(forKey: session)
             retainedStructureCapabilities.removeValue(forKey: session)
             reconstructionSessions.removeValue(forKey: session)
@@ -1395,6 +1443,7 @@ actor BackendClient {
             mariaDBNumericRebuildPlans[session] = structureReceipt.numericRebuildPreview ? reply.structure?.plan : nil
         }
         retainMariaDBNativeStorageAppend(command, reply: reply, admission: structureReceipt)
+        retainMariaDBIntegerNarrowing(command, reply: reply, admission: structureReceipt)
         if let session = command.sessionId, command.type == "structure.apply",
            reply.type == "structure.apply.result" || (reply.outcomeUnknown == true && structureReceipt.dropTableInvocation != nil) {
             mariaDBDropTablePlans.removeValue(forKey: session)
@@ -1426,6 +1475,8 @@ actor BackendClient {
         var autoIncrementRemovalInvocation: (invocation: StructureApply, target: StructureTarget)? = nil
         var numericRebuildPreview = false
         var numericRebuildInvocation: MariaDBNumericRebuildReceipt? = nil
+        var integerNarrowingPreview = false
+        var integerNarrowingInvocation: MariaDBIntegerNarrowingReceipt? = nil
         var storageAppendPreviewEngine: String? = nil
         var storageAppendInvocation: MariaDBNativeStorageAppendReceipt? = nil
     }
@@ -1434,6 +1485,38 @@ actor BackendClient {
         mariaDBNativeStorageAppendOwners.remove(session)
         mariaDBNativeStorageAppendPlans.removeValue(forKey: session)
         mariaDBNativeStorageAppendExecutions.removeValue(forKey: session)
+    }
+
+    private func retireMariaDBIntegerNarrowing(_ session: String) {
+        mariaDBIntegerNarrowingPlans.removeValue(forKey: session)
+        mariaDBIntegerNarrowingExecutions.removeValue(forKey: session)
+        mariaDBIntegerNarrowingValidations.removeValue(forKey: session)
+    }
+
+    private func retainMariaDBIntegerNarrowing(_ command: BackendCommand, reply: BackendMessage, admission: StructureReceiptAdmission) {
+        guard let session = command.sessionId else { return }
+        switch command.type {
+        case "structure.load", "structure.close", "structure.preview":
+            mariaDBIntegerNarrowingPlans.removeValue(forKey: session)
+            mariaDBIntegerNarrowingValidations.removeValue(forKey: session)
+            if command.structure?.observeMariaDBIntegerNarrowing == true, reply.type == "error" {
+                mariaDBStructureBaselines.removeValue(forKey: session)
+            }
+            if admission.integerNarrowingPreview, let plan = reply.structure?.plan,
+               let column = command.structure?.draft?.mariaDBIntegerNarrowingChange?.name {
+                mariaDBIntegerNarrowingPlans[session] = (plan, column)
+            }
+        case "structure.validate":
+            if let validation = reply.structure?.validation, validation.checks.first?.id == mariaDBIntegerNarrowingCheckID {
+                mariaDBIntegerNarrowingValidations[session] = validation
+            }
+        case "structure.apply":
+            if reply.type == "structure.apply.result" || reply.outcomeUnknown == true && admission.integerNarrowingInvocation != nil {
+                mariaDBIntegerNarrowingPlans.removeValue(forKey: session)
+                mariaDBIntegerNarrowingExecutions[session] = admission.integerNarrowingInvocation
+            }
+        default: break
+        }
     }
 
     private func retainMariaDBNativeStorageAppend(_ command: BackendCommand, reply: BackendMessage, admission: StructureReceiptAdmission) {
@@ -1468,6 +1551,7 @@ actor BackendClient {
             return .init(dropTableInvocation: mariaDBDropTableApply(command.structure?.apply, sessionId: command.sessionId),
                          autoIncrementRemovalInvocation: mariaDBAutoIncrementRemovalApply(command.structure?.apply, sessionId: command.sessionId),
                          numericRebuildInvocation: mariaDBNumericRebuildApply(command.structure?.apply, sessionId: command.sessionId),
+                         integerNarrowingInvocation: mariaDBIntegerNarrowingInvocation(command.structure?.apply, sessionId: command.sessionId),
                          storageAppendInvocation: mariaDBNativeStorageAppendApply(command.structure?.apply, sessionId: command.sessionId))
         }
         if command.type.hasPrefix("structure.physical.") {
@@ -1480,10 +1564,49 @@ actor BackendClient {
         }
         guard started, reply.structure?.valid(for: reply.type) == true else { throw BackendTransportError(.invalidMessage) }
         let rebuild = try validateMariaDBNumericRebuildReply(reply, command: command)
-        var receipt = try validateTableStructureReply(reply, command: command, numericRebuildPreview: rebuild.preview)
+        let narrowing = try validateMariaDBIntegerNarrowingReply(reply, command: command)
+        var receipt = try validateTableStructureReply(reply, command: command, scopedPreview: rebuild.preview || narrowing.preview)
         receipt.numericRebuildPreview = rebuild.preview
         receipt.numericRebuildInvocation = rebuild.invocation
+        receipt.integerNarrowingPreview = narrowing.preview
+        receipt.integerNarrowingInvocation = narrowing.invocation
         return receipt
+    }
+
+    @inline(never)
+    private func validateMariaDBIntegerNarrowingReply(_ reply: BackendMessage, command: BackendCommand) throws
+        -> (preview: Bool, invocation: MariaDBIntegerNarrowingReceipt?) {
+        if let baseline = reply.structure?.baseline, baseline.hasMariaDBIntegerNarrowingEvidence {
+            guard command.type == "structure.load", command.structure?.observeMariaDBIntegerNarrowing == true,
+                  supportsMariaDBIntegerNarrowing(sessionId: command.sessionId), !baseline.mariaDBIntegerNarrowingColumns.isEmpty else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        guard reply.structure?.outcome?.observed?.hasMariaDBIntegerNarrowingEvidence != true else { throw BackendTransportError(.invalidMessage) }
+        if let (draft, baseline) = mariaDBIntegerNarrowingPreview(command) {
+            guard reply.structure?.plan?.matchesMariaDBIntegerNarrowing(draft, baseline: baseline) == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            return (true, nil)
+        }
+        let report = reply.structure?.validation
+        let isStatus = command.type == "structure.status" && supportsMariaDBIntegerNarrowing(sessionId: command.sessionId, retainedStatus: true)
+        if let validation = mariaDBIntegerNarrowingInvocation(command.structure?.validation, sessionId: command.sessionId) {
+            guard let report, report.planId.utf8.elementsEqual(validation.invocation.planId.utf8), report.digest == validation.invocation.digest,
+                  report.executionId.utf8.elementsEqual(validation.invocation.executionId.utf8), report.checks.map(\.id) == [mariaDBIntegerNarrowingCheckID] else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        } else if isStatus, let previous = command.sessionId.flatMap({ mariaDBIntegerNarrowingValidations[$0] }) {
+            guard report == previous else { throw BackendTransportError(.invalidMessage) }
+        } else if report?.checks.contains(where: { $0.id == mariaDBIntegerNarrowingCheckID }) == true {
+            throw BackendTransportError(.invalidMessage)
+        }
+        let invocation = mariaDBIntegerNarrowingInvocation(command.structure?.apply, sessionId: command.sessionId)
+        let retained = isStatus ? command.sessionId.flatMap { mariaDBIntegerNarrowingExecutions[$0] } : invocation
+        if let retained {
+            guard let outcome = reply.structure?.outcome, retained.matches(outcome) else { throw BackendTransportError(.invalidMessage) }
+        }
+        return (false, invocation)
     }
 
     @inline(never)
@@ -1535,13 +1658,13 @@ actor BackendClient {
         guard started, migrationAdmitted,
               reply.structure?.valid(for: reply.type) == true, reply.type == command.terminalType else { throw BackendTransportError(.invalidMessage) }
         if let migration = reply.structure?.migration,
-           ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil }) {
+           ((migration.plan?.baselines ?? []) + (migration.observed ?? [])).contains(where: { $0.hasMariaDBVirtualExpressionEvidence || $0.hasMariaDBAutoIncrementRemovalEvidence || $0.hasMariaDBCollationEvidence || $0.mariaDBNumericRebuildAvailable != nil || $0.hasMariaDBIntegerNarrowingEvidence }) {
             throw BackendTransportError(.invalidMessage)
         }
         try MigrationTransportAdmission.validate(reply.structure?.migration, command: command)
     }
 
-    private func validateTableStructureReply(_ reply: BackendMessage, command: BackendCommand, numericRebuildPreview: Bool) throws -> StructureReceiptAdmission {
+    private func validateTableStructureReply(_ reply: BackendMessage, command: BackendCommand, scopedPreview: Bool) throws -> StructureReceiptAdmission {
         let storageAppend = try validateMariaDBNativeStorageAppendReply(reply, command: command)
         let mariaDBDropTableRequest = mariaDBDropTablePreview(command)
         let mariaDBDropTableInvocation = mariaDBDropTableApply(command.structure?.apply, sessionId: command.sessionId)
@@ -1636,7 +1759,7 @@ actor BackendClient {
                 guard mariaDBSignednessAdmitted, command.structure?.observeMariaDBSignedness == true,
                       baseline.admitsMariaDBSignedness else { throw BackendTransportError(.invalidMessage) }
             }
-            if let report = reply.structure?.validation {
+            if let report = reply.structure?.validation, report.checks.first?.id != mariaDBIntegerNarrowingCheckID {
                 guard mariaDBSignednessAdmitted, let plan = mariaDBSignednessPlan,
                       report.planId.utf8.elementsEqual(plan.id.utf8), report.digest == plan.digest,
                       report.checks.map(\.id) == plan.validationChecks.map(\.id) else { throw BackendTransportError(.invalidMessage) }
@@ -1663,7 +1786,7 @@ actor BackendClient {
            supportsMariaDBBackfill(sessionId: command.sessionId) {
             guard let baseline = command.sessionId.flatMap({ mariaDBStructureBaselines[$0] }),
                   reply.structure?.plan?.isMariaDBRequiredBackfillPlan(for: draft, target: baseline.target) == true else { throw BackendTransportError(.invalidMessage) }
-        } else if reply.structure?.plan?.requiresDestructiveAuthoring == true, storageAppend.previewEngine == nil, !numericRebuildPreview {
+        } else if reply.structure?.plan?.requiresDestructiveAuthoring == true, storageAppend.previewEngine == nil, !scopedPreview {
             guard destructiveStructureAdmitted else { throw BackendTransportError(.invalidMessage) }
         }
         if let validation = command.structure?.validation {
@@ -1903,6 +2026,9 @@ actor BackendClient {
         mariaDBNativeStorageAppendExecutions.removeAll()
         mariaDBNumericRebuildPlans.removeAll()
         mariaDBNumericRebuildExecutions.removeAll()
+        mariaDBIntegerNarrowingPlans.removeAll()
+        mariaDBIntegerNarrowingExecutions.removeAll()
+        mariaDBIntegerNarrowingValidations.removeAll()
         mariaDBExplicitCreates.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()
@@ -1943,6 +2069,9 @@ actor BackendClient {
         mariaDBNativeStorageAppendExecutions.removeAll()
         mariaDBNumericRebuildPlans.removeAll()
         mariaDBNumericRebuildExecutions.removeAll()
+        mariaDBIntegerNarrowingPlans.removeAll()
+        mariaDBIntegerNarrowingExecutions.removeAll()
+        mariaDBIntegerNarrowingValidations.removeAll()
         mariaDBExplicitCreates.removeAll()
         sessionEngines.removeAll()
         sessionExplainDMLSupport.removeAll()

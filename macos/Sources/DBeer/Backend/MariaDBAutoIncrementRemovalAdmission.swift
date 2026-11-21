@@ -2,7 +2,7 @@ import Foundation
 
 let structureMariaDBAutoIncrementRemovalCapability = "tableStructureMariaDBAutoIncrementRemovalV1"
 
-private func quoteMariaDBStructureIdentifier(_ name: String) -> String {
+func quoteMariaDBStructureIdentifier(_ name: String) -> String {
     "`" + name.replacingOccurrences(of: "`", with: "``", options: .literal) + "`"
 }
 

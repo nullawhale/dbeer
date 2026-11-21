@@ -6,6 +6,7 @@ import (
 	"dbeer/helper/internal/protocol"
 	"dbeer/helper/internal/tableedit"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -54,6 +55,11 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		result, err = owner.structure.Load(ctx, a, *c.Structure.Target)
 		owner.mariaDBNativeStorageAppendLoaded = err == nil && c.Structure.ObserveMariaDBNativeStorageAppend &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.MariaDBNativeStorageAppendReady
+		owner.mariaDBIntegerNarrowingLoaded = err == nil && c.Structure.ObserveMariaDBIntegerNarrowing &&
+			result.Baseline != nil && result.Baseline.Engine == "mariadb" &&
+			slices.ContainsFunc(result.Baseline.Columns, func(column tableedit.ObservedColumn) bool {
+				return column.CandidateMariaDBIntegerNarrowing != ""
+			})
 	case "structure.preview":
 		if owner.migration.NeedsReconciliation() {
 			return reject("policy", "Reconcile retained migration execution before preparing another structure draft.")
@@ -65,6 +71,10 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 			owner.structure.Close()
 			return reject("unsupported", "Load the table with the scoped MariaDB storage append option before reviewing COPY.")
 		}
+		if err == nil && result.Plan.IsMariaDBIntegerNarrowing() && !owner.mariaDBIntegerNarrowingLoaded {
+			owner.structure.Close()
+			return reject("unsupported", "Load the table with the scoped MariaDB integer narrowing option before reviewing COPY.")
+		}
 	case "structure.validate":
 		result, err = owner.structure.Validate(ctx, a, *c.Structure.Validation)
 	case "structure.apply":
@@ -75,6 +85,7 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.invalidateGrant()
 		owner.structure.Close()
 		owner.mariaDBNativeStorageAppendLoaded = false
+		owner.mariaDBIntegerNarrowingLoaded = false
 	default:
 		return reject("protocol", "Unknown structure operation.")
 	}

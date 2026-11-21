@@ -137,6 +137,9 @@ type Draft struct {
 func (d Draft) Valid() bool { return d.Validate() == nil }
 
 type ObservedColumn struct {
+	CandidateMariaDBIntegerNarrowing  string `json:"-"`
+	MariaDBIntegerNarrowingDefinition string `json:"mariaDBIntegerNarrowingDefinition,omitempty"`
+
 	CandidateMariaDBCollation             string         `json:"-"`
 	MariaDBCollation                      string         `json:"mariaDBCollation,omitempty"`
 	AutoIncrementRemovalCandidate         string         `json:"-"`
@@ -229,6 +232,8 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
+	ObserveMariaDBIntegerNarrowing bool `json:"observeMariaDBIntegerNarrowing,omitempty"`
+
 	ObserveMariaDBNativeStorageAppend bool `json:"observeMariaDBNativeStorageAppend,omitempty"`
 
 	ObserveMariaDBCollation            bool              `json:"observeMariaDBCollation,omitempty"`
@@ -250,7 +255,7 @@ func (r Request) Valid(command string) bool {
 	if (r.ObserveMariaDBVirtualExpression || r.ObserveMariaDBAutoIncrementRemoval || r.ObserveMariaDBCollation || r.ObserveMariaDBNumericRebuild) && (command != "structure.load" || r.Target == nil || r.Target.Create) {
 		return false
 	}
-	if r.ObserveMariaDBNativeStorageAppend && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
+	if (r.ObserveMariaDBNativeStorageAppend || r.ObserveMariaDBIntegerNarrowing) && (command != "structure.load" || r.Target == nil || r.Target.Create || r.Target.Reconcile || r.MariaDBCreateEngine != "") {
 		return false
 	}
 	if r.ObserveMariaDBSignedness && command != "structure.load" && command != "structure.apply" && command != "structure.status" {
@@ -463,6 +468,10 @@ func (p *Plan) IsMariaDBNativeStorageAppend() bool {
 	return p != nil && len(p.Conditions) == 1 && p.Conditions[0].MariaDBNativeStorageAppend != ""
 }
 
+func (p *Plan) IsMariaDBIntegerNarrowing() bool {
+	return p != nil && len(p.Conditions) == 1 && p.Conditions[0].MariaDBIntegerNarrowing
+}
+
 func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	p, e := s.Resolve(r)
 	if e != nil {
@@ -534,11 +543,11 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	}
 	storageEngine := s.outcome.MariaDBNativeStorageAppend
 	nativeRebuild := b.Engine == "mariadb" && len(p.Conditions) == 1 && p.Conditions[0].Operation.Kind == "nativeRebuild"
-	if storageEngine != "" || nativeRebuild {
+	if storageEngine != "" || nativeRebuild || p.IsMariaDBIntegerNarrowing() {
 		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
 			fresh := *executions[0].Observation
 			storageVerified := storageEngine != "" && fresh.MariaDBNativeStorageAppendReady && fresh.ObservedExplicitMariaDBCreate(storageEngine)
-			rebuildVerified := nativeRebuild && fresh.Engine == b.Engine && fresh.NativeTargetID != "" && fresh.NativeTargetID != b.NativeTargetID
+			rebuildVerified := (nativeRebuild || p.IsMariaDBIntegerNarrowing() && fresh.Advanced == nil) && fresh.Engine == b.Engine && fresh.NativeTargetID != "" && fresh.NativeTargetID != b.NativeTargetID
 			if fresh.Target == b.Target && (storageVerified || rebuildVerified) && ValidBaseline(fresh) {
 				fresh.ID = Token()
 				s.outcome.Observed = &fresh

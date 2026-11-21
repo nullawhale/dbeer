@@ -162,6 +162,13 @@ before reporting the outcome. Both actions require `LOCK TABLES` permission,
 strict mode, and stable catalog visibility, and Apply limits the retained-row
 comparison to 100,000 rows and 32 MiB.
 
+Narrow BIGINT to INT reviews one independent signed `BIGINT` on an ordinary
+InnoDB table. The `INT` range is −2147483648 through 2147483647. Validate
+checks the range under a read lock. Apply rechecks it and the original native
+table identity under an exclusive write lock before `ALGORITHM=COPY,
+LOCK=EXCLUSIVE`. SQL NULL stays SQL NULL. The verified receipt includes only
+the result observed under the lock.
+
 For a new MariaDB table, the storage picker also supports explicit MyISAM
 or Aria creation with plain signed `INT` or `BIGINT` columns. Preview requires
 `NO_ENGINE_SUBSTITUTION` and reviews one exact statement. MyISAM uses fixed row

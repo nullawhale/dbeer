@@ -26,6 +26,7 @@ const StructureMariaDBDropTableCapability = "tableStructureMariaDBDropTableV1"
 const StructureMariaDBSignednessCapability = "tableStructureMariaDBSignednessV1"
 const StructureMariaDBExplicitCreateEngineCapability = "tableStructureMariaDBExplicitCreateEngineV1"
 const StructureMariaDBRangeAppendCapability = "tableStructureMariaDBRangeAppendV1"
+const StructureMariaDBIntegerNarrowingCapability = "tableStructureMariaDBIntegerNarrowingV1"
 const StructureMariaDBNativeStorageAppendCapability = "tableStructureMariaDBNativeStorageAppendV1"
 
 func parseStructure(raw json.RawMessage, command string) (tableedit.Request, bool) {
@@ -39,7 +40,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBCollation|observeMariaDBNumericRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend")
+	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBCollation|observeMariaDBNumericRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing")
 	if !ok {
 		return r, false
 	}
@@ -51,7 +52,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild"} {
+	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBIntegerNarrowing"} {
 		if marker, present := fields[name]; present {
 			if string(marker) != "true" || command != "structure.load" {
 				return r, false

@@ -30,9 +30,17 @@ struct TableStructureDraftFields: View {
                 mariaDBRangeAppendFields
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBVirtualExpressionChange {
                 mariaDBVirtualExpressionFields(change)
+            } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBIntegerNarrowingChange {
+                mariaDBIntegerNarrowingFields(change)
             } else if model.profile.engine == .mariadb, let change = model.draft.mariaDBCollationChange {
                 mariaDBCollationFields(change)
             } else {
+                if let column = model.mariaDBIntegerNarrowingColumns.first {
+                    Button("Narrow BIGINT to INT") {
+                        guard canEdit, !model.hasDraft else { return }
+                        selectIntegerNarrowingColumn(column.name)
+                    }.controlHover().disabled(model.hasDraft)
+                }
                 if let column = model.mariaDBCollationColumns.first {
                     Button("Change Collation") {
                         guard canEdit, !model.hasDraft else { return }
@@ -48,6 +56,29 @@ struct TableStructureDraftFields: View {
                 ordinaryFields
             }
         }.disabled(!canEdit)
+    }
+    private func selectIntegerNarrowingColumn(_ name: String) {
+        model.draft = StructureDraft(columns: [], changes: [.init(name: name, type: .init(kind: "integer"))], authoringVersion: 4)
+    }
+    private func mariaDBIntegerNarrowingFields(_ change: StructureColumnChange) -> some View {
+        GroupBox("Narrow BIGINT to INT") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    StructureExactNamePicker(title: "Column", placeholder: "Choose column", names: model.mariaDBIntegerNarrowingColumns.map(\.name),
+                        selection: Binding(get: { change.name }, set: { name in
+                            guard canEdit, model.mariaDBIntegerNarrowingColumns.contains(where: { StructureTarget.sameIdentifier($0.name, name) }) else { return }
+                            selectIntegerNarrowingColumn(name)
+                        }))
+                    ControlIconButton(systemName: "minus.circle") { model.draft = StructureDraft(columns: []) }
+                        .accessibilityLabel("Remove narrowing change")
+                }
+                Toggle("Include column conversion in Preview", isOn: Binding(get: { model.draft.allowDestructive == true }, set: {
+                    model.draft.allowDestructive = $0
+                })).controlHover()
+                Text("Validate existing values against the signed INT range before rebuilding the table.")
+                    .font(.caption).appSecondaryText()
+            }
+        }
     }
     private func selectCollationColumn(_ column: StructureObservedColumn) {
         guard let source = column.mariaDBCollation else { return }

@@ -35,7 +35,13 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		autoIncrementRemoval := includeCandidates && request.ObserveMariaDBAutoIncrementRemoval && b.Engine == "mariadb" && !b.Target.Create &&
 			slices.Contains(capabilities, protocol.StructureMariaDBAutoIncrementRemovalCapability)
 		collation := includeCandidates && request.ObserveMariaDBCollation && b.Engine == "mariadb" && slices.Contains(capabilities, protocol.StructureMariaDBCollationCapability)
+		narrowing := includeCandidates && request.ObserveMariaDBIntegerNarrowing && b.Engine == "mariadb" && !b.Target.Create && b.Advanced == nil &&
+			slices.Contains(capabilities, protocol.StructureMariaDBIntegerNarrowingCapability)
 		for i := range projected.Columns {
+			projected.Columns[i].MariaDBIntegerNarrowingDefinition = ""
+			if narrowing {
+				projected.Columns[i].MariaDBIntegerNarrowingDefinition = projected.Columns[i].CandidateMariaDBIntegerNarrowing
+			}
 			if autoIncrementRemoval {
 				projected.Columns[i].MariaDBAutoIncrementRemovalDefinition = projected.Columns[i].AutoIncrementRemovalCandidate
 			} else {
