@@ -102,16 +102,11 @@ func parseOperations(raw json.RawMessage) ([]OperationRequest, bool) {
 				return nil, false
 			}
 			if raw, exists := fields["export"]; exists {
-				if _, ok := changesObject(raw, "path|format|nullMarker", "path", "format"); !ok {
+				request, ok := parseExportRequest(raw)
+				if !ok {
 					return nil, false
 				}
-				var request ExportRequest
-				decoder := json.NewDecoder(bytes.NewReader(raw))
-				decoder.DisallowUnknownFields()
-				if decoder.Decode(&request) != nil || !request.Valid() {
-					return nil, false
-				}
-				operation.Export = &request
+				operation.Export = request
 			}
 		case "explain.run":
 			if len(fields) != 2 {

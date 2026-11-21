@@ -156,6 +156,16 @@ func (request ExportRequest) Valid() bool {
 	return request.NullMarker == nil || (len(*request.NullMarker) <= 1024 && !strings.ContainsRune(*request.NullMarker, 0))
 }
 
+func parseExportRequest(raw json.RawMessage) (*ExportRequest, bool) {
+	var request ExportRequest
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || !request.Valid() {
+		return nil, false
+	}
+	return &request, true
+}
+
 type CatalogRequest struct {
 	RelationshipScope *SQLiteRelationshipScope `json:"relationshipScope,omitempty"`
 	TypeChange        *TypeChange              `json:"typeChange,omitempty"`
@@ -547,13 +557,11 @@ func ParseCommand(frame []byte) (Command, error) {
 			}
 			allowed["export"] = true
 			if raw, exists := fields["export"]; exists {
-				var request ExportRequest
-				decoder := json.NewDecoder(bytes.NewReader(raw))
-				decoder.DisallowUnknownFields()
-				if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decoder.Decode(&request) != nil || !request.Valid() {
+				request, ok := parseExportRequest(raw)
+				if !ok {
 					return command, failure
 				}
-				command.Export = &request
+				command.Export = request
 			}
 		}
 		if command.Type == "execute" || command.Type == "catalog" {

@@ -18,6 +18,23 @@ const (
 
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 const DuckDBExplainCapability = "duckdbExplainV1"
+const DuckDBRunToFileCapability = "duckdbRunToFileV1"
+
+func (request ExportRequest) ValidForDuckDBRunToFile() bool {
+	destination := request.Destination
+	if !request.Valid() || !utf8.ValidString(request.Path) || filepath.Clean(request.Path) != request.Path ||
+		filepath.Ext(request.Path) != "."+request.Format || filepath.Base(request.Path) == "."+request.Format ||
+		request.Format == "json" && request.NullMarker != nil || destination == nil || destination.Exists || destination.ParentIdentity == nil {
+		return false
+	}
+	device, inode, ok := strings.Cut(*destination.ParentIdentity, ":")
+	return ok && canonicalExportIdentityNumber(device, false) && canonicalExportIdentityNumber(inode, true)
+}
+
+func canonicalExportIdentityNumber(text string, nonzero bool) bool {
+	value, err := strconv.ParseUint(text, 10, 64)
+	return err == nil && (!nonzero || value != 0) && strconv.FormatUint(value, 10) == text
+}
 
 type DuckDBSettings struct {
 	Path           string `json:"path"`

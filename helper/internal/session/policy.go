@@ -109,10 +109,15 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 		return protocol.ErrorResponse(command, "policy", "This session is reserved for readonly monitoring.")
 	}
 	if engine == "duckdb" {
-		if len(command.Operations) != 1 || command.Operations[0].Export != nil {
+		if len(command.Operations) != 1 {
 			return protocol.ErrorResponse(command, "capability", "DuckDB can assess one read query, Explain request or reviewed grid update.")
 		}
-		switch command.Operations[0].Type {
+		operation := command.Operations[0]
+		if operation.Export != nil && (operation.Type != "execute" || len(operation.Parameters) != 0 ||
+			len(sessions) == 0 || !policy.ReadOnly || !duckDBRunToFileSupported(sessions[0]) || !operation.Export.ValidForDuckDBRunToFile()) {
+			return protocol.ErrorResponse(command, "capability", "DuckDB Run to File requires its ordinary read-only owner and a new destination.")
+		}
+		switch operation.Type {
 		case "execute":
 		case "explain.run":
 			if len(sessions) == 0 || !policy.ReadOnly {
@@ -215,7 +220,8 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 		preparedSQL = append(preparedSQL, sql)
 		assessment.Operations = append(assessment.Operations, item)
 		decision := policyDecision(policy, item)
-		if engine == "duckdb" && operation.Type == "execute" && item.Kind != "read" {
+		if engine == "duckdb" && operation.Type == "execute" &&
+			(item.Kind != "read" || operation.Export != nil && len(item.Statements) != 1) {
 			decision = "deny"
 		}
 		if (operation.Type == "tuning.validate" || operation.Type == "tuning.setting" || operation.Type == "explain.run" && (operation.Explain.Mode == "analyze" || item.Kind != "read") || operation.Type == "structure.validate") && decision == "allow" {
@@ -328,7 +334,7 @@ func (owner *owner) authorize(command protocol.Command, engine string, policy pr
 		return false
 	}
 	if command.Authorization == "" {
-		if command.Type == "tuning.validate" || command.Type == "tuning.setting" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || engine == "duckdb" && command.Type == "changes.apply" {
+		if command.Type == "tuning.validate" || command.Type == "tuning.setting" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || engine == "duckdb" && (command.Type == "changes.apply" || command.Export != nil) {
 			owner.grant = nil
 			return false
 		}

@@ -46,6 +46,7 @@ type Writer struct {
 	published       atomic.Bool
 	failure         error
 	destination     *destination
+	exclusive       *exclusiveExport
 	temporaryInfo   os.FileInfo
 	digest          hash.Hash
 	publishMu       sync.Mutex
@@ -82,14 +83,34 @@ func NewWithNative(request protocol.ExportRequest, native bool) (*Writer, error)
 		writer.Abort()
 		return nil, ErrIO
 	}
-	if request.Format == "csv" {
+	return writer.start()
+}
+
+// NewDuckDBRunToFile uses the standard exact stream serialization and an
+// anchored no-replace destination selected by the ordinary local owner.
+func NewDuckDBRunToFile(request protocol.ExportRequest) (*Writer, error) {
+	destination, file, err := newExclusiveExport(request)
+	if err != nil {
+		return nil, err
+	}
+	writer := &Writer{nativeRequested: true, file: file, request: request, current: -1, exclusive: destination, digest: sha256.New()}
+	writer.temporaryInfo, err = file.Stat()
+	if err != nil {
+		writer.Abort()
+		return nil, ErrIO
+	}
+	return writer.start()
+}
+
+func (writer *Writer) start() (*Writer, error) {
+	if writer.request.Format == "csv" {
 		writer.csv = csv.NewWriter(output{writer})
 	} else {
 		header := `{"version":1,"resultSets":[`
-		if native {
+		if writer.nativeRequested {
 			header = `{"version":2,"nativeValuesFormat":"nativeV1","resultSets":[`
 		}
-		if err = writer.write([]byte(header)); err != nil {
+		if err := writer.write([]byte(header)); err != nil {
 			writer.Abort()
 			return nil, ErrIO
 		}
@@ -336,11 +357,15 @@ func (writer *Writer) CommitContext(ctx context.Context) error {
 		writer.Abort()
 		return ErrIO
 	}
-	if !writer.validTemporary() {
+	temporary := writer.verifiedTemporary(ctx)
+	if temporary == nil {
 		writer.Abort()
+		if ctx.Err() != nil {
+			return ErrCancelled
+		}
 		return ErrIO
 	}
-	if writer.file.Close() != nil {
+	if writer.exclusive == nil && writer.file.Close() != nil {
 		writer.Abort()
 		return ErrIO
 	}
@@ -353,6 +378,14 @@ func (writer *Writer) CommitContext(ctx context.Context) error {
 	if ctx.Err() != nil {
 		writer.abortUnlocked()
 		return ErrCancelled
+	}
+	if writer.exclusive != nil {
+		err := writer.exclusive.publish(temporary)
+		if err == nil {
+			writer.published.Store(true)
+		}
+		writer.abortUnlocked()
+		return err
 	}
 	if err := writer.destination.publish(writer.file.Name()); err != nil {
 		writer.abortUnlocked()
@@ -371,23 +404,30 @@ func (writer *Writer) CommitContext(ctx context.Context) error {
 	return nil
 }
 
-func (writer *Writer) validTemporary() bool {
-	named, err := os.Lstat(writer.file.Name())
-	if err != nil || !named.Mode().IsRegular() || !os.SameFile(named, writer.temporaryInfo) {
-		return false
+func (writer *Writer) verifiedTemporary(ctx context.Context) os.FileInfo {
+	before, err := writer.file.Stat()
+	if err != nil || !before.Mode().IsRegular() || !os.SameFile(before, writer.temporaryInfo) {
+		return nil
+	}
+	if writer.exclusive == nil {
+		named, err := os.Lstat(writer.file.Name())
+		if err != nil || !os.SameFile(named, before) {
+			return nil
+		}
 	}
 	if _, err := writer.file.Seek(0, 0); err != nil {
-		return false
+		return nil
 	}
 	hash := sha256.New()
-	if _, err := io.Copy(hash, writer.file); err != nil {
-		return false
+	if _, err := io.Copy(hash, destinationReader{ctx: ctx, in: writer.file}); err != nil {
+		return nil
 	}
 	after, err := writer.file.Stat()
-	if err != nil || after.Size() != named.Size() || !after.ModTime().Equal(named.ModTime()) {
-		return false
+	if err != nil || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) ||
+		!bytes.Equal(hash.Sum(nil), writer.digest.Sum(nil)) {
+		return nil
 	}
-	return bytes.Equal(hash.Sum(nil), writer.digest.Sum(nil))
+	return after
 }
 
 func (writer *Writer) Abort() {
@@ -396,6 +436,11 @@ func (writer *Writer) Abort() {
 	writer.abortUnlocked()
 }
 func (writer *Writer) abortUnlocked() {
+	if writer.exclusive != nil {
+		_ = writer.file.Close()
+		writer.exclusive.close()
+		return
+	}
 	if writer.destination != nil {
 		writer.destination.close()
 	}
@@ -424,3 +469,5 @@ func (writer *Writer) CancelOn(ctx context.Context) func() {
 }
 
 func (writer *Writer) RowCount() int64 { return writer.total }
+
+func (writer *Writer) Failure() error { return writer.failure }

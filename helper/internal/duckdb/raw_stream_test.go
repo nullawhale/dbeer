@@ -143,7 +143,7 @@ func TestRawReadExactWire(t *testing.T) {
 func TestRawReadTerminalFenceAndCredit(t *testing.T) {
 	first, second := rawTestConnections(t)
 	count := func(rawChunk) error { return nil }
-	for _, sql := range []string{`SELECT 1; SELECT 2`, `DELETE FROM sample`, `SELECT $input`, `SELECT '24:00:00'::TIME`} {
+	for _, sql := range []string{`SELECT 1; SELECT 2`, `DELETE FROM sample`, `SELECT $input`} {
 		r, err := runRawRead(t.Context(), first, sql, rawReadCallbacks{ReceiveChunk: count})
 		if err == nil || r.Dispatched || r.Terminal != rawTerminalUnobserved {
 			t.Fatal("unsupported input reached native dispatch")

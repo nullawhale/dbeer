@@ -2076,6 +2076,9 @@ final class ApplicationWorkspace: ObservableObject {
                 }
             } else {
                 guard let sessionID = runtime.sessionId else { return }
+                if export != nil, profile.engine == .duckdb, !(await client.supportsDuckDBRunToFile(sessionId: sessionID)) {
+                    throw ExecutionPolicyError(message: "Run to File requires an ordinary DuckDB read-only session with the matching helper. SQL was not executed.")
+                }
                 if parameters != nil, !runtime.capabilities.contains("queryParametersV1") {
                     throw ExecutionPolicyError(message: "This connection does not support query parameters. Reconnect with the matching app and helper.")
                 }
@@ -2117,6 +2120,11 @@ final class ApplicationWorkspace: ObservableObject {
                     }
                     document.executions[index].status = runtime.queryFailure?.title ?? (runtime.result == nil ? "Failed" : "Completed")
                     if runtime.queryFailure?.outcomeUnknown == true { document.executions[index].status = "Unknown outcome" }
+                    if export != nil, profile.engine == .duckdb,
+                       completion?.reply?.exportPublication == "unknown" || completion?.failure?.outcomeUnknown == true {
+                        document.executions[index].status = "Export status unknown"
+                        document.localError = "File publication could not be verified. Inspect the selected destination before running another export."
+                    }
                     if runtime.queryFailure == nil, let result = runtime.result, result.outcomeUnknown != true {
                         document.recordExecutionSuccess(statement, revision: executionRevision)
                     }
@@ -3421,8 +3429,20 @@ final class ApplicationWorkspace: ObservableObject {
         } catch { reportError(error.localizedDescription) }
     }
 
-    func runToFile(_ document: SQLDocument, format: String, fragment: SQLExecutionFragment? = nil) async {
-        guard canStartOperation(document), document.isSQLDocument, !document.isRunning else { return }
+    func canRunToFile(_ document: SQLDocument) -> Bool {
+        guard let profile = library.savedConnections.first(where: { $0.id == document.profileID }) else { return false }
+        if profile.engine != .duckdb { return true }
+        guard profile.policy.readOnly, profile.duckdb?.reviewedWrites != true else { return false }
+        if let runtime = document.runtime, runtime.connectionState == .connected {
+            return runtime.capabilities.contains(DuckDBRunToFileAdmission.capability)
+        }
+        return true
+    }
+
+    func runToFile(_ document: SQLDocument, format: String, fragment: SQLExecutionFragment? = nil,
+                   chooseDestination: (() -> (url: URL, nullMarker: String?)?)? = nil) async {
+        guard canStartOperation(document), document.isSQLDocument, !document.isRunning, canRunToFile(document),
+              format == "csv" || format == "json" else { return }
         if let notice = sqlLibraryExecutionNotice(for: document) { document.localError = notice; return }
         let libraryBinding = sqlLibraryExecutionBinding(document)
         let boundText = document.text
@@ -3433,36 +3453,60 @@ final class ApplicationWorkspace: ObservableObject {
             document.localError = "Select one SQL statement for Run to File."
             return
         }
+        let newFileOnly = boundProfile?.engine == .duckdb
+        func targetValid() -> Bool {
+            canStartOperation(document) && !document.isRunning && SQLFileDocument.sameBytes(document.text, boundText) &&
+                document.profileID == boundProfileID && hasSQLLibraryExecutionBinding(document, libraryBinding) &&
+                library.savedConnections.first(where: { $0.id == boundProfileID }) == boundProfile
+        }
+        do {
+            if newFileOnly {
+                let client = try await ensureHelper()
+                guard await client.supportsDuckDBRunToFile() else {
+                    throw ExecutionPolicyError(message: "The helper does not support DuckDB Run to File. SQL was not executed.")
+                }
+            }
+            guard targetValid() else {
+                throw ExecutionPolicyError(message: "The SQL or connection changed before choosing the export file. Review it and run again.")
+            }
+            let selection: (url: URL, nullMarker: String?)?
+            if let chooseDestination { selection = chooseDestination() }
+            else { selection = chooseRunToFileDestination(title: document.title, format: format, newFileOnly: newFileOnly) }
+            guard let selection else { return }
+            guard targetValid() else {
+                throw ExecutionPolicyError(message: "The SQL or connection changed while choosing the export file. Review it and run again.")
+            }
+            let destination = selection.url
+            let captured = try await Task.detached { try Self.captureExportDestination(destination, newFileOnly: newFileOnly) }.value
+            guard targetValid() else {
+                throw ExecutionPolicyError(message: "The SQL or connection changed while capturing the export file. Review it and run again.")
+            }
+            let export = ExportRequest(path: destination.path, format: format, nullMarker: selection.nullMarker, destination: captured)
+            if newFileOnly, !DuckDBRunToFileAdmission.admits(export) {
+                throw ExecutionPolicyError(message: "Choose a new local CSV or JSON destination. SQL was not executed.")
+            }
+            await execute(document, statements: fragment.statements, export: export)
+        } catch let error as ExecutionPolicyError { document.localError = error.localizedDescription }
+        catch { document.localError = "The export destination changed or could not be captured. SQL was not executed." }
+    }
+
+    private func chooseRunToFileDestination(title: String, format: String, newFileOnly: Bool) -> (URL, String?)? {
         let marker: String?
         if format == "csv" {
-            guard let chosen = chooseNullMarker() else { return }
+            guard let chosen = chooseNullMarker() else { return nil }
             marker = chosen
         } else { marker = nil }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format == "csv" ? .commaSeparatedText : .json]
-        panel.nameFieldStringValue = document.title + "." + format
-        panel.message = "Run this SQL once and save all rows. The final file appears only after successful completion."
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        guard canStartOperation(document), SQLFileDocument.sameBytes(document.text, boundText), document.profileID == boundProfileID,
-              hasSQLLibraryExecutionBinding(document, libraryBinding),
-              library.savedConnections.first(where: { $0.id == boundProfileID }) == boundProfile else {
-            document.localError = "The SQL or connection changed while choosing the export file. Review it and run again."
-            return
-        }
-        do {
-            let captured = try await Task.detached { try Self.captureExportDestination(destination) }.value
-            guard canStartOperation(document), SQLFileDocument.sameBytes(document.text, boundText), document.profileID == boundProfileID,
-                  hasSQLLibraryExecutionBinding(document, libraryBinding),
-                  library.savedConnections.first(where: { $0.id == boundProfileID }) == boundProfile else {
-                document.localError = "The SQL or connection changed while capturing the export file. Review it and run again."
-                return
-            }
-            await execute(document, statements: fragment.statements,
-                export: ExportRequest(path: destination.path, format: format, nullMarker: marker, destination: captured))
-        } catch { document.localError = "The export destination changed or could not be captured. SQL was not executed." }
+        panel.nameFieldStringValue = title + "." + format
+        panel.message = newFileOnly
+            ? "Run this SQL once and save all rows to a new local file."
+            : "Run this SQL once and save all rows. The final file appears only after successful completion."
+        guard panel.runModal() == .OK, let destination = panel.url else { return nil }
+        return (destination, marker)
     }
 
-    nonisolated private static func captureExportDestination(_ url: URL) throws -> ExportDestination {
+    nonisolated private static func captureExportDestination(_ url: URL, newFileOnly: Bool) throws -> ExportDestination {
         let manager = FileManager.default
         let parent = url.deletingLastPathComponent()
         guard parent.resolvingSymlinksInPath().standardizedFileURL == parent.standardizedFileURL else { throw CocoaError(.fileReadUnknown) }
@@ -3473,6 +3517,9 @@ final class ApplicationWorkspace: ObservableObject {
         }
         let parentIdentity = try identity(parentAttributes)
         guard manager.fileExists(atPath: url.path) else { return ExportDestination(exists: false, parentIdentity: parentIdentity, size: 0, sha256: "") }
+        guard !newFileOnly else {
+            throw ExecutionPolicyError(message: "Choose a new file for DuckDB Run to File. The selected file already exists.")
+        }
         let before = try manager.attributesOfItem(atPath: url.path)
         guard before[.type] as? FileAttributeType == .typeRegular else { throw CocoaError(.fileReadUnknown) }
         let handle = try FileHandle(forReadingFrom: url)

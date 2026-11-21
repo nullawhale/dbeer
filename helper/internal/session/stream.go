@@ -469,9 +469,14 @@ func runExecution(ctx context.Context, physical adapter.Session, command protoco
 		sinks = append(sinks, display)
 	}
 	var file *exportfile.Writer
+	anchored := command.Export != nil && duckDBRunToFileSupported(physical)
 	if command.Export != nil {
 		var err error
-		file, err = exportfile.NewWithNative(*command.Export, command.ResultValues == protocol.NativeResultValuesFormat)
+		if anchored {
+			file, err = exportfile.NewDuckDBRunToFile(*command.Export)
+		} else {
+			file, err = exportfile.NewWithNative(*command.Export, command.ResultValues == protocol.NativeResultValuesFormat)
+		}
 		if err != nil {
 			failure := protocol.ErrorResponse(command, "export", "The export file could not be created. SQL was not executed.")
 			failure.Connected, failure.TransactionStatus = true, physical.TransactionStatus()
@@ -487,8 +492,21 @@ func runExecution(ctx context.Context, physical adapter.Session, command protoco
 		}
 	}
 	response := streaming.ExecuteWithSink(ctx, command, sinks)
+	if anchored && response.Type == "error" {
+		if response.SQLNotExecuted || response.SQLCompleted {
+			response.ExportPublication = "notPublished"
+		}
+		if errors.Is(file.Failure(), exportfile.ErrNullCollision) {
+			response.Category, response.Message = "export", exportfile.ErrNullCollision.Error()
+		}
+	}
 	if file != nil && response.Type == "query.result" {
-		if ctx.Err() != nil {
+		if anchored && file.RowCount() != response.RowCount {
+			failure := protocol.ErrorResponse(command, "export", "SQL completed, but the export row count could not be verified. No final file was saved.")
+			failure.Connected, failure.TransactionStatus = true, response.TransactionStatus
+			failure.SQLCompleted, failure.ExportPublication = true, "notPublished"
+			response = failure
+		} else if ctx.Err() != nil {
 			failure := protocol.ErrorResponse(command, "cancelled", "Export was cancelled; no final file was saved. SQL completion was confirmed.")
 			failure.Connected, failure.TransactionStatus = true, response.TransactionStatus
 			failure.SQLCompleted, failure.ExportPublication = true, "notPublished"

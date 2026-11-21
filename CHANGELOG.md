@@ -21,6 +21,8 @@
   two-column BIGINT tables. Recheck exact original values in the native transaction.
 - Inspect native DuckDB estimated plans and confirm Analyze on the original
   read-only query tab. Retain raw native output when profiling has no operator tree.
+- Run a read-only DuckDB query to a new CSV or JSON file with all rows and exact
+  supported values, independent of the grid's display limit.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible
   signed integer InnoDB primary key.

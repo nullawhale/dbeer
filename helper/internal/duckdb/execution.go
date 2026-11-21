@@ -29,6 +29,10 @@ func (s *Session) failure(ctx context.Context, c protocol.Command, category, mes
 	return r
 }
 
+func (s *Session) SupportsDuckDBRunToFile() bool {
+	return s.conn.Ptr != nil && !s.managedWrites && !s.agentIdentityVerified && !s.readOnlyActive
+}
+
 func (s *Session) Execute(ctx context.Context, c protocol.Command) protocol.Response {
 	return s.ExecuteWithSink(ctx, c, nil)
 }
@@ -44,7 +48,9 @@ func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adap
 		s.Close()
 		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), false)
 	}
-	if c.Type != "execute" || c.Export != nil || len(c.Parameters) != 0 {
+	if c.Type != "execute" || len(c.Parameters) != 0 || c.Export != nil &&
+		(!s.SupportsDuckDBRunToFile() || !c.Export.ValidForDuckDBRunToFile() ||
+			c.ResultValues != protocol.NativeResultValuesFormat || sink == nil || c.Authorization == "") {
 		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
 	}
 

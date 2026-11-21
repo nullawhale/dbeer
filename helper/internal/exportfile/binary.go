@@ -56,7 +56,7 @@ func (w *BinaryWriter) Publish(ctx context.Context) error {
 		w.writer.abortUnlocked()
 		return ErrCancelled
 	}
-	if w.writer.failure != nil || w.writer.file.Sync() != nil || !w.writer.validTemporary() || w.writer.file.Close() != nil {
+	if w.writer.failure != nil || w.writer.file.Sync() != nil || w.writer.verifiedTemporary(ctx) == nil || w.writer.file.Close() != nil {
 		w.writer.abortUnlocked()
 		return ErrIO
 	}

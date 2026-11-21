@@ -1,0 +1,46 @@
+{
+  "capability": "duckdbRunToFileV1",
+  "requests": [
+    {
+      "admitted": true,
+      "export": {
+        "path": "/synthetic/exports/all.csv",
+        "format": "csv",
+        "nullMarker": "\\N",
+        "destination": {"exists": false, "parentIdentity": "1:2", "size": 0, "sha256": ""}
+      }
+    },
+    {
+      "admitted": true,
+      "export": {
+        "path": "/synthetic/exports/все результаты.json",
+        "format": "json",
+        "destination": {"exists": false, "parentIdentity": "1:2", "size": 0, "sha256": ""}
+      }
+    },
+    {
+      "admitted": false,
+      "export": {
+        "path": "/synthetic/exports/occupied.json",
+        "format": "json",
+        "destination": {"exists": true, "identity": "1:3", "parentIdentity": "1:2", "size": 3, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+      }
+    },
+    {
+      "admitted": false,
+      "export": {
+        "path": "/synthetic/exports/unbound.json",
+        "format": "json",
+        "destination": {"exists": false, "size": 0, "sha256": ""}
+      }
+    },
+    {
+      "admitted": false,
+      "export": {
+        "path": "/synthetic/db.duckdb.wal",
+        "format": "csv",
+        "destination": {"exists": false, "parentIdentity": "1:2", "size": 0, "sha256": ""}
+      }
+    }
+  ]
+}

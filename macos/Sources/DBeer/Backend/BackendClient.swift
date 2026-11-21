@@ -106,6 +106,7 @@ actor BackendClient {
     private var duckDBCatalogCapabilities: Set<String> = []
     private var duckDBExplainSupported = false
     private var sessionDuckDBExplainSupport: [String: ExplainSupport] = [:]
+    private var duckDBRunToFileSupported = false
     private var capturedExportSupported = false
     private var sshTunnelsSupported = false
     private var sshConfigurationSupported = false
@@ -958,6 +959,13 @@ actor BackendClient {
                 ["structure.apply", "structure.validate", "structure.status"].contains(command.type)
     }
     func supportsCapturedExport() -> Bool { capturedExportSupported }
+    func supportsDuckDBRunToFile(sessionId: String? = nil) -> Bool {
+        guard duckDBRunToFileSupported && capturedExportSupported && nativeResultValuesSupported else { return false }
+        guard let sessionId else { return true }
+        let capabilities = sessionCapabilities[sessionId] ?? []
+        return sessionEngines[sessionId] == .duckdb && sessionTuningTransaction[sessionId] == .idle &&
+            capabilities.isSuperset(of: [duckDBReadOnlyCapability, DuckDBRunToFileAdmission.capability, NativeValue.capability])
+    }
     func supportsInsertFormatting() -> Bool { insertFormattingSupported }
     func supportsResultComparison() -> Bool { resultComparisonSupported }
     func supportsTuning() -> Bool { tuningSupported }
@@ -1556,6 +1564,9 @@ actor BackendClient {
             throw BackendRequestError.unsupportedSSHConfiguration
         }
         if command.export?.destination != nil, !capturedExportSupported { throw BackendTransportError(.unsupportedCapturedExport) }
+        if let session = command.sessionId, sessionEngines[session] == .duckdb {
+            try validateDuckDBRunToFileCommand(command, session: session)
+        }
         if command.type == "formatInserts" {
             guard insertFormattingSupported else { throw BackendTransportError(.unsupportedInsertFormatting) }
             guard command.insert?.valid == true, command.sessionId == nil, command.queryId == nil,
@@ -1687,6 +1698,24 @@ actor BackendClient {
     }
 
     @inline(never)
+    private func validateDuckDBRunToFileCommand(_ command: BackendCommand, session: String) throws {
+        if let export = command.export {
+            guard supportsDuckDBRunToFile(sessionId: session), DuckDBRunToFileAdmission.admits(export),
+                  let query = command.queryId, let sql = command.sql, !sql.isEmpty,
+                  let authorization = command.authorization, BackendMessage.validID(query), BackendMessage.validID(authorization),
+                  command == BackendCommand(type: "execute", requestId: command.requestId, sessionId: session,
+                    queryId: query, sql: sql, stream: command.stream, resultValues: NativeValue.format,
+                    export: export, authorization: authorization) else { throw BackendRequestError.invalidCommand }
+        }
+        if let operations = command.operations, operations.contains(where: { $0.export != nil }) {
+            guard supportsDuckDBRunToFile(sessionId: session), command.type == "operation.assess",
+                  operations.count == 1, let operation = operations.first, let export = operation.export,
+                  DuckDBRunToFileAdmission.admits(export), let sql = operation.sql, !sql.isEmpty,
+                  operation == .init(type: "execute", sql: sql, export: export) else { throw BackendRequestError.invalidCommand }
+        }
+    }
+
+    @inline(never)
     private func validateDuckDBConnect(_ reply: BackendMessage, connection: ConnectionSettings?) -> Bool {
         let capabilities = Set(reply.capabilities ?? [])
         let reviewedWrites = connection?.duckdb?.reviewedWrites == true
@@ -1697,6 +1726,9 @@ actor BackendClient {
             (!reviewedWrites || duckDBReviewedWritesSupported) &&
             capabilities.contains(DuckDBAgentFileIdentity.capability) == expectsAgentIdentity &&
             (!capabilities.contains(DuckDBBackupRequest.capability) || (duckDBBackupSupported && !expectsAgentIdentity && !reviewedWrites)) &&
+            (!capabilities.contains(DuckDBRunToFileAdmission.capability) ||
+                (supportsDuckDBRunToFile() && !expectsAgentIdentity && !reviewedWrites && capabilities.contains(NativeValue.capability) &&
+                 connection?.sessionPurpose == nil && connection?.policy.readOnly == true && reply.transactionStatus == .idle)) &&
             explains == capabilities.contains("visualExplainV1") &&
             explains == (reply.explainSupport != nil) &&
             (!explains || (duckDBExplainSupported && !reviewedWrites && !expectsAgentIdentity &&
@@ -1813,6 +1845,7 @@ actor BackendClient {
     // separate stack frames on the helper reader's cooperative worker.
     private func completeTerminal(_ reply: BackendMessage, request: Pending, structureReceipt: StructureReceiptAdmission) throws {
         try validateTerminalTuningAndExplain(reply, request: request)
+        try validateDuckDBRunToFilePayload(reply, request: request)
         try updateTerminalSession(reply, command: request.command)
         try validateOwnedTerminalPayload(reply, request: request)
         retainTerminalStructureReceipts(reply, command: request.command, admission: structureReceipt)
@@ -1961,6 +1994,7 @@ actor BackendClient {
             duckDBAgentFileIdentitySupported = reply.capabilities?.contains(DuckDBAgentFileIdentity.capability) == true
             duckDBCatalogCapabilities = Set(reply.capabilities ?? []).intersection(DuckDBCatalogAdmission.capabilities)
             duckDBExplainSupported = reply.capabilities?.contains(DuckDBExplainAdmission.capability) == true
+            duckDBRunToFileSupported = reply.capabilities?.contains(DuckDBRunToFileAdmission.capability) == true
             capturedExportSupported = reply.capabilities?.contains("capturedExportV1") == true
             sshTunnelsSupported = reply.capabilities?.contains("sshTunnelsV1") == true
             sshConfigurationSupported = reply.capabilities?.contains("sshConfigV1") == true
@@ -2299,6 +2333,32 @@ actor BackendClient {
         try validateDataComparison(reply, command: command)
         try validateSchemaComparison(reply, command: command)
         try validateComparison(reply, command: command)
+    }
+
+    @inline(never)
+    private func validateDuckDBRunToFilePayload(_ reply: BackendMessage, request: Pending) throws {
+        let command = request.command
+        guard let session = command.sessionId, sessionEngines[session] == .duckdb else { return }
+        guard let export = command.export else {
+            guard reply.exportPath == nil, reply.exportFormat == nil, reply.exportRowCount == nil, reply.exportPublication == nil else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            return
+        }
+        let started = request.started
+        if reply.type == "error" {
+            guard reply.exportPath == nil, reply.exportFormat == nil, reply.exportRowCount == nil,
+                  reply.exportPublication != "unknown" || started && reply.sqlCompleted == true else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            return
+        }
+        guard started, reply.connected != false, reply.transactionStatus == .idle, reply.exportPublication == nil,
+              reply.exportPath.map({ $0.utf8.elementsEqual(export.path.utf8) }) == true,
+              reply.exportFormat == export.format, let count = reply.exportRowCount, count >= 0 && count == reply.rowCount,
+              reply.resultSets.map({ $0.count == 1 && $0.first?.rowCount == count }) ?? true else {
+            throw BackendTransportError(.invalidMessage)
+        }
     }
 
     @inline(never)

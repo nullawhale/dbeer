@@ -246,6 +246,7 @@ struct AppCommandInvocation {
                   let profile = workspace.library.savedConnections.first(where: { $0.id == document.profileID }),
                   profile.supportsExplain(command == .explainAnalyze ? .analyze : .plan) else { return false }
         }
+        if [.runToJSON, .runToCSV].contains(command), !workspace.canRunToFile(document) { return false }
         if descriptor.scope == .sqlDocument, document.table != nil { return false }
         if document.table != nil { return command == .runCurrent }
         guard workspace.sqlLibraryExecutionNotice(for: document) == nil else { return false }

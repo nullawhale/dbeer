@@ -134,6 +134,12 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	}
 }
 
+func duckDBRunToFileSupported(physical adapter.Session) bool {
+	export, ok := physical.(interface{ SupportsDuckDBRunToFile() bool })
+	_, streaming := physical.(adapter.StreamingSession)
+	return ok && streaming && export.SupportsDuckDBRunToFile()
+}
+
 func duckDBExplainSupport(physical adapter.Session) (protocol.ExplainSupport, bool) {
 	if witnessed, ok := physical.(interface{ AgentFileIdentityVerified() bool }); ok && witnessed.AgentFileIdentityVerified() {
 		return protocol.ExplainSupport{}, false
@@ -684,6 +690,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						if _, ok := physical.(adapter.DuckDBCatalogSession); ok {
 							response.Capabilities = append(response.Capabilities, "catalog", protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability)
 						}
+						if ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBRunToFileSupported(physical) {
+							response.Capabilities = append(response.Capabilities, protocol.DuckDBRunToFileCapability)
+						}
 						if support, ok := duckDBExplainSupport(physical); ok && ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" {
 							response.ExplainSupport = &support
 							response.Capabilities = append(response.Capabilities, protocol.VisualExplainCapability, protocol.DuckDBExplainCapability)
@@ -784,7 +793,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			}
 			if engine == "duckdb" && (!duckDBAllowsCommand(physical, command) ||
-				command.Type == "explain.run" && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle")) {
+				command.Type == "explain.run" && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
+				command.Type == "operation.assess" && len(command.Operations) == 1 && command.Operations[0].Export != nil &&
+					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle")) {
 				owner.manager.forgetPending(command)
 				owner.invalidateGrant()
 				response := rejectedCommand(command, "capability", "This operation is unavailable for the selected DuckDB owner.")
@@ -830,7 +841,10 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else if command.ResultValues != "" && command.Type != "command.execute" && !slices.Contains(adapter.Capabilities(engine), protocol.NativeResultValuesCapability) {
 					owner.manager.forgetPending(command)
 					response = rejectedCommand(command, "capability", "This adapter does not provide native result values.")
-				} else if engine == "duckdb" && command.Export != nil {
+				} else if engine == "duckdb" && command.Export != nil &&
+					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" || !duckDBRunToFileSupported(physical) ||
+						command.Type != "execute" || command.ResultValues != protocol.NativeResultValuesFormat ||
+						!command.Export.ValidForDuckDBRunToFile()) {
 					owner.manager.forgetPending(command)
 					owner.invalidateGrant()
 					response = rejectedCommand(command, "capability", "DuckDB execution to a file is unavailable.")

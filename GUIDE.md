@@ -57,6 +57,12 @@ tab. Its elapsed time and accumulated operator time are separate measurements.
 When DuckDB completes a query without returning an operator profile, **Raw
 Plan** shows the native response and DBeer leaves the timing fields empty.
 
+On an ordinary read-only DuckDB SQL tab, use **Run to File** to save every
+row from one query as CSV or JSON. Choose a new local `.csv` or `.json` path.
+The result grid still shows its bounded preview. DBeer publishes the file
+after the query and export finish successfully. If the destination is occupied
+or changes before publication, choose a different path and run again.
+
 To edit eligible DuckDB rows, enable **Allow Reviewed Changes** on the local
 profile. Disconnect other profiles and tabs on that file if changing its access
 mode. The grid can update the nullable value in a table with exactly two BIGINT

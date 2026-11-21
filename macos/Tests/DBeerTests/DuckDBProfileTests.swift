@@ -432,6 +432,71 @@ struct DuckDBProfileTests {
         await workspace.shutdown()
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_RUN_TO_FILE"] == "1"))
+    func normalWorkspaceDuckDBRunToFilePublishesCompleteNativeRows() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let path = try #require(environment["DBEER_TEST_DUCKDB_CATALOG_PATH"])
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let executable = environment["DBEER_TEST_HELPER"].map { URL(fileURLWithPath: $0) }
+            ?? root.appendingPathComponent("build/DBeer.app/Contents/Helpers/dbeer-core")
+        let directory = root.appendingPathComponent("build/duckdb-run-to-file-workspace/" + UUID().uuidString)
+            .resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let defaultsName = "DBeer.DuckDBRunToFile." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName); try? FileManager.default.removeItem(at: directory) }
+        let profile = SavedConnection(name: "DuckDB Run to File fixture", settings: settings(path))
+        let connections = MemoryConnectionLibraryStore(library: .init(connections: [profile], selectedConnectionId: profile.id))
+        let workspace = makeWorkspace(directory: directory, defaults: defaults, executable: executable,
+            connections: connections, credentials: MemoryConnectionCredentialStore(), documents: MemorySQLDocumentStore())
+        do {
+            await workspace.start()
+            let sql = """
+                SELECT i, '9007199254740993.1200'::DECIMAL(38,4) AS amount, from_hex('00ff') AS bytes,
+                CASE i % 3 WHEN 0 THEN NULL WHEN 1 THEN '' ELSE 'NULL' END AS distinction
+                FROM range(4200) AS sample(i)
+                """
+            let document = workspace.newDocument(profileID: profile.id, text: sql)
+            let fragment = try #require(SQLExecutionFragment.resolve(text: sql,
+                selection: NSRange(location: 0, length: sql.utf16.count), engine: .duckdb))
+            let json = directory.appendingPathComponent("all.json")
+            await workspace.runToFile(document, format: "json", fragment: fragment, chooseDestination: { (json, nil) })
+            let runtime = try #require(document.runtime, Comment(rawValue: document.localError ?? "No DuckDB owner"))
+            let owner = try #require(runtime.sessionId)
+            let receipt = try #require(runtime.result, Comment(rawValue: document.localError ?? runtime.errorMessage ?? "No export receipt"))
+            #expect(runtime.capabilities.contains(DuckDBRunToFileAdmission.capability))
+            #expect(receipt.exportPath == json.path && receipt.exportFormat == "json" && receipt.exportRowCount == 4200)
+            #expect(receipt.rowCount == 4200 && receipt.displayedRowCount == 1000 && receipt.truncated == true)
+            let data = try Data(contentsOf: json)
+            // Loaded-result import is intentionally bounded, while Run to File keeps the complete payload.
+            let payload = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let sets = try #require(payload["resultSets"] as? [[String: Any]])
+            let set = try #require(sets.first)
+            let rows = try #require(set["rows"] as? [[String: Any]])
+            #expect(payload["nativeValuesFormat"] as? String == "nativeV1" && rows.count == 4200)
+            let first = try #require(rows.first?["nativeValues"] as? [[String: Any]])
+            #expect(first[1]["value"] as? String == "9007199254740993.1200")
+            #expect(first[2]["value"] as? String == "AP8=" && first[3]["kind"] as? String == "null")
+
+            let csv = directory.appendingPathComponent("all.csv")
+            await workspace.runToFile(document, format: "csv", fragment: fragment, chooseDestination: { (csv, #"\N"#) })
+            let csvReceipt = try #require(runtime.result)
+            #expect(csvReceipt.exportPath == csv.path && csvReceipt.exportRowCount == 4200)
+            let lines = try String(contentsOf: csv, encoding: .utf8).split(separator: "\n")
+            #expect(lines.count == 4201 && lines[1].hasSuffix(#",\N"#) && lines[2].hasSuffix(",") && lines[3].hasSuffix(",NULL"))
+            #expect(document.runtime === runtime && runtime.sessionId == owner && runtime.transactionStatus == .idle)
+
+            await workspace.runToFile(document, format: "json", fragment: fragment, chooseDestination: { (json, nil) })
+            #expect(document.localError?.contains("already exists") == true)
+            #expect(try Data(contentsOf: json) == data)
+        } catch {
+            await workspace.shutdown()
+            throw error
+        }
+        await workspace.shutdown()
+    }
+
     private func makeWorkspace(directory: URL, defaults: UserDefaults, executable: URL,
                                connections: MemoryConnectionLibraryStore, credentials: MemoryConnectionCredentialStore,
                                documents: MemorySQLDocumentStore,
