@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -9,12 +10,19 @@ import (
 )
 
 const SessionMonitorCapability = "sessionMonitorV1"
+const DuckDBLocalMonitorCapability = "duckdbLocalMonitorV1"
+const DuckDBLocalMonitorNotice = "Activity covers this file in the current helper. DuckDB runs in process and does not report other applications, server sessions or blocking relationships."
 const MaxMonitoredSessions = 500
 const MaxMonitorWaits = 2000
 const MaxMonitorQueryBytes = 4096
 const MaxMonitorFieldBytes = 1024
 const MaxMonitorNotices = 16
 const MaxSessionMonitorBytes = 4 * 1024 * 1024
+
+func (c Command) ValidDuckDBLocalMonitor() bool {
+	return ValidID(c.RequestID) && ValidID(c.SessionID) && ValidID(c.QueryID) &&
+		reflect.DeepEqual(c, Command{Type: "monitor.snapshot", RequestID: c.RequestID, SessionID: c.SessionID, QueryID: c.QueryID})
+}
 
 // time.Parse accepts several non-RFC3339 forms, including comma fractions and
 // out-of-range numeric zone offsets. Keep the native/helper boundary strict.
@@ -23,14 +31,44 @@ var monitorTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:
 // SessionMonitorSnapshot is a bounded, transient observation. Missing sessions
 // never imply that a blocking backend has exited or is safe to terminate.
 type SessionMonitorSnapshot struct {
-	Engine              string             `json:"engine"`
-	CollectionStartedAt string             `json:"collectionStartedAt"`
-	CollectedAt         string             `json:"collectedAt"`
-	Sessions            []MonitoredSession `json:"sessions"`
-	Waits               []MonitorWait      `json:"waits"`
-	SessionsComplete    bool               `json:"sessionsComplete"`
-	WaitsComplete       bool               `json:"waitsComplete"`
-	Notices             []string           `json:"notices"`
+	Engine              string              `json:"engine"`
+	CollectionStartedAt string              `json:"collectionStartedAt"`
+	CollectedAt         string              `json:"collectedAt"`
+	Sessions            []MonitoredSession  `json:"sessions"`
+	Waits               []MonitorWait       `json:"waits"`
+	SessionsComplete    bool                `json:"sessionsComplete"`
+	WaitsComplete       bool                `json:"waitsComplete"`
+	Notices             []string            `json:"notices"`
+	DuckDB              *DuckDBLocalMonitor `json:"duckdb,omitempty"`
+}
+
+// Keep this observation aggregate-only. No SQL, file names, object names,
+// user identities or per-session identifiers are part of the local payload.
+type DuckDBLocalMonitor struct {
+	MemoryBytes      int64 `json:"memoryBytes"`
+	TableMemoryBytes int64 `json:"tableMemoryBytes"`
+	IndexMemoryBytes int64 `json:"indexMemoryBytes"`
+	TemporaryBytes   int64 `json:"temporaryBytes"`
+	FileBytes        int64 `json:"fileBytes"`
+	WALPresent       bool  `json:"walPresent"`
+	WALBytes         int64 `json:"walBytes"`
+	BlockBytes       int64 `json:"blockBytes"`
+	TotalBlocks      int64 `json:"totalBlocks"`
+	FreeBlocks       int64 `json:"freeBlocks"`
+	ThreadLimit      int64 `json:"threadLimit"`
+	Connections      int   `json:"connections"`
+	ActiveReads      int64 `json:"activeReads"`
+	ReviewedWrites   bool  `json:"reviewedWrites"`
+	WriterReserved   bool  `json:"writerReserved"`
+}
+
+func (m DuckDBLocalMonitor) valid() bool {
+	return m.MemoryBytes >= 0 && m.TableMemoryBytes >= 0 && m.IndexMemoryBytes >= 0 &&
+		m.IndexMemoryBytes <= m.MemoryBytes && m.TableMemoryBytes <= m.MemoryBytes-m.IndexMemoryBytes &&
+		m.TemporaryBytes >= 0 && m.FileBytes > 0 && m.WALBytes >= 0 && (m.WALPresent || m.WALBytes == 0) &&
+		m.BlockBytes > 0 && m.TotalBlocks >= 0 && m.FreeBlocks >= 0 && m.FreeBlocks <= m.TotalBlocks &&
+		m.ThreadLimit > 0 && m.Connections > 0 && m.ActiveReads >= 0 && m.ActiveReads < int64(m.Connections) &&
+		(!m.WriterReserved || m.ReviewedWrites)
 }
 
 type MonitoredSession struct {
@@ -74,8 +112,15 @@ func validMonitorText(value *string, limit int) bool {
 }
 
 func (snapshot SessionMonitorSnapshot) Valid() bool {
-	if snapshot.Engine != "postgresql" && snapshot.Engine != "mysql" && snapshot.Engine != "mariadb" ||
-		snapshot.Sessions == nil || snapshot.Waits == nil || snapshot.Notices == nil ||
+	if snapshot.Engine == "duckdb" {
+		if snapshot.DuckDB == nil || !snapshot.DuckDB.valid() || len(snapshot.Sessions) != 0 || len(snapshot.Waits) != 0 ||
+			snapshot.SessionsComplete || snapshot.WaitsComplete || len(snapshot.Notices) != 1 || snapshot.Notices[0] != DuckDBLocalMonitorNotice {
+			return false
+		}
+	} else if snapshot.DuckDB != nil || snapshot.Engine != "postgresql" && snapshot.Engine != "mysql" && snapshot.Engine != "mariadb" {
+		return false
+	}
+	if snapshot.Sessions == nil || snapshot.Waits == nil || snapshot.Notices == nil ||
 		len(snapshot.Sessions) > MaxMonitoredSessions || len(snapshot.Waits) > MaxMonitorWaits || len(snapshot.Notices) > MaxMonitorNotices ||
 		(!snapshot.SessionsComplete || !snapshot.WaitsComplete) && len(snapshot.Notices) == 0 ||
 		len(snapshot.CollectionStartedAt) > 40 || len(snapshot.CollectedAt) > 40 ||

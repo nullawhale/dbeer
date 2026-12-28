@@ -123,11 +123,11 @@ struct DataGridView: View {
             IncomingRelationsSheet(document: document, workspace: workspace, grid: grid)
         }
         .sheet(isPresented: insertingDuckDBRow.projectedValue) {
-            DuckDBRowInsertView {
+            DuckDBRowInsertView(columns: grid.columns, metadata: grid.metadata, keyColumns: grid.duckDBKeyColumns) {
                 insertingDuckDBRow.wrappedValue = false
-            } add: { key, value in
+            } add: { values in
                 guard canEdit, document.grid === grid, workspace.canStartOperation(document) else { return false }
-                return grid.insertDuckDBRow(key: key, value: value)
+                return grid.insertDuckDBRow(values: values)
             }
         }
         .sheet(isPresented: Binding(get: { grid.preview != nil }, set: { if !$0 { grid.preview = nil } })) {
@@ -160,7 +160,8 @@ struct DataGridView: View {
                     IndexSet(grid.columns.indices.filter { !relatedKeys(for: .init(row: 0, column: $0)).isEmpty })
             }
             if grid.columns.first?.engine != .sqlite { view.onCommitCell = { cell, text in
-                grid.set(ChangeValue(kind: "text", value: text), row: cell.row, column: cell.column)
+                let binary = grid.isDuckDB && grid.columns.indices.contains(cell.column) && grid.columns[cell.column].nativeType == "BLOB"
+                grid.set(ChangeValue(kind: binary ? "binary" : "text", value: text), row: cell.row, column: cell.column)
             } }
             if grid.supportsRowInsertionAndDeletion {
                 view.onDeleteRows = { finishEditing(); grid.deleteSelected() }
@@ -183,7 +184,8 @@ struct DataGridView: View {
             }
             if document.runtime?.engine == .duckdb {
                 view.sortableColumns = IndexSet(grid.columns.indices.filter {
-                    DuckDBCatalogAdmission.isSortable(grid.columns[$0].name, columns: document.tableColumns)
+                    DuckDBCatalogAdmission.isSortable(grid.columns[$0].name, columns: document.tableColumns,
+                        extended: DuckDBCatalogAdmission.supportsExact(document.runtime?.capabilities ?? []))
                 })
             }
         }
@@ -433,6 +435,7 @@ struct DataGridView: View {
 
     private func openEditor(_ cell: ResultGridCell, choosingRelated: Bool) {
         guard canEdit, grid.canEditRow(cell.row), grid.columns.indices.contains(cell.column),
+              grid.editableColumns.contains(cell.column),
               let value = grid.value(row: cell.row, column: cell.column) else { return }
         editing.wrappedValue = GridCellEdit(cell: cell, rowID: grid.rows[cell.row].id,
             value: value, column: grid.columns[cell.column], metadata: grid.metadata[cell.column], choosingRelated: choosingRelated)
@@ -649,7 +652,14 @@ private struct GridCellEditor: View {
                         error.wrappedValue = "Enter valid Base64 for a binary value."
                         return
                     }
-                    save(ChangeValue(kind: policy.isBinary ? "binary" : "text", value: text.wrappedValue))
+                    let input = ChangeValue(kind: policy.isBinary ? "binary" : "text", value: text.wrappedValue)
+                    if edit.column.engine == .duckdb {
+                        guard let value = DuckDBReviewedWriteAdmission.editorValue(input, column: edit.column, nullable: policy.allowsNull) else {
+                            error.wrappedValue = "Enter a value that fits \(policy.nativeType)."
+                            return
+                        }
+                        save(value)
+                    } else { save(input) }
                 }.controlHover().buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("stageGridCellChange")
             }

@@ -1,0 +1,45 @@
+{
+  "completionCapability": "duckdbJoinCompletionV1",
+  "discoveryCapability": "duckdbERDiscoveryV1",
+  "completion": {
+    "type": "catalog",
+    "requestId": "capture",
+    "sessionId": "original",
+    "queryId": "names",
+    "catalog": {"kind": "completion", "page": 0},
+    "stream": true
+  },
+  "discovery": {
+    "type": "catalog.batch",
+    "requestId": "inspect",
+    "sessionId": "original",
+    "queryId": "sources",
+    "catalogMetadata": {
+      "selectors": [
+        {"kind": "schemas"},
+        {"kind": "referencingTables", "schema": "main", "object": "other", "objectKind": "table"}
+      ],
+      "pageSize": 10
+    }
+  },
+  "tables": [
+    {
+      "schema": "main",
+      "name": "items",
+      "kind": "table",
+      "columns": "[\"id\",\"group_id\",\"code\"]",
+      "columnTypeEntries": "[{\"name\":\"id\",\"nativeType\":\"INTEGER\"},{\"name\":\"group_id\",\"nativeType\":\"INTEGER\"},{\"name\":\"code\",\"nativeType\":\"VARCHAR\"}]",
+      "foreignKeys": "[{\"origin\":\"declared\",\"name\":\"items_key\",\"targetSchema\":\"main\",\"targetTable\":\"other\",\"columns\":[{\"source\":\"group_id\",\"target\":\"group_id\"},{\"source\":\"code\",\"target\":\"label\"}]}]"
+    },
+    {
+      "schema": "main",
+      "name": "other",
+      "kind": "table",
+      "columns": "[\"id\",\"label\",\"group_id\"]",
+      "columnTypeEntries": "[{\"name\":\"id\",\"nativeType\":\"INTEGER\"},{\"name\":\"label\",\"nativeType\":\"VARCHAR\"},{\"name\":\"group_id\",\"nativeType\":\"INTEGER\"}]",
+      "foreignKeys": "[]"
+    }
+  ],
+  "source": "SELECT * FROM main.items i JOIN main.other o ON ",
+  "predicate": "\"i\".\"group_id\" = \"o\".\"group_id\" AND \"i\".\"code\" COLLATE \"binary\" = \"o\".\"label\" COLLATE \"binary\""
+}

@@ -11,14 +11,22 @@ struct TableStructureEditorView: View {
     private var confirmReplace = SwiftUI.State(initialValue: false)
     var makeSavePanel: @MainActor () -> NSSavePanel = { NSSavePanel() }
     var makeOpenPanel: @MainActor () -> NSOpenPanel = { NSOpenPanel() }
-    private var canEdit: Bool { !model.isBusy && !model.closing && !model.invalidated && model.baseline != nil && model.outcome == nil }
-    private var canEditTarget: Bool { model.create && !model.isBusy && !model.closing && !model.invalidated && model.baseline == nil && model.outcome == nil }
+    private var canEdit: Bool { model.comparedTable == nil && !model.isBusy && !model.closing && !model.invalidated && model.baseline != nil && model.outcome == nil }
+    private var canEditTarget: Bool { model.comparedTable == nil && model.create && !model.hasPendingDuckDBDraft && !model.isBusy && !model.closing && !model.invalidated && model.baseline == nil && model.outcome == nil }
+    private var duckDBTypedCreateLimitations: [String]? {
+        model.typedDuckDBCreateAvailable ? [DuckDBStructureCreateAdmission.constraintsRisk] : nil
+    }
     private var operationTitle: String {
         switch model.duckDBStructureScope {
         case .artIndex: "Create ART Index"
         case .artIndexDrop: "Remove ART Index"
         case .payloadWiden: "Widen BIGINT to DECIMAL"
-        case .columnAppend: "Append Nullable BIGINT Column"
+        case .columnAppend: "Append Column"
+        case .columnRename: "Rename Payload Column"
+        case .sequenceCreate: "Create Table with Sequence"
+        case .enumCreate: "Create Table with ENUM"
+        case .tableActions: "Rename or Drop Table"
+        case .reconstruction: "Rebuild Table"
         case .table, nil: model.create ? "Create Table" : "Edit Structure"
         }
     }
@@ -28,7 +36,14 @@ struct TableStructureEditorView: View {
         case .artIndexDrop: "Select the index, then preview and review the DROP INDEX statement."
         case .payloadWiden: "Select the conversion, then preview and review the ALTER TABLE statement."
         case .columnAppend: "Name the new column, then preview and review the ALTER TABLE statement."
-        case .table: "Name the two columns, then preview and review the CREATE TABLE statement."
+        case .columnRename: "Enter the new column name, then preview and review the ALTER TABLE statement."
+        case .sequenceCreate: DuckDBSequenceCreate.limit
+        case .enumCreate: DuckDBEnumCreate.limit
+        case .tableActions: "Enter a new name or select removal. Review the affected rows and complete statement before applying."
+        case .reconstruction: "Choose the rebuild options, then review the complete SQL."
+        case .table: model.typedDuckDBCreateAvailable ?
+            "Define columns, nullability and ordered keys, then review the CREATE TABLE statement." :
+            "Name the two columns, then preview and review the CREATE TABLE statement."
         case nil: "Prepare local column, index and key changes. Preview reads metadata and shows the complete SQL; only Apply executes the reviewed plan."
         }
     }
@@ -60,7 +75,7 @@ struct TableStructureEditorView: View {
                     .controlHover().disabled(!canLoad)
                     .help("Read the intended resulting table without retrying SQL or changing the historical unknown outcome.")
             }
-            if model.duckDBStructureScope == nil { HStack {
+            HStack {
                 Menu("Draft") {
                     Button("Open Draft…") {
                         if model.hasDraft { confirmReplace.wrappedValue = true }
@@ -75,15 +90,27 @@ struct TableStructureEditorView: View {
                     Text(label).font(.caption).appSecondaryText().textSelection(.enabled).lineLimit(1)
                 }
                 Spacer()
-            } }
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(operationHelp).font(.caption).appSecondaryText()
+                    if let compared = model.comparedTable {
+                        Text("Schema comparison " + String(compared.modelDigest.prefix(12)) +
+                             " · Review the selected definition. Preview and Apply recheck both inputs.")
+                            .font(.caption).appSecondaryText()
+                    }
                     if let baseline = model.baseline {
-                        DisclosureGroup("Current loaded structure") { TableStructureBaselineDetails(baseline: baseline) }
+                        DisclosureGroup("Current loaded structure") {
+                            TableStructureBaselineDetails(baseline: baseline, limitations: duckDBTypedCreateLimitations)
+                        }
                     }
                     if model.outcome == nil {
-                        draftEditors
+                        draftEditors.disabled(model.comparedTable != nil)
+                        if model.needsDuckDBDraftReview {
+                            Button("Review Saved Change for Preview") { model.reviewDuckDBDraft() }
+                                .controlHover().disabled(model.isBusy || model.closing || model.invalidated)
+                                .help("Enable Preview for this change. Apply still requires confirmation of the reviewed SQL.")
+                        }
                     }
                     if model.targetWasDropped { Text("The reviewed table deletion was acknowledged. Its SQL and per-step evidence are retained below.").font(.caption).foregroundStyle(.orange) }
                     if let preview = model.preview {
@@ -117,6 +144,7 @@ struct TableStructureEditorView: View {
                         legacyOutcome(outcome)
                     }
                     history
+                    if model.duckDBStructureScope != nil { duckDBReports }
                     if let notice = model.statusNotice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
                     if let notice = model.fileNotice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
                     if let error = model.error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
@@ -132,6 +160,47 @@ struct TableStructureEditorView: View {
         .confirmationDialog("Replace this local structure draft? Save Draft keeps a file you can open later.", isPresented: confirmReplace.projectedValue) {
             Button("Choose Replacement Draft…", role: .destructive) { chooseDraft(replaceReviewed: true) }
             Button("Keep Editing", role: .cancel) {}
+        }
+    }
+
+    private var duckDBReports: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button("Open Structure Report…") {
+                let panel = makeOpenPanel()
+                panel.allowedContentTypes = [UTType(filenameExtension: "dbeerstructurereport", conformingTo: .json) ?? .json]
+                panel.canChooseDirectories = false
+                panel.allowsMultipleSelection = false
+                panel.begin { response in
+                    guard response == .OK, let url = panel.url else { return }
+                    Task { await model.openDuckDBReport(from: url) }
+                }
+            }.controlHover().disabled(model.isBusy || model.closing)
+            ForEach(model.duckDBReports) { evidence in
+                GroupBox("main." + evidence.comparison.table + " · " + evidence.outcome.state) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Execution " + evidence.id).font(.caption).textSelection(.enabled)
+                        Button("Save Structure Report…") { saveDuckDBReport(evidence) }.controlHover().disabled(model.isBusy || model.closing)
+                        DuckDBStructureInspectionView(comparisons: evidence.comparisons,
+                            result: model.duckDBInspection.flatMap { $0.request.executionId == evidence.id ? $0 : nil },
+                            canInspect: model.canInspectDuckDB) {
+                            Task { await model.inspectDuckDB(evidence) }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func saveDuckDBReport(_ evidence: DuckDBStructureEvidence) {
+        let panel = makeSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "dbeerstructurereport", conformingTo: .json) ?? .json]
+        panel.nameFieldStringValue = "structure-execution.dbeerstructurereport"
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                let version = try StructureDraftStore.destinationVersion(url)
+                Task { await model.saveDuckDBReport(to: url, expected: evidence, version: version) }
+            } catch { model.setFileError(error) }
         }
     }
 
@@ -172,11 +241,15 @@ struct TableStructureEditorView: View {
         let panel = makeSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "sql") ?? .plainText]
         panel.nameFieldStringValue = "structure-plan.sql"
+        if model.duckDBStructureScope != nil {
+            panel.message = "Choose a new SQL file. Running it manually skips DBeer’s data checks and approval."
+        }
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                let version = try StructureDraftStore.destinationVersion(url)
-                Task { await model.exportSQL(to: url, expectedPlan: expected, expectedVersion: version) }
+                let destination = model.duckDBStructureScope == nil ? nil : try DuckDBStructureSQLExport.Destination(url)
+                let version = destination == nil ? try StructureDraftStore.destinationVersion(url) : nil
+                Task { await model.exportSQL(to: url, expectedPlan: expected, expectedVersion: version, duckDBDestination: destination) }
             } catch { model.setFileError(error) }
         }
     }
@@ -236,7 +309,9 @@ struct TableStructureEditorView: View {
             }
             Text("Reviewed SQL and intended edits are unavailable for this earlier report.").font(.caption).appSecondaryText()
             if let error = outcome.refreshError { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
-            if let observed = outcome.observed { TableStructureBaselineDetails(baseline: observed) }
+            if let observed = outcome.observed {
+                TableStructureBaselineDetails(baseline: observed, limitations: duckDBTypedCreateLimitations)
+            }
         }
     }
 }

@@ -12,13 +12,15 @@ struct SessionMonitorView: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.isOffline ? "Saved Session Diagnostic" : "Session Monitor").font(.title2.weight(.semibold))
-                    Text("\(model.profile.name) · Read-only observation").font(.caption).appSecondaryText()
+                    Text(model.isDuckDB ? "DuckDB · Local resources" : "\(model.profile.name) · Read-only observation")
+                        .font(.caption).appSecondaryText()
                 }
                 Spacer()
                 if !model.isOffline {
                     if let saveEvidence {
                         Button("Save Evidence", action: saveEvidence).disabled(model.snapshot == nil || model.isClosing || evidenceModel?.isBusy == true)
-                            .controlHover().help("Save this observation, including visible SQL, sessions, waits and completeness notices, as an immutable local artifact.")
+                            .controlHover().help(model.isDuckDB ? "Save aggregate counters and the collection time without file names, paths or query text." :
+                                "Save this observation, including visible SQL, sessions, waits and completeness notices, as an immutable local artifact.")
                     }
                     Toggle("Every 5 seconds", isOn: $model.autoRefresh).toggleStyle(.checkbox)
                         .disabled(model.isClosing).controlHover().accessibilityIdentifier("sessionMonitorAutoRefresh")
@@ -32,48 +34,56 @@ struct SessionMonitorView: View {
             }.padding(18)
             if let evidenceModel { SavedEvidenceStatusView(model: evidenceModel).padding(.horizontal, 18).padding(.bottom, 6) }
             Divider()
-            HStack {
-                TextField("Filter sessions", text: $model.filter).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                    .accessibilityIdentifier("sessionMonitorFilter")
-                Toggle("Waiting only", isOn: $model.waitingOnly).toggleStyle(.checkbox).controlHover()
-                Picker("Sort by", selection: $model.sort) {
-                    ForEach(SessionMonitorSort.allCases) { sort in Text(sort.title).tag(sort) }
-                }.labelsHidden().pickerStyle(.menu).frame(width: 170).controlHover()
-                    .accessibilityLabel("Sort sessions by").accessibilityIdentifier("sessionMonitorSort")
-                    .help("Unavailable durations are listed last.")
-                Button {
-                    model.sortDescending.toggle()
-                } label: {
-                    Image(systemName: model.sortDescending ? "arrow.down" : "arrow.up")
-                }.help(model.sortDescending ? "Descending" : "Ascending").controlHover()
-                    .accessibilityLabel(model.sortDescending ? "Sort ascending" : "Sort descending")
-                    .accessibilityIdentifier("sessionMonitorSortDirection")
-                Spacer()
-                Text("\(model.visibleSessions.count) sessions · \(model.visibleWaitingCount) waiting · \(model.visibleBlockingCount) blocking")
-                    .font(.caption).appSecondaryText()
-            }.padding(.horizontal, 18).padding(.vertical, 10)
-            notices
-            VSplitView {
-                sessions.frame(minHeight: 180, idealHeight: 260)
-                HSplitView {
-                    queryDetails.frame(minWidth: 350, idealWidth: 550)
-                    waits.frame(minWidth: 330, idealWidth: 420)
-                }.frame(minHeight: 180, idealHeight: 250)
+            if model.isDuckDB {
+                DuckDBLocalMonitorView(metrics: model.snapshot?.duckdb, notice: model.notice, busy: model.isBusy)
+            } else {
+                serverActivity
             }
             Divider()
             HStack {
                 if let snapshot = model.snapshot {
                     Text("Collected \(snapshot.collectedAt)\(model.isStale ? " · Stale" : "")")
                 } else {
-                    Text(model.isBusy ? "Connecting and collecting…" : "No observation collected")
+                    Text(model.isBusy ? "Collecting…" : "No observation collected")
                 }
                 Spacer()
-                Text("Point-in-time observation; sessions and waits can change during collection.")
+                Text(model.isDuckDB ? "Counters may change during collection." : "Point-in-time observation; sessions and waits can change during collection.")
             }.font(.caption).appSecondaryText().padding(12)
         }
         .frame(minWidth: 1_000, idealWidth: 1_200, minHeight: 650, idealHeight: 760)
         .background(AppPalette.panel).tint(AppPalette.accent).focusEffectDisabled()
         .accessibilityElement(children: .contain).accessibilityIdentifier("sessionMonitor")
+    }
+
+    @ViewBuilder private var serverActivity: some View {
+        HStack {
+            TextField("Filter sessions", text: $model.filter).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+                .accessibilityIdentifier("sessionMonitorFilter")
+            Toggle("Waiting only", isOn: $model.waitingOnly).toggleStyle(.checkbox).controlHover()
+            Picker("Sort by", selection: $model.sort) {
+                ForEach(SessionMonitorSort.allCases) { sort in Text(sort.title).tag(sort) }
+            }.labelsHidden().pickerStyle(.menu).frame(width: 170).controlHover()
+                .accessibilityLabel("Sort sessions by").accessibilityIdentifier("sessionMonitorSort")
+                .help("Unavailable durations are listed last.")
+            Button {
+                model.sortDescending.toggle()
+            } label: {
+                Image(systemName: model.sortDescending ? "arrow.down" : "arrow.up")
+            }.help(model.sortDescending ? "Descending" : "Ascending").controlHover()
+                .accessibilityLabel(model.sortDescending ? "Sort ascending" : "Sort descending")
+                .accessibilityIdentifier("sessionMonitorSortDirection")
+            Spacer()
+            Text("\(model.visibleSessions.count) sessions · \(model.visibleWaitingCount) waiting · \(model.visibleBlockingCount) blocking")
+                .font(.caption).appSecondaryText()
+        }.padding(.horizontal, 18).padding(.vertical, 10)
+        notices
+        VSplitView {
+            sessions.frame(minHeight: 180, idealHeight: 260)
+            HSplitView {
+                queryDetails.frame(minWidth: 350, idealWidth: 550)
+                waits.frame(minWidth: 330, idealWidth: 420)
+            }.frame(minHeight: 180, idealHeight: 250)
+        }
     }
 
     private var notices: some View {
@@ -188,7 +198,7 @@ final class SessionMonitorWindowController: NSWindowController, NSWindowDelegate
         let content = SessionMonitorView(model: model, close: requestClose, saveEvidence: saveEvidence, evidenceModel: evidenceModel).applicationTheme(appearance: appearance)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_200, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Session Monitor — \(model.profile.name)"
+        window.title = model.isDuckDB ? "Session Monitor — DuckDB" : "Session Monitor — \(model.profile.name)"
         window.contentViewController = NSHostingController(rootView: content)
         window.isReleasedWhenClosed = false
         super.init(window: window)

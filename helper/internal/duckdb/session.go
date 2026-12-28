@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"dbeer/helper/internal/adapter"
@@ -30,11 +31,14 @@ type localInstance struct {
 	database               db.Database
 	path                   string
 	owners                 int
+	activeReads            atomic.Int64
 	managedOwners          int
 	watchGeneration        uint64
+	readWatchSources       map[string]bool
 	backingUp              bool
 	backupFiles            backupSourceHandles
 	managedWrites          bool
+	managedWriter          chan struct{}
 	managedChangesIdentity string
 	descriptorVerified     bool
 	searchMatches          map[string]searchMatchLease
@@ -47,22 +51,38 @@ var instances = struct {
 }{byFile: make(map[fileIdentity]*localInstance), byPath: make(map[string]fileIdentity)}
 
 type Session struct {
+	checkpointReview       *checkpointReview
 	conn                   db.Connection
+	monitorInstance        *localInstance
+	readWatchIdentity      string
 	selected               string
 	resolved               string
 	identity               fileIdentity
 	agentIdentityVerified  bool
 	transferSourceVerified bool
 	managedWrites          bool
+	managedWriter          chan struct{}
 	managedStructure       bool
 	managedAtomicCreate    bool
 	managedARTIndexPurpose string
 	managedPayloadWiden    bool
 	managedColumnAppend    bool
+	managedColumnRename    bool
+	managedReconstruction  bool
+	managedTableActions    bool
+	managedSequenceCreate  bool
+	managedEnumCreate      bool
 	managedChangesIdentity string
 	readOnlyActive         bool
 	valueSearch            bool
 	captureSearchMatches   bool
+	scalarSearchMatches    bool
+	searchPredicates       bool
+	searchRelations        bool
+	searchPreview          bool
+	searchPreviews         map[string]searchPreviewLease
+	searchPreviewOrder     []string
+	scalarParameters       bool
 	searchMatchTokens      []string
 	schemaWatch            *duckDBSchemaWatchLease
 	changesReview          *reviewedChangeLease
@@ -145,28 +165,28 @@ func openNativeFile(path, mode string) (db.Database, error) {
 	return database, nil
 }
 
-func acquire(ctx context.Context, path string, identity fileIdentity, attest, managedWrites bool) (db.Connection, string, error) {
+func acquire(ctx context.Context, path string, identity fileIdentity, attest, managedWrites bool) (db.Connection, *localInstance, error) {
 	instances.Lock()
 	defer instances.Unlock()
 	var conn db.Connection
 	if err := ctx.Err(); err != nil {
-		return conn, "", err
+		return conn, nil, err
 	}
 	if original, ok := instances.byPath[path]; ok && original != identity {
-		return conn, "", errors.New("The selected DuckDB file changed. Disconnect its existing sessions and choose it again.")
+		return conn, nil, errors.New("The selected DuckDB file changed. Disconnect its existing sessions and choose it again.")
 	}
 	instance := instances.byFile[identity]
 	if instance != nil && instance.path != path {
-		return conn, "", errors.New("The selected DuckDB file moved. Disconnect its existing sessions and choose it again.")
+		return conn, nil, errors.New("The selected DuckDB file moved. Disconnect its existing sessions and choose it again.")
 	}
 	if instance != nil && instance.backingUp {
-		return conn, "", errBackupOwner
+		return conn, nil, errBackupOwner
 	}
 	if instance != nil && instance.managedWrites != managedWrites {
-		return conn, "", errors.New("Disconnect the other DuckDB sessions on this file before changing its access mode.")
+		return conn, nil, errors.New("Disconnect the other DuckDB sessions on this file before changing its access mode.")
 	}
 	if attest && instance != nil {
-		return conn, "", errors.New("File identity verification requires a fresh native DuckDB owner.")
+		return conn, nil, errors.New("File identity verification requires a fresh native DuckDB owner.")
 	}
 	verifyOpen := attest || managedWrites && instance == nil
 	var before map[int32]duckDBRegularDescriptor
@@ -174,7 +194,7 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 		var err error
 		before, err = captureDuckDBRegularDescriptors()
 		if err != nil && verifyOpen {
-			return conn, "", errors.New("Cannot verify the selected DuckDB file descriptor.")
+			return conn, nil, errors.New("Cannot verify the selected DuckDB file descriptor.")
 		}
 	}
 	if instance == nil {
@@ -183,22 +203,25 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 			mode = "READ_WRITE"
 			var seed [32]byte
 			if _, err := rand.Read(seed[:]); err != nil {
-				return conn, "", errors.New("Cannot identify the writable DuckDB instance.")
+				return conn, nil, errors.New("Cannot identify the writable DuckDB instance.")
 			}
 			nonce = hex.EncodeToString(seed[:])
 		}
 		database, err := openNativeFile(path, mode)
 		if err != nil {
-			return conn, "", err
+			return conn, nil, err
 		}
 		instance = &localInstance{database: database, path: path, managedWrites: managedWrites, managedChangesIdentity: nonce}
+		if managedWrites {
+			instance.managedWriter = make(chan struct{}, 1)
+		}
 	}
 	if db.Connect(instance.database, &conn) != db.StateSuccess {
 		db.Disconnect(&conn)
 		if instance.owners == 0 {
 			db.Close(&instance.database)
 		}
-		return conn, "", errors.New("Cannot start a session on the selected DuckDB file.")
+		return conn, nil, errors.New("Cannot start a session on the selected DuckDB file.")
 	}
 	if before != nil {
 		after, err := captureDuckDBRegularDescriptors()
@@ -207,7 +230,7 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 	if verifyOpen && !instance.descriptorVerified {
 		db.Disconnect(&conn)
 		db.Close(&instance.database)
-		return conn, "", errors.New("Cannot verify the selected DuckDB file descriptor.")
+		return conn, nil, errors.New("Cannot verify the selected DuckDB file descriptor.")
 	}
 	instance.owners++
 	if managedWrites {
@@ -215,7 +238,7 @@ func acquire(ctx context.Context, path string, identity fileIdentity, attest, ma
 	}
 	instances.byFile[identity] = instance
 	instances.byPath[path] = identity
-	return conn, instance.managedChangesIdentity, nil
+	return conn, instance, nil
 }
 
 func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
@@ -225,14 +248,17 @@ func Open(ctx context.Context, settings protocol.Connection) (adapter.Session, e
 func OpenTransferSource(ctx context.Context, settings protocol.Connection) (adapter.Session, error) {
 	if settings.DatabaseEngine() != "duckdb" || settings.DuckDB == nil || settings.DuckDB.ReviewedWrites ||
 		settings.DuckDBFileIdentity != nil || settings.SessionPurpose != "" || settings.Policy == nil || !settings.Policy.ReadOnly ||
-		settings.DuckDBSearchMatches || settings.DuckDBSearchMatchOpen != "" {
+		settings.DuckDBSearchMatches || settings.DuckDBSearchScalarMatches || settings.DuckDBSearchPredicates || settings.DuckDBSearchMatchOpen != "" {
 		return nil, &adapter.ConnectionError{Category: "policy", Message: "DuckDB table transfer requires a dedicated read-only source."}
+	}
+	if err := checkTransferPairSource(ctx, settings.DuckDB.Path); err != nil {
+		return nil, err
 	}
 	return openSelectedFile(ctx, settings, true)
 }
 
 func openSelectedFile(ctx context.Context, settings protocol.Connection, transferSource bool) (adapter.Session, error) {
-	if settings.DatabaseEngine() != "duckdb" || settings.DuckDB == nil || !settings.Valid() {
+	if settings.DatabaseEngine() != "duckdb" || settings.DuckDB == nil || !settings.Valid() || settings.DuckDBLinkOwner != "" {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: "Choose an existing local DuckDB database file."}
 	}
 	selected := settings.DuckDB.Path
@@ -257,18 +283,30 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 		}
 	}
 	managedWrites := settings.DuckDB.ReviewedWrites
-	conn, instanceIdentity, err := acquire(ctx, path, identity, attest || transferSource, managedWrites)
+	conn, instance, err := acquire(ctx, path, identity, attest || transferSource, managedWrites)
 	if err != nil {
 		return nil, &adapter.ConnectionError{Category: "connection", Message: err.Error()}
 	}
 	session := &Session{conn: conn, selected: selected, resolved: path, identity: identity, agentIdentityVerified: attest,
-		transferSourceVerified: transferSource, managedWrites: managedWrites,
+		transferSourceVerified: transferSource, managedWrites: managedWrites, managedWriter: instance.managedWriter,
 		managedStructure:       settings.SessionPurpose == "structure",
 		managedAtomicCreate:    settings.SessionPurpose == protocol.DuckDBAtomicCreateMigrationPurpose,
 		managedPayloadWiden:    settings.SessionPurpose == protocol.DuckDBPayloadWidenPurpose,
 		managedColumnAppend:    settings.SessionPurpose == protocol.DuckDBColumnAppendPurpose,
-		managedChangesIdentity: instanceIdentity,
-		valueSearch:            settings.SessionPurpose == protocol.DuckDBValueSearchPurpose, captureSearchMatches: settings.DuckDBSearchMatches}
+		managedColumnRename:    settings.SessionPurpose == protocol.DuckDBColumnRenamePurpose,
+		managedReconstruction:  settings.SessionPurpose == protocol.DuckDBReconstructionPurpose,
+		managedTableActions:    settings.SessionPurpose == protocol.DuckDBTableActionsPurpose,
+		managedEnumCreate:      settings.SessionPurpose == protocol.DuckDBEnumCreatePurpose,
+		managedSequenceCreate:  settings.SessionPurpose == protocol.DuckDBSequenceCreatePurpose,
+		managedChangesIdentity: instance.managedChangesIdentity,
+		valueSearch:            settings.SessionPurpose == protocol.DuckDBValueSearchPurpose,
+		scalarParameters:       settings.DuckDBScalarParameters,
+		captureSearchMatches:   settings.DuckDBSearchMatches,
+		scalarSearchMatches:    settings.DuckDBSearchScalarMatches, searchPredicates: settings.DuckDBSearchPredicates,
+		searchRelations: settings.DuckDBSearchRelations, searchPreview: settings.DuckDBSearchPreview}
+	if settings.SessionPurpose == "" && !attest && !transferSource && instance.descriptorVerified {
+		session.monitorInstance = instance
+	}
 	if !session.sameFile() {
 		session.Close()
 		return nil, &adapter.ConnectionError{Category: "conflict", Message: "The selected DuckDB file changed while opening it."}
@@ -286,6 +324,21 @@ func openSelectedFile(ctx context.Context, settings protocol.Connection, transfe
 	}
 	if session.managedColumnAppend {
 		return duckDBColumnAppendOwner{session}, nil
+	}
+	if session.managedColumnRename {
+		return duckDBColumnRenameOwner{session}, nil
+	}
+	if session.managedTableActions {
+		return duckDBTableActionsOwner{session}, nil
+	}
+	if session.managedEnumCreate {
+		return duckDBEnumOwner{session}, nil
+	}
+	if session.managedSequenceCreate {
+		return duckDBSequenceOwner{session}, nil
+	}
+	if session.managedReconstruction {
+		return duckDBReconstructionOwner{session}, nil
 	}
 	return session, nil
 }
@@ -315,7 +368,7 @@ func (s *Session) proveAccessMode(ctx context.Context) error {
 	stop := interruptRawRead(ctx, s.conn)
 	defer stop()
 	mode := "read_only"
-	if s.managedWrites || s.schemaWatch != nil {
+	if s.managedWrites || s.schemaWatch != nil && s.schemaWatch.instance.managedWrites {
 		mode = "read_write"
 	}
 	if !proveRawAccessMode(s.conn, mode) {
@@ -336,6 +389,7 @@ func (s *Session) TransactionStatus() string {
 }
 
 func (s *Session) Close() {
+	s.checkpointReview = nil
 	s.changesReview = nil
 	s.loadedBrowse = nil
 	s.tuningEstimate = nil
@@ -350,6 +404,12 @@ func (s *Session) Close() {
 		delete(instance.searchMatches, token)
 	}
 	s.searchMatchTokens = nil
+	s.searchPreviews = nil
+	s.searchPreviewOrder = nil
+	if s.readWatchIdentity != "" {
+		delete(instance.readWatchSources, s.readWatchIdentity)
+		s.readWatchIdentity = ""
+	}
 	instance.owners--
 	if s.managedWrites {
 		instance.managedOwners--

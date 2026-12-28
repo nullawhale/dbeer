@@ -1,0 +1,92 @@
+{
+  "version": 6,
+  "capability": "duckdbTransferParquetV1",
+  "describe": {
+    "type": "transfer.describe",
+    "requestId": "describe-parquet",
+    "transfer": {
+      "mode": "parquet",
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "policy": {
+            "environment": "development",
+            "readOnly": false
+          },
+          "duckdb": {
+            "path": "/fixtures/destination.duckdb",
+            "reviewedWrites": true
+          }
+        },
+        "schema": "main",
+        "table": "reviewed"
+      },
+      "duckDBParquet": {
+        "path": "/fixtures/orders.parquet",
+        "fileIdentity": {
+          "device": "42",
+          "inode": "81"
+        }
+      }
+    }
+  },
+  "preview": {
+    "type": "transfer.preview",
+    "requestId": "preview-parquet",
+    "transfer": {
+      "mode": "parquet",
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "policy": {
+            "environment": "development",
+            "readOnly": false
+          },
+          "duckdb": {
+            "path": "/fixtures/destination.duckdb",
+            "reviewedWrites": true
+          }
+        },
+        "schema": "main",
+        "table": "reviewed"
+      },
+      "duckDBParquet": {
+        "path": "/fixtures/orders.parquet",
+        "fileIdentity": {
+          "device": "42",
+          "inode": "81"
+        }
+      },
+      "columns": [
+        {
+          "sourceIndex": 0,
+          "name": "id",
+          "type": "integer",
+          "nullable": false,
+          "duckDBInteger32": true
+        },
+        {
+          "sourceIndex": 1,
+          "name": "amount",
+          "type": "decimal",
+          "precision": 38,
+          "scale": 9,
+          "nullable": true
+        }
+      ],
+      "sourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

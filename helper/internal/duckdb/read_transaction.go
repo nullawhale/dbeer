@@ -14,6 +14,7 @@ import (
 // transaction. This includes stored macros that can expand built-in spellings.
 func (s *Session) withReadOnlyTransaction(ctx context.Context, c protocol.Command, operation func() protocol.Response) protocol.Response {
 	requiresSnapshot := s.managedWrites || c.ValidDuckDBIncomingRelations() && s.SupportsDuckDBIncomingRelations() ||
+		s.searchPreview && s.valueSearch && c.Catalog != nil && (c.Catalog.Kind == "browse" || c.Catalog.Kind == protocol.DuckDBSearchPreviewKind) ||
 		c.ValidDuckDBStorageInfo() && s.SupportsDuckDBStorageInfo()
 	if !requiresSnapshot || s.readOnlyActive || s.conn.Ptr == nil || !s.sameFile() || ctx.Err() != nil {
 		return operation()

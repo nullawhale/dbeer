@@ -111,7 +111,13 @@ func (o ExplainOptionSupport) Valid(engine string) bool {
 	}
 	return false
 }
-func validDuckDBRawExplainFormat(format string) bool { return format == "text" || format == "graphviz" }
+func validDuckDBRawExplainFormat(format string) bool {
+	switch format {
+	case "text", "graphviz", "html", "mermaid", "yaml":
+		return true
+	}
+	return false
+}
 
 func validExplainFormat(engine, format string, result bool) bool {
 	if engine == "duckdb" {

@@ -3,6 +3,8 @@ package duckdb
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -10,7 +12,15 @@ import (
 	sc "dbeer/helper/internal/schemacompare"
 )
 
-func plainSchemaScalar(typ string) bool { return typ == "VARCHAR" || typ == "BLOB" }
+func plainSchemaScalar(typ string) bool {
+	switch typ {
+	case "VARCHAR", "BLOB", "UUID", "BIT", "FLOAT", "DOUBLE", "DATE", "INTERVAL",
+		"TIME", "TIME_NS", "TIME WITH TIME ZONE",
+		"TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS":
+		return true
+	}
+	return false
+}
 
 func normalizedSchemaType(native string) bool {
 	if plainSchemaScalar(native) {
@@ -41,6 +51,13 @@ func RenderSchemaDefinition(ctx context.Context, capture sc.Capture, ref sc.Ref)
 	w := &sc.DefinitionWriter{Context: ctx}
 	if capture.Context.Engine == "duckdb" && sc.ValidName(ref.Name) {
 		switch ref.Kind {
+		case "type", "sequence", "view":
+			if statements := schemaObjectDefinition(capture, ref); len(statements) != 0 {
+				for _, sql := range statements {
+					w.Write(sql + ";\n")
+				}
+				return w.Finish()
+			}
 		case "schema":
 			for _, inventory := range capture.Inventories {
 				if inventory.Schema == ref.Name && inventory.Existence == "present" {
@@ -50,7 +67,7 @@ func RenderSchemaDefinition(ctx context.Context, capture sc.Capture, ref sc.Ref)
 			}
 		case "table":
 			for _, table := range capture.Tables {
-				if table.Ref == ref && writeCapturedTable(w, table) {
+				if table.Ref == ref && writeCapturedTable(w, capture, table) {
 					return w.Finish()
 				}
 			}
@@ -60,36 +77,41 @@ func RenderSchemaDefinition(ctx context.Context, capture sc.Capture, ref sc.Ref)
 	return w.Finish()
 }
 
-func writeCapturedTable(w *sc.DefinitionWriter, table sc.Table) bool {
+func writeCapturedTable(w *sc.DefinitionWriter, capture sc.Capture, table sc.Table) bool {
 	if !sc.ValidName(table.Ref.Schema) || len(table.Columns.Items) == 0 || len(table.Columns.Items) > 1000 ||
 		!table.Columns.Complete || !table.Options.Complete || !table.Constraints.Complete ||
-		!table.Indexes.Complete || len(table.Indexes.Items) != 0 || !table.Dependencies.Complete ||
+		!table.Indexes.Complete || table.Indexes.State != "known" || table.Indexes.Code != "" || !table.Dependencies.Complete ||
 		table.Kind.Value == nil || *table.Kind.Value != "table" || table.Storage.Value == nil || *table.Storage.Value != "permanent" ||
 		table.Charset.State != "known" || table.Charset.Value != nil || table.Collation.State != "known" || table.Collation.Value != nil {
 		return false
 	}
-	for _, dependency := range table.Dependencies.Items {
-		target := dependency.To
-		builtin := target.Kind == "type" && target.Schema == "duckdb" && normalizedSchemaType(target.Name)
-		localMember := (target.Kind == "column" || target.Kind == "constraint") &&
-			target.Schema == table.Ref.Schema && target.Table == table.Ref.Name
-		if dependency.Kind != "catalogReference" || dependency.State != "observed" || !builtin && !localMember {
+	if table.Ref.Kind != "table" || table.DuckDBView != nil {
+		return false
+	}
+	var typed []string
+	var objectDependencies map[sc.Dependency]bool
+	if capture.IncludesDuckDBObjects() {
+		typed, objectDependencies = schemaObjectColumns(capture, table)
+		if len(typed) != len(table.Columns.Items) {
 			return false
 		}
 	}
 	qualified := quoteSchemaPart(table.Ref.Schema) + "." + quoteSchemaPart(table.Ref.Name)
-	columns := make(map[sc.Ref]bool, len(table.Columns.Items))
+	columns := make(map[sc.Ref]string, len(table.Columns.Items))
 	clauses := make([]string, 0, len(table.Columns.Items)+len(table.Constraints.Items))
 	comments := []string{}
 	for index, column := range table.Columns.Items {
 		if w.Full() || column.Ref.Kind != "column" || column.Ref.Schema != table.Ref.Schema || column.Ref.Table != table.Ref.Name ||
-			!sc.ValidName(column.Ref.Name) || columns[column.Ref] || column.Ordinal.Value == nil || *column.Ordinal.Value != index ||
-			column.Nullable.Value == nil || column.Type.Value == nil || !validCapturedColumn(column) {
+			!sc.ValidName(column.Ref.Name) || columns[column.Ref] != "" || column.Ordinal.Value == nil || *column.Ordinal.Value != index ||
+			column.Nullable.Value == nil || column.Type.Value == nil || typed == nil && !validCapturedColumn(column) {
 			return false
 		}
-		columns[column.Ref] = true
+		columns[column.Ref] = column.Type.Value.Ref.Name
 		name := quoteSchemaPart(column.Ref.Name)
 		clause := name + " " + column.Type.Value.Ref.Name
+		if typed != nil {
+			clause = name + " " + typed[index]
+		}
 		if !*column.Nullable.Value {
 			clause += " NOT NULL"
 		}
@@ -103,6 +125,7 @@ func writeCapturedTable(w *sc.DefinitionWriter, table sc.Table) bool {
 	}
 	// The capture is canonicalized for Git. DuckDB assigns synthetic names
 	// from the table and key columns, so the generated keywords are sufficient.
+	foreignDependencies := map[sc.Dependency]bool{}
 	for _, key := range table.Constraints.Items {
 		if key.Kind.Value == nil || !key.Columns.Complete || len(key.Columns.Items) == 0 {
 			return false
@@ -112,17 +135,48 @@ func writeCapturedTable(w *sc.DefinitionWriter, table sc.Table) bool {
 		case "p":
 		case "u":
 			keyword = "UNIQUE"
+		case "f":
+			clause := capturedForeignKeyClause(capture, table.Ref, key, columns, foreignDependencies)
+			if clause == "" {
+				return false
+			}
+			clauses = append(clauses, clause)
+			continue
 		default:
 			return false
 		}
 		var names []string
 		for _, column := range key.Columns.Items {
-			if !columns[column] {
+			if !schemaARTColumnType(columns[column]) {
 				return false
 			}
 			names = append(names, quoteSchemaPart(column.Name))
 		}
 		clauses = append(clauses, keyword+" ("+strings.Join(names, ", ")+")")
+	}
+	indexes := make([]string, 0, len(table.Indexes.Items))
+	indexRefs := make(map[sc.Ref]bool, len(table.Indexes.Items))
+	for _, index := range table.Indexes.Items {
+		if indexRefs[index.Ref] {
+			return false
+		}
+		sql := capturedARTIndexSQL(table.Ref, qualified, index, columns)
+		if sql == "" {
+			return false
+		}
+		indexRefs[index.Ref] = true
+		indexes = append(indexes, sql)
+	}
+	for _, dependency := range table.Dependencies.Items {
+		target := dependency.To
+		builtin := target.Kind == "type" && target.Schema == "duckdb" && normalizedSchemaType(target.Name)
+		localMember := (target.Kind == "column" || target.Kind == "constraint") &&
+			target.Schema == table.Ref.Schema && target.Table == table.Ref.Name
+		localIndex := dependency.From == table.Ref && indexRefs[target]
+		if dependency.Kind != "catalogReference" || dependency.State != "observed" ||
+			!builtin && !localMember && !localIndex && !foreignDependencies[dependency] && !objectDependencies[dependency] {
+			return false
+		}
 	}
 	for _, option := range table.Options.Items {
 		if option.Name != "comment" || !schemaCommentValid(option.Value) {
@@ -134,7 +188,62 @@ func writeCapturedTable(w *sc.DefinitionWriter, table sc.Table) bool {
 	for _, comment := range comments {
 		w.Write(comment)
 	}
+	for _, sql := range indexes {
+		w.Write(sql)
+	}
 	return true
+}
+
+func capturedForeignKeyClause(capture sc.Capture, table sc.Ref, key sc.Constraint, local map[sc.Ref]string,
+	dependencies map[sc.Dependency]bool) string {
+	if key.Ref != (sc.Ref{Kind: "constraint", Schema: table.Schema, Table: table.Name, Name: key.Ref.Name}) ||
+		!sc.ValidName(key.Ref.Name) || key.Target.Value == nil || !key.ForeignKeys.Complete ||
+		len(key.ForeignKeys.Items) != len(key.Columns.Items) {
+		return ""
+	}
+	target := *key.Target.Value
+	if target != (sc.Ref{Kind: "table", Schema: table.Schema, Name: target.Name}) || !sc.ValidName(target.Name) {
+		return ""
+	}
+	expected := sc.NewConstraint(key.Ref, "f")
+	expected.Columns, expected.ForeignKeys = sc.Complete(key.Columns.Items), sc.Complete(key.ForeignKeys.Items)
+	expected.Target = sc.Known(target)
+	if !reflect.DeepEqual(key, expected) {
+		return ""
+	}
+	sources, destinations := make([]string, len(key.Columns.Items)), make([]string, len(key.Columns.Items))
+	targetColumns := make([]sc.Ref, len(key.Columns.Items))
+	for i, pair := range key.ForeignKeys.Items {
+		if pair.Source != key.Columns.Items[i] || !schemaARTColumnType(local[pair.Source]) || !sc.ValidName(pair.Target.Name) ||
+			pair.Target != (sc.Ref{Kind: "column", Schema: target.Schema, Table: target.Name, Name: pair.Target.Name}) {
+			return ""
+		}
+		sources[i], destinations[i] = quoteSchemaPart(pair.Source.Name), quoteSchemaPart(pair.Target.Name)
+		targetColumns[i] = pair.Target
+	}
+	if !capturedReferencedKey(capture.Tables, target, targetColumns) {
+		return ""
+	}
+	for _, ref := range append(targetColumns, target) {
+		dependencies[sc.Dependency{From: key.Ref, To: ref, Kind: "catalogReference", State: "observed"}] = true
+	}
+	return "FOREIGN KEY (" + strings.Join(sources, ", ") + ") REFERENCES " + quoteSchemaPart(target.Schema) + "." +
+		quoteSchemaPart(target.Name) + " (" + strings.Join(destinations, ", ") + ")"
+}
+
+func capturedReferencedKey(tables []sc.Table, target sc.Ref, columns []sc.Ref) bool {
+	for _, table := range tables {
+		if table.Ref != target || !table.Constraints.Complete {
+			continue
+		}
+		for _, key := range table.Constraints.Items {
+			if key.Kind.State == "known" && key.Kind.Value != nil && (*key.Kind.Value == "p" || *key.Kind.Value == "u") &&
+				key.Columns.Complete && slices.Equal(key.Columns.Items, columns) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validCapturedColumn(column sc.Column) bool {

@@ -1,0 +1,46 @@
+{
+  "capability": "duckdbLocalMonitorV1",
+  "command": {
+    "type": "monitor.snapshot",
+    "requestId": "collect",
+    "sessionId": "owner",
+    "queryId": "snapshot"
+  },
+  "result": {
+    "type": "monitor.result",
+    "requestId": "collect",
+    "sessionId": "owner",
+    "queryId": "snapshot",
+    "connected": true,
+    "transactionStatus": "idle",
+    "monitor": {
+      "engine": "duckdb",
+      "collectionStartedAt": "2026-12-27T12:34:56.001Z",
+      "collectedAt": "2026-12-27T12:34:56.002Z",
+      "sessions": [],
+      "waits": [],
+      "sessionsComplete": false,
+      "waitsComplete": false,
+      "notices": [
+        "Activity covers this file in the current helper. DuckDB runs in process and does not report other applications, server sessions or blocking relationships."
+      ],
+      "duckdb": {
+        "memoryBytes": 1048576,
+        "tableMemoryBytes": 262144,
+        "indexMemoryBytes": 65536,
+        "temporaryBytes": 0,
+        "fileBytes": 9007199254740993,
+        "walPresent": true,
+        "walBytes": 8192,
+        "blockBytes": 262144,
+        "totalBlocks": 34359738368,
+        "freeBlocks": 1,
+        "threadLimit": 2,
+        "connections": 4,
+        "activeReads": 1,
+        "reviewedWrites": true,
+        "writerReserved": false
+      }
+    }
+  }
+}

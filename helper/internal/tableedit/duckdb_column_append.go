@@ -1,23 +1,45 @@
 package tableedit
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
+
+	"dbeer/helper/internal/duckscalar"
 )
 
-const DuckDBColumnAppendLimitation = "Append one nullable BIGINT column with no default to a plain two-column table."
-const DuckDBColumnAppendRisk = "Existing rows receive NULL in the new column. Apply verifies the original table and exact values. BIGINT Grid editing is unavailable after the append."
+const DuckDBColumnAppendLimitation = "Append one nullable scalar column with no default to a plain two-column BIGINT table."
+const DuckDBColumnAppendRisk = "Existing rows receive NULL in the new column. Apply verifies the original table and exact values."
+
+func DuckDBScalarNativeType(t DataType) string {
+	if !t.Valid() {
+		return ""
+	}
+	switch t.Kind {
+	case "integer", "bigint", "boolean", "blob":
+		return strings.ToUpper(t.Kind)
+	case "text":
+		return "VARCHAR"
+	case "numeric":
+		if t.Precision <= 38 {
+			return fmt.Sprintf("DECIMAL(%d,%d)", t.Precision, t.Scale)
+		}
+	}
+	return duckscalar.NativeType(t.Kind)
+}
+
+func validDuckDBScalarNativeType(native string) bool {
+	_, ok := DuckDBScalarDataType(native)
+	return ok
+}
 
 func ValidDuckDBColumnAppendDraft(d Draft) bool {
 	if len(d.Columns) != 1 || !d.Valid() || !reflect.DeepEqual(d, Draft{Columns: d.Columns}) {
 		return false
 	}
 	column := d.Columns[0]
-	return column == duckDBAppendColumn(column.Name)
-}
-
-func duckDBAppendColumn(name string) Column {
-	return Column{Name: name, Type: DataType{Kind: "bigint"}, Nullable: true, Default: Default{Kind: "none"}}
+	return DuckDBScalarNativeType(column.Type) != "" &&
+		column == (Column{Name: column.Name, Type: column.Type, Nullable: true, Default: Default{Kind: "none"}})
 }
 
 func validDuckDBColumnAppendBaseline(b Baseline) bool {
@@ -34,14 +56,13 @@ func validDuckDBColumnAppendBaseline(b Baseline) bool {
 		return false
 	}
 	names := make(map[string]bool, len(b.Columns))
-	for _, c := range b.Columns {
-		name := strings.Map(func(r rune) rune {
-			if 'A' <= r && r <= 'Z' {
-				return r + ('a' - 'A')
-			}
-			return r
-		}, c.Name)
-		if names[name] || !reflect.DeepEqual(c, ObservedColumn{Name: c.Name, NativeType: "BIGINT", Nullable: c.Name != key.Columns[0]}) {
+	for i, c := range b.Columns {
+		name := foldDuckDBIdentifier(c.Name)
+		nativeType := "BIGINT"
+		if i == 2 && validDuckDBScalarNativeType(c.NativeType) {
+			nativeType = c.NativeType
+		}
+		if names[name] || !reflect.DeepEqual(c, ObservedColumn{Name: c.Name, NativeType: nativeType, Nullable: c.Name != key.Columns[0]}) {
 			return false
 		}
 		names[name] = true
@@ -57,6 +78,6 @@ func duckDBColumnAppendObserved(before, after Baseline, plan Plan) bool {
 		return false
 	}
 	column := plan.Conditions[0].Operation.Column
-	return column != nil && *column == duckDBAppendColumn(column.Name) &&
-		reflect.DeepEqual(after.Columns[2], ObservedColumn{Name: column.Name, NativeType: "BIGINT", Nullable: true})
+	return column != nil && ValidDuckDBColumnAppendDraft(Draft{Columns: []Column{*column}}) &&
+		reflect.DeepEqual(after.Columns[2], ObservedColumn{Name: column.Name, NativeType: DuckDBScalarNativeType(column.Type), Nullable: true})
 }

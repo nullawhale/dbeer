@@ -3,12 +3,18 @@ import Foundation
 extension ApplicationWorkspace {
     func supportsRelationshipDiscovery(profileID: UUID?) -> Bool {
         guard let profileID, let service = services[profileID], service.connectionState == .connected else { return false }
+        if service.engine == .duckdb {
+            return service.transactionStatus == .idle && service.policy.readOnly && erConnectedProfileContext(profileID) != nil &&
+                service.capabilities.isSuperset(of: ["catalogMetadataV1", DuckDBCatalogAdmission.metadataCapability,
+                                                     DuckDBCatalogAdmission.discoveryCapability])
+        }
         return service.capabilities.contains("incomingRelationsV1") && service.capabilities.contains("catalogMetadataV1")
     }
 
     private func relationshipContext(profileID: UUID) -> ERDiagramLoadContext? {
         guard let profile = library.savedConnections.first(where: { $0.id == profileID }),
-              [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine) else { return nil }
+              [.postgresql, .mysql, .mariadb, .sqlite, .duckdb].contains(profile.engine) else { return nil }
+        if profile.engine == .duckdb && !supportsRelationshipDiscovery(profileID: profileID) { return nil }
         return erConnectedProfileContext(profile.id)
     }
 

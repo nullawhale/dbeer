@@ -92,8 +92,21 @@ func logicalRestoreWorkerReview(selection logicalRestoreSelection) protocol.Duck
 	rand.Read(id[:])
 	review := protocol.DuckDBLogicalRestoreReview{ID: hex.EncodeToString(id[:]), PackageSHA256: hex.EncodeToString(selection.manifestID[:]),
 		Tables: make([]protocol.DuckDBLogicalRestoreTable, 0, len(selection.tables))}
+	objects := protocol.DuckDBLogicalObjects{Sequences: len(selection.objects.Sequences),
+		EnumTypes: len(selection.objects.Types), Views: len(selection.objects.Views)}
 	for _, table := range selection.tables {
 		review.Tables = append(review.Tables, protocol.DuckDBLogicalRestoreTable{Name: table.Name, RowCount: table.RowCount})
+		for _, column := range table.Columns {
+			if column.Default != nil {
+				objects.Defaults++
+			}
+			if column.Generated != nil {
+				objects.Generated++
+			}
+		}
+	}
+	if objects != (protocol.DuckDBLogicalObjects{}) {
+		review.Objects = &objects
 	}
 	return review
 }

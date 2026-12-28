@@ -45,7 +45,7 @@ struct DataComparisonView: View {
         }
         .frame(minWidth: 980, idealWidth: 1160, minHeight: 660, idealHeight: 800)
         .background(AppPalette.panel).tint(AppPalette.accent).focusEffectDisabled()
-        .interactiveDismissDisabled(model.isWorking || model.isStopping)
+        .interactiveDismissDisabled(model.isWorking || model.isStopping || model.isSynchronizingDuckDB)
         .sheet(item: Binding(get: { model.planDraft }, set: { if $0 == nil { model.dismissPlan() } })) { draft in
             SynchronizationPlanView(draft: draft, close: { model.dismissPlan() })
         }
@@ -68,7 +68,7 @@ struct DataComparisonView: View {
                         .controlHover().accessibilityIdentifier("dataCompareStop")
                 }
             }
-            Button("Close", action: close).keyboardShortcut(.cancelAction).controlHover()
+            Button("Close", action: close).disabled(model.isSynchronizingDuckDB).keyboardShortcut(.cancelAction).controlHover()
                 .accessibilityIdentifier("dataCompareClose")
         }
     }
@@ -77,14 +77,18 @@ struct DataComparisonView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .top, spacing: 20) {
-                    side("Source", id: $model.sourceID, table: $model.sourceTable)
+                    side("Source", profiles: model.profiles, id: $model.sourceID, table: $model.sourceTable)
                     Image(systemName: "arrow.right").appSecondaryText().padding(.top, 38).accessibilityHidden(true)
-                    side("Target", id: $model.targetID, table: $model.targetTable)
+                    side("Target", profiles: model.targetProfiles, id: $model.targetID, table: $model.targetTable)
                 }.disabled(model.isWorking || model.isStopping)
                 if let source = model.profiles.first(where: { $0.id == model.sourceID }),
-                   let target = model.profiles.first(where: { $0.id == model.targetID }), source.engine != target.engine {
+                   let target = model.targetProfiles.first(where: { $0.id == model.targetID }), source.engine != target.engine {
                     Label("Choose two connections using the same database engine.", systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.orange)
+                }
+                if model.managedDuckDBTarget {
+                    Label("Comparison reads both files without writing. After a complete comparison you can review changes to the managed target.", systemImage: "checkmark.shield")
+                        .font(.callout).appSecondaryText()
                 }
                 if let descriptors = model.descriptors, model.metadataMatches {
                     VStack(alignment: .leading, spacing: 10) {
@@ -114,17 +118,17 @@ struct DataComparisonView: View {
         }
     }
 
-    private func side(_ title: String, id: Binding<UUID?>, table: Binding<DataComparisonTable>) -> some View {
+    private func side(_ title: String, profiles: [SavedConnection], id: Binding<UUID?>, table: Binding<DataComparisonTable>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
             Picker("\(title) connection", selection: id) {
                 Text("Choose connection").tag(UUID?.none)
-                ForEach(model.profiles) { profile in
+                ForEach(profiles) { profile in
                     Text("\(profile.name) · \(profile.engine.displayName)").tag(Optional(profile.id))
                 }
             }.labelsHidden().accessibilityIdentifier("dataCompare\(title)")
                 .onChange(of: id.wrappedValue) { _, selection in
-                    if table.wrappedValue.schema == "public", model.profiles.first(where: { $0.id == selection })?.engine == .duckdb {
+                    if table.wrappedValue.schema == "public", profiles.first(where: { $0.id == selection })?.engine == .duckdb {
                         table.wrappedValue.schema = "main"
                     }
                 }
@@ -132,7 +136,7 @@ struct DataComparisonView: View {
                 TextField("Schema / database", text: table.schema)
                 TextField("Table", text: table.name)
             }.textFieldStyle(.roundedBorder)
-            if let profile = model.profiles.first(where: { $0.id == id.wrappedValue }) {
+            if let profile = profiles.first(where: { $0.id == id.wrappedValue }) {
                 Text("\(profile.endpointDescription) · \(profile.policy.label)")
                     .font(.caption).appSecondaryText().lineLimit(1).help("\(profile.endpointDescription) · \(profile.policy.label)")
             }
@@ -158,10 +162,10 @@ struct DataComparisonView: View {
                 }?.index
             }, set: { index in model.mappings[i].target = index.map { descriptors.target.columns[$0].name } })) {
                 Text("Exclude").tag(Int?.none)
-                ForEach(descriptors.target.columns.filter { !model.comparingDuckDB || ($0.primaryKey == 1) == (column.primaryKey == 1) }, id: \.index) {
+                ForEach(descriptors.target.columns.filter { !model.comparingDuckDB || ($0.primaryKey > 0) == (column.primaryKey > 0) }, id: \.index) {
                     Text($0.name).tag(Optional($0.index))
                 }
-            }.labelsHidden().disabled(model.comparingDuckDB && column.primaryKey == 1)
+            }.labelsHidden().disabled(model.comparingDuckDB && column.primaryKey > 0)
                 .frame(maxWidth: .infinity).accessibilityIdentifier("dataCompareMapping-\(i)")
         }.padding(.horizontal, 10).padding(.vertical, 3)
     }
@@ -192,7 +196,7 @@ struct DataComparisonView: View {
                     Text("Compared columns only").tag("selectedColumns")
                 }.accessibilityIdentifier("dataCompareOriginals")
                 if model.comparingDuckDB {
-                    Text("Each file is read in its own snapshot. The row limit follows BIGINT primary key order.")
+                    Text("Each file is read in its own snapshot. The row limit follows the declared primary key order.")
                         .font(.caption).appSecondaryText().fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(model.originals == "allColumns" ? "Retain all original columns in the temporary capture." : "Excluded columns are not captured; full-original planning is unavailable.")
@@ -246,8 +250,20 @@ struct DataComparisonView: View {
                     Button(model.isGeneratingPlan ? "Generating SQL…" : "Generate SQL Plan") { Task { await model.generatePlan() } }
                         .disabled(!model.canGeneratePlan).controlHover().accessibilityIdentifier("dataComparePlan")
                 }
+                if model.managedDuckDBTarget {
+                    if model.duckDBSyncOutcome == "applied" {
+                        Label("Changes applied. This report shows the original comparison.", systemImage: "checkmark.circle")
+                            .font(.callout).foregroundStyle(.green)
+                    } else if model.duckDBSyncOutcome == nil {
+                        Button(model.isSynchronizingDuckDB ? "Checking changes…" : "Review Target Changes…") {
+                            Task { await model.synchronizeDuckDB() }
+                        }
+                        .disabled(!model.canSynchronizeDuckDB).controlHover().accessibilityIdentifier("dataCompareDuckDBSync")
+                        .help("Compare all columns with the same names, types and primary key. Review up to 32 changes in a complete report.")
+                    }
+                }
                 Button("New Comparison") { selectedColumn = nil; showExactValue = false; Task { await model.reset() } }
-                    .controlHover().accessibilityIdentifier("dataCompareReset")
+                    .disabled(model.isSynchronizingDuckDB).controlHover().accessibilityIdentifier("dataCompareReset")
             } else if model.metadataMatches {
                 Text("\(model.requestedMappings.count) columns · \(model.requestedMappings.filter(\.key).count) keys")
                     .font(.caption).appSecondaryText()

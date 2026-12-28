@@ -13,6 +13,7 @@ import (
 // Inspection fills Engine and both digests. Comparison requires all three and
 // independently validates the files again before retaining a historical source.
 type Source struct {
+	DuckDBObjects   bool   `json:"duckDBObjects,omitempty"`
 	Path            string `json:"path"`
 	AllowSQLChanges bool   `json:"allowSQLChanges"`
 	Engine          string `json:"engine,omitempty"`
@@ -37,9 +38,11 @@ func (s Source) Valid(inspect bool) bool {
 		return false
 	}
 	if inspect {
-		return s.Engine == "" && s.ManifestSHA256 == "" && s.ContentSHA256 == ""
+		return !s.DuckDBObjects && s.Engine == "" && s.ManifestSHA256 == "" && s.ContentSHA256 == ""
 	}
-	return Supported(s.Engine) && DigestValid(s.ManifestSHA256) && DigestValid(s.ContentSHA256)
+	return Supported(s.Engine) && DigestValid(s.ManifestSHA256) && DigestValid(s.ContentSHA256) &&
+		(!s.DuckDBObjects || s.Engine == "duckdb") &&
+		(s.Engine != "duckdb" || !s.AllowSQLChanges || s.DuckDBObjects)
 }
 
 type ImportedSource struct {
@@ -60,6 +63,7 @@ func (s *Source) UnmarshalJSON(raw []byte) error {
 	}
 	fields := map[string]json.RawMessage{}
 	allowed := map[string]bool{"path": true, "allowSQLChanges": true, "engine": true, "manifestSha256": true, "contentSha256": true}
+	allowed["duckDBObjects"] = true
 	for d.More() {
 		t, e = d.Token()
 		name, ok := t.(string)
@@ -89,7 +93,11 @@ func (s *Source) UnmarshalJSON(raw []byte) error {
 		return ErrInvalid
 	}
 	*s = Source(value)
-	if len(fields) != 2 && len(fields) != 5 {
+	if fields["duckDBObjects"] != nil {
+		if !s.DuckDBObjects || len(fields) != 6 {
+			return ErrInvalid
+		}
+	} else if len(fields) != 2 && len(fields) != 5 {
 		return ErrInvalid
 	}
 	if !s.Valid(len(fields) == 2) {

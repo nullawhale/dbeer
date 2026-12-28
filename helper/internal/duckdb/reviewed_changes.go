@@ -17,7 +17,7 @@ var errReviewedChangeSource = errors.New("The DuckDB table or file changed. Relo
 
 type reviewedChangeLease struct {
 	source string
-	writes []reviewedWrite
+	plan   []reviewedStatement
 }
 
 func (s *Session) SupportsReviewedChanges() bool {
@@ -45,7 +45,7 @@ func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseA
 		r == nil || !r.Valid() || r.Columns[0].Engine != "duckdb" {
 		return s.failure(ctx, c, "validation", errReviewedWriteInvalid.Error(), false)
 	}
-	proof, err := s.reviewedChangeTable(ctx, r.Schema, r.Table)
+	proof, err := s.reviewedGridChangeTable(ctx, r.Schema, r.Table)
 	if !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", errReviewedChangeSource.Error(), false)
@@ -53,11 +53,7 @@ func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseA
 	if err != nil || proof.identity != r.SourceServerIdentity {
 		return s.failure(ctx, c, "conflict", errReviewedChangeSource.Error(), false)
 	}
-	writes, err := reviewedRowWrites(proof, r)
-	if err != nil {
-		return s.failure(ctx, c, "validation", err.Error(), false)
-	}
-	tx, err := newReviewedTransaction(s.conn, proof.target, writes)
+	tx, err := s.newReviewedGridTransaction(proof, r)
 	if err != nil {
 		return s.failure(ctx, c, "validation", err.Error(), false)
 	}
@@ -65,13 +61,23 @@ func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseA
 		if ctx.Err() != nil {
 			return s.failure(ctx, c, "cancelled", "DuckDB change preview was cancelled.", false)
 		}
-		s.changesReview = &reviewedChangeLease{proof.identity, writes}
-		return previewReviewedChanges(c, tx.plan, writes)
+		s.changesReview = &reviewedChangeLease{proof.identity, tx.plan}
+		return previewReviewedChanges(c, tx.plan)
 	}
-	if lease == nil || lease.source != proof.identity || !slices.Equal(lease.writes, writes) {
+	if lease == nil || lease.source != proof.identity || !slices.EqualFunc(lease.plan, tx.plan, func(a, b reviewedStatement) bool {
+		return a.sql == b.sql && a.kind == b.kind && slices.Equal(a.args, b.args)
+	}) {
 		return s.failure(ctx, c, "policy", "Preview these exact DuckDB changes on this owner before applying them.", false)
 	}
 
+	release, err := s.reserveManagedWriter(ctx)
+	if err != nil {
+		if err == errReviewedChangeSource {
+			s.Close()
+		}
+		return s.failure(ctx, c, "conflict", errReviewedChangeSource.Error(), false)
+	}
+	defer release()
 	tx.loseAck = loseAck
 	if err := s.applyReviewedChanges(ctx, tx, proof); err != nil {
 		return s.failedReviewedChanges(ctx, c, tx, err)
@@ -79,14 +85,31 @@ func (s *Session) reviewedChanges(ctx context.Context, c protocol.Command, loseA
 	if !s.sameFile() {
 		s.Close()
 	}
-	count := len(writes)
+	count := len(tx.plan)
 	return protocol.Response{Type: "query.result", RequestID: c.RequestID, SessionID: c.SessionID, QueryID: c.QueryID,
 		CommandTag: "APPLY", RowCount: int64(count), AppliedChangeCount: &count, SQLCompleted: true,
 		Connected: s.conn.Ptr != nil, TransactionStatus: "idle", AcknowledgedTransactionStatus: "idle"}
 }
 
+func (s *Session) newReviewedGridTransaction(proof reviewedChangeTable, request *protocol.ChangesRequest) (*reviewedTransaction, error) {
+	if proof.typedCount != 0 {
+		plan, err := reviewedTypedRowPlan(proof, request)
+		if err != nil {
+			return nil, err
+		}
+		return &reviewedTransaction{owner: s.conn, catalog: proof.target.Catalog, plan: plan,
+			receipt: reviewedTxReceipt{State: reviewedTxArmed}}, nil
+	}
+	writes, err := reviewedRowWrites(proof, request)
+	if err != nil {
+		return nil, err
+	}
+	return newReviewedTransaction(s.conn, proof.target, writes)
+}
+
 func reviewedRowWrites(proof reviewedChangeTable, request *protocol.ChangesRequest) ([]reviewedWrite, error) {
-	if request.Columns[0].Name != proof.columns[0] || request.Columns[1].Name != proof.columns[1] {
+	if len(request.Columns) != 2 || request.Columns[0].Name != proof.columns[0] || request.Columns[1].Name != proof.columns[1] ||
+		request.Columns[0].NativeType != "BIGINT" || request.Columns[1].NativeType != "BIGINT" {
 		return nil, errReviewedChangeSource
 	}
 	writes := make([]reviewedWrite, 0, len(request.Changes))
@@ -127,19 +150,26 @@ func reviewedRowWrites(proof reviewedChangeTable, request *protocol.ChangesReque
 	return writes, nil
 }
 
-func previewReviewedChanges(c protocol.Command, plan []reviewedStatement, writes []reviewedWrite) protocol.Response {
+func previewReviewedChanges(c protocol.Command, plan []reviewedStatement) protocol.Response {
 	preview := catalogReply(c, []string{"operation", "sql", "parameters"})
 	preview.CommandTag = "PREVIEW"
 	for index, statement := range plan {
 		values := make([]any, len(statement.args))
 		for i, value := range statement.args {
-			if !value.Null {
-				values[i] = value.Value
+			if value.null {
+				continue
+			}
+			switch value.nativeType {
+			case "INTEGER", "BIGINT":
+				values[i] = json.Number(value.text)
+			case "BOOLEAN":
+				values[i] = value.text == "true"
+			default:
+				values[i] = value.text
 			}
 		}
-		// Values are signed int64 or nil and always encode as exact decimal or null.
 		encoded, _ := json.Marshal(values)
-		operation, sql, bindings := string(writes[index].Kind), statement.sql, string(encoded)
+		operation, sql, bindings := c.Changes.Changes[index].Kind, statement.sql, string(encoded)
 		preview.Rows = append(preview.Rows, []*string{&operation, &sql, &bindings})
 	}
 	preview.RowCount, preview.DisplayedRowCount = int64(len(plan)), len(plan)
@@ -150,7 +180,7 @@ func (s *Session) applyReviewedChanges(ctx context.Context, tx *reviewedTransact
 	if err := tx.Begin(ctx); err != nil {
 		return err
 	}
-	locked, err := s.reviewedChangeTable(ctx, reviewed.target.Schema, reviewed.target.Table)
+	locked, err := s.reviewedGridChangeTable(ctx, reviewed.target.Schema, reviewed.target.Table)
 	if err != nil {
 		return err
 	}

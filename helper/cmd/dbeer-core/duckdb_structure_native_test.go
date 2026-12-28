@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"dbeer/helper/internal/duckdb"
 	"dbeer/helper/internal/exportfile"
 	"dbeer/helper/internal/protocol"
 	"dbeer/helper/internal/tableedit"
@@ -68,9 +69,14 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBStructureCreateCapability) ||
-		!slices.Contains(reply.Capabilities, protocol.DuckDBSchemaWatchCapability) {
+	hello := read()
+	if hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBStructureCreateCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBTypedStructureCreateCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBSchemaWatchCapability) {
 		t.Fatal("native CREATE TABLE capability was not negotiated")
+	}
+	if slices.Contains(hello.Capabilities, protocol.DuckDBReviewedForeignKeyCapability) != duckdb.ReviewedForeignKeyAvailable() {
+		t.Fatal("hello did not bind reviewed foreign keys to native descriptor locking")
 	}
 	send(protocol.Command{Type: "duckdb.create", RequestID: "file", Connection: &settings})
 	if reply := read(); reply.Type != "duckdb.create.result" {
@@ -95,15 +101,19 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 	send(protocol.Command{Type: "connect", RequestID: "dedicated", Connection: &settings})
 	owner := read()
 	wantCaps := []string{"cancel", "executionPolicy", "operationAssessment", tableedit.Capability,
-		protocol.DuckDBReviewedWriteCapability, protocol.DuckDBStructureCreateCapability}
+		protocol.DuckDBReviewedWriteCapability, protocol.DuckDBStructureCreateCapability, protocol.DuckDBTypedStructureCreateCapability}
 	if owner.Type != "connect.result" || owner.TransactionStatus != "idle" || !slices.Equal(owner.Capabilities, wantCaps) {
 		t.Fatalf("dedicated owner exposed an unrelated capability: %s / %v", owner.Type, owner.Capabilities)
 	}
 	settings.SessionPurpose = ""
 	send(protocol.Command{Type: "connect", RequestID: "ordinary", Connection: &settings})
 	peer := read()
-	if peer.Type != "connect.result" || !slices.Contains(peer.Capabilities, protocol.DuckDBStructureCreateCapability) || slices.Contains(peer.Capabilities, tableedit.Capability) {
+	if peer.Type != "connect.result" || !slices.Contains(peer.Capabilities, protocol.DuckDBStructureCreateCapability) ||
+		!slices.Contains(peer.Capabilities, protocol.DuckDBTypedStructureCreateCapability) || slices.Contains(peer.Capabilities, tableedit.Capability) {
 		t.Fatal("ordinary managed owner failed to negotiate dedicated entry point")
+	}
+	if slices.Contains(peer.Capabilities, protocol.DuckDBReviewedForeignKeyCapability) != duckdb.ReviewedForeignKeyAvailable() {
+		t.Fatal("ordinary managed owner did not match the helper's reviewed foreign-key capability")
 	}
 	watchSettings.DuckDBSchemaWatchSource = peer.SessionID
 	send(protocol.Command{Type: "connect", RequestID: "watch", Connection: &watchSettings})
@@ -190,8 +200,9 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 		t.Fatal("native Load omitted original catalog name or create scope")
 	}
 	draft := tableedit.Draft{Columns: []tableedit.Column{
+		{Name: "flag", Type: tableedit.DataType{Kind: "boolean"}, Nullable: true, Default: tableedit.Default{Kind: "none"}},
 		{Name: "id", Type: tableedit.DataType{Kind: "bigint"}, Default: tableedit.Default{Kind: "none"}},
-		{Name: "value", Type: tableedit.DataType{Kind: "bigint"}, Nullable: true, Default: tableedit.Default{Kind: "none"}},
+		{Name: "value", Type: tableedit.DataType{Kind: "numeric", Precision: 38, Scale: 38}, Nullable: true, Default: tableedit.Default{Kind: "none"}},
 	}, Keys: []tableedit.KeyEdit{{Action: "add", Kind: "primary", Name: "PRIMARY", Columns: []string{"id"}}}}
 	plan := structure("structure.preview", "preview", tableedit.Request{BaselineID: load.Structure.Baseline.ID, Draft: &draft}, "").Structure.Plan
 	if plan == nil || len(plan.SQL) != 1 || !plan.Target.Create {
@@ -209,6 +220,11 @@ func TestDuckDBFramedReviewedStructureCreateRequiresDedicatedOriginalOwner(t *te
 		terminal.Structure.Outcome.Observed == nil || terminal.Structure.Outcome.Observed.Target.Create ||
 		terminal.Structure.Outcome.ExecutionID != apply.ExecutionID {
 		t.Fatal("unproven CREATE outcome escaped original owner")
+	}
+	columns := terminal.Structure.Outcome.Observed.Columns
+	if len(columns) != 3 || columns[0].NativeType != "BOOLEAN" || columns[1].Name != "id" || columns[1].Nullable ||
+		columns[2].NativeType != "DECIMAL(38,38)" {
+		t.Fatal("the framed terminal did not retain exact authored column order, types and key")
 	}
 	if got := poll("after", "scoped"); got == before || poll("unrelated-after", "other") != other {
 		t.Fatal("watch missed the authorized selected DDL or observed an unrelated table")

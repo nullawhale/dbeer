@@ -311,8 +311,23 @@ struct ERDiagramInspector: View {
                 Menu {
                     Button("Open Data in New Tab") { Task { await workspace.openERTable(document, table: table, newTab: true) } }
                     Button("Show Structure") { Task { await workspace.openERTable(document, table: table, structure: true) } }
-                    Button("Edit Structure…") { Task { await workspace.openERStructure(document, action: .edit(table)) } }
-                        .disabled(workspace.erStructureUnavailableReason(document, action: .edit(table)) != nil)
+                    if model.source(table.profileID)?.engine == .duckdb {
+                        let action = ERStructureAction.appendDuckDBColumn(table)
+                        let reason = workspace.erStructureUnavailableReason(document, action: action)
+                        Button("Append Column…") { Task { await workspace.openERStructure(document, action: action) } }
+                            .disabled(reason != nil).help(reason ?? "Review a new nullable column on this table.")
+                        let rename = ERStructureAction.renameDuckDBColumn(table)
+                        let renameReason = workspace.erStructureUnavailableReason(document, action: rename)
+                        Button("Rename Payload Column…") { Task { await workspace.openERStructure(document, action: rename) } }
+                            .disabled(renameReason != nil).help(renameReason ?? "Review a new name for the nullable value column.")
+                        let rebuild = ERStructureAction.rebuildDuckDBTable(table)
+                        let rebuildReason = workspace.erStructureUnavailableReason(document, action: rebuild)
+                        Button("Rebuild Table…") { Task { await workspace.openERStructure(document, action: rebuild) } }
+                            .disabled(rebuildReason != nil).help(rebuildReason ?? "Review rebuilding this table and optionally changing column order.")
+                    } else {
+                        Button("Edit Structure…") { Task { await workspace.openERStructure(document, action: .edit(table)) } }
+                            .disabled(workspace.erStructureUnavailableReason(document, action: .edit(table)) != nil)
+                    }
                     Button("Add Foreign Key…") { Task { await workspace.openERStructure(document, action: .addForeignKey(table)) } }
                         .disabled(workspace.erStructureUnavailableReason(document, action: .addForeignKey(table)) != nil)
                     Divider()

@@ -8,6 +8,14 @@ import (
 	"dbeer/helper/internal/protocol"
 )
 
+func duckDBLocalMonitor(physical adapter.Session) bool {
+	monitor, ok := physical.(interface {
+		adapter.SessionMonitor
+		SupportsDuckDBLocalMonitor() bool
+	})
+	return ok && monitor.SupportsDuckDBLocalMonitor()
+}
+
 func runMonitor(ctx context.Context, physical adapter.Session, command protocol.Command, engine string) protocol.Response {
 	failure := func(category, message string) protocol.Response {
 		response := protocol.ErrorResponse(command, category, message)
@@ -21,7 +29,8 @@ func runMonitor(ctx context.Context, physical adapter.Session, command protocol.
 		return failure("cancelled", "Session monitoring was cancelled before it started.")
 	}
 	monitor, ok := physical.(adapter.SessionMonitor)
-	if !ok || engine != "postgresql" && engine != "mysql" && engine != "mariadb" {
+	if !ok || engine != "postgresql" && engine != "mysql" && engine != "mariadb" &&
+		!(engine == "duckdb" && duckDBLocalMonitor(physical) && command.ValidDuckDBLocalMonitor()) {
 		return failure("capability", "Session monitoring is unavailable for this adapter.")
 	}
 	if physical.TransactionStatus() != "idle" {

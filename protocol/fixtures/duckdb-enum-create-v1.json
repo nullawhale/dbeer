@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "purpose": "duckdbEnumCreate",
+  "capability": "duckdbEnumCreateV1",
+  "target": {
+    "schema": "main",
+    "table": "tickets",
+    "create": true
+  },
+  "draft": {
+    "authoringVersion": 2,
+    "columns": [
+      {
+        "name": "label",
+        "type": {
+          "kind": "text"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "text",
+          "value": "O'Brien"
+        }
+      },
+      {
+        "name": "id",
+        "type": {
+          "kind": "bigint"
+        },
+        "nullable": false,
+        "default": {
+          "kind": "none"
+        }
+      },
+      {
+        "name": "qty",
+        "type": {
+          "kind": "integer"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "none"
+        }
+      }
+    ],
+    "keys": [
+      {
+        "action": "add",
+        "kind": "primary",
+        "name": "PRIMARY",
+        "columns": [
+          "id"
+        ]
+      }
+    ],
+    "duckDBEnum": {
+      "name": "ticket_state",
+      "column": "state",
+      "labels": [
+        "ready",
+        "é",
+        "é",
+        "",
+        "O'Brien",
+        "x'); DROP TABLE tickets; --"
+      ]
+    }
+  },
+  "limit": "Create a named ENUM and a new table in main. The last column is nullable and uses the new type.",
+  "risk": "Create both objects in one DuckDB transaction. Label order determines ENUM comparisons.",
+  "sql": "CREATE TYPE \"reviewed structure\".\"main\".\"ticket_state\" AS ENUM('ready', 'é', 'é', '', 'O''Brien', 'x''); DROP TABLE tickets; --');\nCREATE TABLE \"reviewed structure\".\"main\".\"tickets\" (\"label\" VARCHAR DEFAULT 'O''Brien', \"id\" BIGINT NOT NULL, \"qty\" INTEGER, \"state\" \"reviewed structure\".\"main\".\"ticket_state\", PRIMARY KEY (\"id\"));"
+}

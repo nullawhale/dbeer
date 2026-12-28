@@ -5,20 +5,20 @@ private func validMetadataID(_ value: String) -> Bool {
 }
 
 extension CatalogRequest {
-    var normalizedMetadataSelector: CatalogRequest {
-        var value = self
-        if value.schema == "" { value.schema = nil }
-        if value.object == "" { value.object = nil }
-        if value.objectKind == "" { value.objectKind = nil }
-        if value.identity == "" { value.identity = nil }
-        if value.search == "" { value.search = nil }
-        return value
+    // The helper normalizes missing and empty selector fields to the same
+    // value. Nonempty identifiers and search terms retain their exact bytes.
+    func matchesMetadataSelector(_ other: CatalogRequest) -> Bool {
+        guard kind == other.kind, supportsMetadataPaging, other.supportsMetadataPaging else { return false }
+        return zip([schema, object, objectKind, identity, search],
+                   [other.schema, other.object, other.objectKind, other.identity, other.search])
+            .allSatisfy { a, b in (a ?? "").utf8.elementsEqual((b ?? "").utf8) }
     }
 
     var supportsMetadataPaging: Bool {
         guard ["schemas", "objects", "search", "columns", "foreignKeys", "referencingTables", "keys", "indexes", "constraints", "triggers"].contains(kind),
               page == nil, cursor == nil, sort == nil, filters == nil, filterExpression == nil, typeChange == nil, relationshipScope == nil,
-              duckDBIncomingSourceQueryId == nil,
+              duckDBProfileSample == nil,
+              duckDBSearchSourceQueryId == nil, duckDBIncomingSourceQueryId == nil, duckDBForeignKeyPickerSourceQueryId == nil, duckDBForeignKeyPickerType == nil, duckDBForeignKeyPickerLabel == nil,
               (identity ?? "").isEmpty, !["foreignKeys", "referencingTables"].contains(kind) || identity == nil,
               [schema, object, objectKind, search].allSatisfy({ value in
                   value.map { $0.utf8.count <= 1_024 && !$0.contains("\0") } ?? true
@@ -66,7 +66,7 @@ struct CatalogMetadataPageRequest: Codable, Equatable, Sendable {
               pageSize.map({ (0...1_000).contains($0) }) ?? true,
               cursor.map(validMetadataID) ?? true else { return false }
         for (index, selector) in selectors.enumerated() {
-            if selectors.prefix(index).contains(where: { $0.normalizedMetadataSelector == selector.normalizedMetadataSelector }) {
+            if selectors.prefix(index).contains(where: { $0.matchesMetadataSelector(selector) }) {
                 return false
             }
         }
@@ -209,7 +209,7 @@ struct CatalogMetadataAccumulator {
     private var cursors: Set<String> = []
 
     mutating func append(_ page: CatalogMetadataCollection, selector: CatalogRequest) throws {
-        guard page.valid, page.selector.normalizedMetadataSelector == selector.normalizedMetadataSelector else { throw BackendTransportError(.invalidMessage) }
+        guard page.valid, page.selector.matchesMetadataSelector(selector) else { throw BackendTransportError(.invalidMessage) }
         if let observation {
             guard observation.captureId == page.captureId, observation.observedAt == page.observedAt,
                   observation.columns == page.columns, observation.state == page.state,

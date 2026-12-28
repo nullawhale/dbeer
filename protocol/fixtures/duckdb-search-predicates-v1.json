@@ -1,0 +1,320 @@
+{
+  "version": 6,
+  "capability": "duckdbSearchPredicatesV1",
+  "relationCapability": "duckdbSearchRelationsV1",
+  "relations": {
+    "type": "connect",
+    "requestId": "relations",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {"environment": "unspecified", "readOnly": true},
+      "duckdb": {"path": "/tmp/find-match.duckdb"},
+      "sessionPurpose": "valueSearch",
+      "duckdbSearchMatches": true,
+      "duckdbSearchScalarMatches": true,
+      "duckdbSearchPredicates": true,
+      "duckdbSearchRelations": true
+    }
+  },
+  "view": {
+    "type": "catalog",
+    "requestId": "select-view",
+    "sessionId": "source",
+    "queryId": "selected-view",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "calendar",
+      "objectKind": "view",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {"column": "id", "operator": "eq", "value": "2024-02-29"}
+      }
+    }
+  },
+  "search": {
+    "type": "connect",
+    "requestId": "search",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/find-match.duckdb"
+      },
+      "sessionPurpose": "valueSearch",
+      "duckdbSearchMatches": true,
+      "duckdbSearchScalarMatches": true,
+      "duckdbSearchPredicates": true
+    }
+  },
+  "reopen": {
+    "type": "connect",
+    "requestId": "reopen",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/find-match.duckdb"
+      },
+      "duckdbSearchMatchOpen": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "browse": {
+    "type": "catalog",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "clock_keys",
+      "objectKind": "table",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "id",
+          "operator": "eq",
+          "value": "1969-12-31 23:59:59.999999999"
+        }
+      }
+    }
+  },
+  "observation": {
+    "type": "query.result",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "transactionStatus": "idle",
+    "columns": [
+      {
+        "index": 0,
+        "name": "id",
+        "engine": "duckdb",
+        "nativeType": "TIMESTAMP_NS"
+      }
+    ],
+    "rows": [
+      [
+        "1969-12-31 23:59:59.999999999"
+      ]
+    ],
+    "nativeValues": [
+      [
+        {
+          "kind": "native",
+          "value": "1969-12-31 23:59:59.999999999",
+          "engine": "duckdb",
+          "nativeType": "TIMESTAMP_NS"
+        }
+      ]
+    ],
+    "commandTag": "SELECT",
+    "durationMs": 0,
+    "rowCount": 1,
+    "displayedRowCount": 1,
+    "truncated": false,
+    "duckdbSearchMatch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "interval": {
+    "type": "catalog",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "amounts",
+      "objectKind": "table",
+      "page": 0,
+      "filterExpression": {
+        "kind": "and",
+        "children": [
+          {
+            "kind": "condition",
+            "condition": {
+              "column": "id",
+              "operator": "gte",
+              "value": "-3.50"
+            }
+          },
+          {
+            "kind": "condition",
+            "condition": {
+              "column": "id",
+              "operator": "lte",
+              "value": "1.25"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "prefix": {
+    "type": "catalog",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "labels",
+      "objectKind": "table",
+      "page": 0,
+      "filterExpression": {
+        "kind": "and",
+        "children": [
+          {
+            "kind": "condition",
+            "condition": {
+              "column": "id",
+              "operator": "gte",
+              "value": "a_%"
+            }
+          },
+          {
+            "kind": "condition",
+            "condition": {
+              "column": "id",
+              "operator": "lt",
+              "value": "a_&"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "samples": [
+    {
+      "type": "BOOLEAN",
+      "input": "false",
+      "canonical": "false",
+      "rejected": "0"
+    },
+    {
+      "type": "BOOLEAN",
+      "input": "true",
+      "canonical": "true",
+      "rejected": "TRUE"
+    },
+    {
+      "type": "UTINYINT",
+      "input": "255",
+      "canonical": "255",
+      "rejected": "256"
+    },
+    {
+      "type": "USMALLINT",
+      "input": "65535",
+      "canonical": "65535",
+      "rejected": "-1"
+    },
+    {
+      "type": "UINTEGER",
+      "input": "4294967295",
+      "canonical": "4294967295",
+      "rejected": "4294967296"
+    },
+    {
+      "type": "UBIGINT",
+      "input": "18446744073709551615",
+      "canonical": "18446744073709551615",
+      "rejected": "18446744073709551616"
+    },
+    {
+      "type": "HUGEINT",
+      "input": "-170141183460469231731687303715884105728",
+      "canonical": "-170141183460469231731687303715884105728",
+      "rejected": "-170141183460469231731687303715884105729"
+    },
+    {
+      "type": "HUGEINT",
+      "input": "170141183460469231731687303715884105727",
+      "canonical": "170141183460469231731687303715884105727",
+      "rejected": "170141183460469231731687303715884105728"
+    },
+    {
+      "type": "UHUGEINT",
+      "input": "340282366920938463463374607431768211455",
+      "canonical": "340282366920938463463374607431768211455",
+      "rejected": "340282366920938463463374607431768211456"
+    },
+    {
+      "type": "DATE",
+      "input": "2024-02-29",
+      "canonical": "2024-02-29",
+      "rejected": "2023-02-29"
+    },
+    {
+      "type": "TIME",
+      "input": "23:59:59.123400",
+      "canonical": "23:59:59.1234",
+      "rejected": "23:59:59.1234567"
+    },
+    {
+      "type": "TIME_NS",
+      "input": "00:00:00.000000001",
+      "canonical": "00:00:00.000000001",
+      "rejected": "00:00:00.0000000001"
+    },
+    {
+      "type": "TIMESTAMP_S",
+      "input": "1969-12-31 23:59:59",
+      "canonical": "1969-12-31 23:59:59",
+      "rejected": "1969-12-31 23:59:59.1"
+    },
+    {
+      "type": "TIMESTAMP_MS",
+      "input": "2000-02-29 12:00:00.100",
+      "canonical": "2000-02-29 12:00:00.1",
+      "rejected": "2000-02-29 12:00:00.0001"
+    },
+    {
+      "type": "TIMESTAMP",
+      "input": "2024-02-29 23:59:59.999999",
+      "canonical": "2024-02-29 23:59:59.999999",
+      "rejected": "2024-02-29 23:59:59.999999Z"
+    },
+    {
+      "type": "TIMESTAMP_NS",
+      "input": "1969-12-31 23:59:59.999999999",
+      "canonical": "1969-12-31 23:59:59.999999999",
+      "rejected": "1677-09-21 00:12:43.145224193"
+    },
+    {
+      "type": "TIMESTAMP_NS",
+      "input": "2262-04-11 23:47:16.854775806",
+      "canonical": "2262-04-11 23:47:16.854775806",
+      "rejected": "2262-04-11 23:47:16.854775807"
+    }
+  ]
+}

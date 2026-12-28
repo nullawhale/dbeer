@@ -149,6 +149,7 @@ final class SQLDocument: ObservableObject, Identifiable {
     var stopRequested = false
     @Published var table: TableReference?
     @Published var tableNeedsExplicitLoad = false
+    var observedTableRevision: UInt64 = 0
     @Published var page = 0
     @Published var tableCursor: String?
     @Published var tableNextCursor: String?
@@ -481,6 +482,7 @@ final class ApplicationWorkspace: ObservableObject {
     @Published private var completionCatalog = SQLCompletionCatalog()
     @Published var inspection: CatalogInspection?
     @Published var structureEditor: TableStructureEditorModel?
+    @Published var duckDBTuningProposal: DuckDBTuningProposal?
     @Published var physicalStructure: PhysicalStructureModel?
     @Published private(set) var physicalStructureReports: [PhysicalStructureOutcomeRecord] = []
     @Published var migrationComposer: MigrationComposerModel?
@@ -508,6 +510,7 @@ final class ApplicationWorkspace: ObservableObject {
     @Published var historyEnabled = true { didSet { scheduleSave() } }
     @Published var isHistoryPresented = false
     @Published var schemaComparison: SchemaComparisonModel?
+    @Published var pendingDuckDBTable: DuckDBComparedTable?
     @Published var schemaBundle: SchemaBundleModel?
     @Published var isLogicalRelationshipsPresented = false
     @Published var logicalRelationshipEditor: LogicalRelationshipEditorModel? {
@@ -1047,12 +1050,22 @@ final class ApplicationWorkspace: ObservableObject {
         }, openPlan: { [weak self] sql, target in
             guard let self, self.openSynchronizationPlan(sql, target: target) else { return false }
             self.dismissDataComparison(); return true
-        }, validatePlanTarget: { [weak self] target in self?.synchronizationTargetMatches(target) == true })
+        }, validatePlanTarget: { [weak self] target in
+            guard let self, self.shutdownTask == nil, !self.isClosing else { return false }
+            return self.synchronizationTargetMatches(target)
+        }, confirmDuckDBSync: { [weak self] target, preview in
+            guard let self, self.shutdownTask == nil, !self.isClosing,
+                  DuckDBTransferTargetAdmission.allows(target.settings(password: "")) else { return false }
+            return await self.confirmStandaloneOperation(target, preview: preview)
+        }, changedDuckDB: { [weak self] target in
+            guard let self else { return }
+            for document in self.documents where document.profileID == target.id { document.markQueryResultStale() }
+        })
     }
 
     func showDataTransfer(_ profile: SavedConnection, mode: String = "csv", schema: String? = nil, table: String? = nil) {
         let duckDBSource = mode == "table" && DuckDBTransferSourceAdmission.allows(profile.settings(password: ""))
-        let duckDBTarget = mode == "csv" && DuckDBTransferTargetAdmission.allows(profile.settings(password: ""))
+        let duckDBTarget = (mode == "csv" || mode == "parquet") && DuckDBTransferTargetAdmission.allows(profile.settings(password: ""))
         guard canManageWorkspace, dataTransfer == nil, databaseTools == nil, tableImporter == nil,
               structureEditor == nil, migrationComposer == nil, physicalStructure == nil,
               duckDBSource || duckDBTarget || [.postgresql, .mysql, .mariadb].contains(profile.engine) else { return }
@@ -1063,8 +1076,20 @@ final class ApplicationWorkspace: ObservableObject {
         }, current: { [weak self] profile in
             guard let self, self.shutdownTask == nil else { return false }
             return ExplainProfileBinding(profile)?.matches(self.library.savedConnections.first { $0.id == profile.id }) == true
+        }, pairAvailable: { [weak self] source, target in
+            self?.availableDuckDBTransferPair(source: source, target: target) == true
         }, authorize: { [weak self] target, review in
             guard let self, self.shutdownTask == nil, review.state == "ready", !target.policy.readOnly else { return false }
+            if let destination = review.duckDBAppend {
+                guard target.engine == .duckdb, review.valid, let columns = review.columns else { return false }
+                let mapping = columns.enumerated().map { index, column in
+                    "Field \(column.sourceIndex + 1) → \(column.name) · \(destination.nativeTypes[index])" +
+                        (column.nullable ? " NULL" : " NOT NULL")
+                }.joined(separator: "\n")
+                let counts = "Append \(review.rowsRead) rows to the existing table with \(destination.rows) rows?"
+                return await self.confirmStandaloneOperation(target, preview:
+                    [counts, destination.statement, mapping, review.notices.joined(separator: "\n")].joined(separator: "\n\n"))
+            }
             return await self.confirmStandaloneOperation(target,
                 preview: "Reviewed rows: \(review.rowsRead)\n\n" + review.notices.joined(separator: "\n") + "\n\n" + (review.sql ?? ""))
         }, cancelPreparation: { profile, attempt in
@@ -1169,7 +1194,53 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     func canShowSessionMonitor(_ profile: SavedConnection) -> Bool {
-        canManageWorkspace && [.postgresql, .mysql, .mariadb].contains(profile.engine)
+        canManageWorkspace && ([.postgresql, .mysql, .mariadb].contains(profile.engine) || hasDuckDBMonitorOwner(profile))
+    }
+
+    private func hasDuckDBMonitorOwner(_ profile: SavedConnection) -> Bool {
+        guard profile.engine == .duckdb, !helperFailed, shutdownTask == nil, !disconnectingProfiles.contains(profile.id),
+              let service = services[profile.id], service.engine == .duckdb, service.connectionState == .connected,
+              service.sessionId != nil, let file = profile.duckdb, let connected = service.duckdb,
+              connected.path.utf8.elementsEqual(file.path.utf8), connected.reviewedWrites == file.reviewedWrites else { return false }
+        return service.permitsOperation("session.monitor", legacyAllowed: service.capabilities.contains(DuckDBLocalMonitor.capability))
+    }
+
+    // Borrow the catalog owner. The helper samples its live embedded instance
+    // on an isolated read connection without opening the file by name again.
+    func makeDuckDBLocalMonitor(_ profile: SavedConnection) -> SessionMonitorModel? {
+        guard canShowSessionMonitor(profile), profile.engine == .duckdb, let client = helper,
+              let binding = SessionMonitorProfileBinding(profile), binding.matches(in: library.savedConnections),
+              let runtime = services[profile.id], let owner = runtime.sessionId else { return nil }
+        let current: @MainActor () -> Bool = { [weak self, weak runtime] in
+            guard let self, let runtime else { return false }
+            return self.helper === client && self.services[profile.id] === runtime && runtime.sessionId == owner &&
+                self.hasDuckDBMonitorOwner(profile) && binding.matches(in: self.library.savedConnections)
+        }
+        return SessionMonitorModel(profile: profile, connect: {
+            guard current() else { throw CancellationError() }
+            return owner
+        }, send: { [weak self] command in
+            guard command.sessionId == owner else { throw BackendRequestError.invalidCommand }
+            if command.type == "cancel" { return try await client.request(command) }
+            guard let self, command.type == "monitor.snapshot", current() else { throw CancellationError() }
+            // Serialize snapshots with metadata paging. Cancelling a queued
+            // refresh never cancels a metadata request that precedes it.
+            let previous = self.catalogRequests[profile.id]?.task
+            let id = UUID()
+            let task = Task { @MainActor in
+                if let previous { _ = try? await previous.value }
+                try Task.checkCancellation()
+                guard current() else { throw CancellationError() }
+                return try await client.request(command)
+            }
+            self.catalogRequests[profile.id] = (id, task)
+            defer {
+                if self.catalogRequests[profile.id]?.id == id { self.catalogRequests[profile.id] = nil }
+            }
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
+        }, bindingIsCurrent: current)
     }
 
     func showSessionMonitor(_ profile: SavedConnection) {
@@ -1183,7 +1254,8 @@ final class ApplicationWorkspace: ObservableObject {
         guard sessionMonitorPresentation.isCurrent(intent), shutdownTask == nil,
               canShowSessionMonitor(profile), binding.matches(in: library.savedConnections) else { return }
         if let existing = sessionMonitorWindow {
-            if SessionMonitorProfileBinding(existing.model.profile)?.matches(profile) == true, !existing.model.isClosing {
+            if SessionMonitorProfileBinding(existing.model.profile)?.matches(profile) == true,
+               existing.model.hasCurrentBinding, !existing.model.isClosing {
                 existing.showWindow(nil)
                 existing.window?.makeKeyAndOrderFront(nil)
                 return
@@ -1192,6 +1264,17 @@ final class ApplicationWorkspace: ObservableObject {
         }
         guard sessionMonitorPresentation.isCurrent(intent), shutdownTask == nil,
               canShowSessionMonitor(profile), binding.matches(in: library.savedConnections) else { return }
+        let model: SessionMonitorModel
+        if profile.engine == .duckdb {
+            guard let local = makeDuckDBLocalMonitor(profile) else { return }
+            model = local
+        } else {
+            model = makeServerSessionMonitor(profile, binding: binding)
+        }
+        displaySessionMonitor(model, binding: binding)
+    }
+
+    private func makeServerSessionMonitor(_ profile: SavedConnection, binding: SessionMonitorProfileBinding) -> SessionMonitorModel {
         let store = credentialStore
         let attempt = UUID()
         let reviewID = "monitor:\(attempt.uuidString)"
@@ -1200,7 +1283,7 @@ final class ApplicationWorkspace: ObservableObject {
             return self.shutdownTask == nil && binding.matches(in: self.library.savedConnections)
         }
         let lease = SessionMonitorClientLease()
-        let model = SessionMonitorModel(profile: profile, connect: { [weak self] in
+        return SessionMonitorModel(profile: profile, connect: { [weak self] in
             guard let self, current() else { throw CancellationError() }
             var settings = try await DataComparisonCredentials.settings(profile, store: store, attempt: attempt)
             guard current() else { throw CancellationError() }
@@ -1227,6 +1310,9 @@ final class ApplicationWorkspace: ObservableObject {
             SSHConnectionReview.cancel(profileId: reviewID)
             SSHConnectionReview.cancel(profileId: DataComparisonCredentials.promptID(profile.id, attempt))
         })
+    }
+
+    private func displaySessionMonitor(_ model: SessionMonitorModel, binding: SessionMonitorProfileBinding) {
         let controller = SessionMonitorWindowController(model: model, appearance: appearance, evidenceModel: savedEvidence, saveEvidence: { [weak self, weak model] in
             guard let self, let model, self.canManageWorkspace else { return }
             self.saveDiagnosticEvidence(model)
@@ -1293,6 +1379,12 @@ final class ApplicationWorkspace: ObservableObject {
             guard let self, self.openSynchronizationPlan(sql, target: target) else { return false }
             self.dismissSchemaComparison(); return true
         }, validatePlanTarget: { [weak self] target in self?.synchronizationTargetMatches(target) == true },
+        prepareTable: { [weak self] table in
+            guard let self, self.canManageWorkspace, self.schemaComparison != nil,
+                  self.schemaComparisonBindingsAreCurrent([table.source, table.target].compactMap { $0 }) else { return false }
+            self.pendingDuckDBTable = table
+            return true
+        },
         resolveOwned: { [weak self] profile, attempt in
             guard let self, self.schemaComparisonBindingsAreCurrent([profile]) else { throw CancellationError() }
             return try await self.readonlyOperationSettings(profile, attempt: attempt)
@@ -1312,7 +1404,8 @@ final class ApplicationWorkspace: ObservableObject {
 
     @discardableResult
     func openSynchronizationPlan(_ sql: String, target: SavedConnection) -> Bool {
-        guard shutdownTask == nil, !isClosing, [.postgresql, .mysql, .mariadb, .sqlite].contains(target.engine),
+        guard shutdownTask == nil, !isClosing, [.postgresql, .mysql, .mariadb, .sqlite].contains(target.engine) ||
+              DuckDBSchemaComparisonAdmission.ordinary(target.settings(password: "")),
               !sql.isEmpty, sql.utf8.count <= SynchronizationSQLPlan.maximumBytes + 1_048_576,
               synchronizationTargetMatches(target) else { return false }
         let document = newDocument(profileID: target.id, text: sql)
@@ -1596,6 +1689,9 @@ final class ApplicationWorkspace: ObservableObject {
         if schemaComparison?.boundProfileIDs.contains(id) == true {
             let model = schemaComparison; schemaComparison = nil; await model?.close()
         }
+        if let monitor = sessionMonitorWindow?.model, monitor.profile.engine == .duckdb, monitor.profile.id == id {
+            await closeSessionMonitor(expectedID: monitor.id)
+        }
         await closeDatabaseValueSearch(profileID: id)
         await closeGridProfileServers(profileID: id)
         await closeERDiagramExports(profileID: id)
@@ -1816,6 +1912,23 @@ final class ApplicationWorkspace: ObservableObject {
 
     func reloadTableAfterDiscard(_ document: SQLDocument) async { await execute(document, statements: []) }
 
+    func continueDuckDBTable(_ document: SQLDocument, session: String, cursor: String) async {
+        guard let runtime = document.runtime, runtime.engine == .duckdb, runtime.policy.readOnly,
+              runtime.sessionId == session, runtime.connectionState == .connected,
+              runtime.capabilities.contains(DuckDBCatalogAdmission.cursorCapability),
+              document.tableResult?.sessionId == session, let query = document.tableResult?.queryId,
+              document.tableResult?.nextCursor == cursor, document.tableNextCursor == cursor,
+              document.grid?.duckDBBrowseSessionID == session, document.grid?.resultIsStale == false,
+              !document.hasPendingBrowseChanges, document.grid?.pendingCount == 0,
+              document.tableLoadedConfiguration == document.browseConfiguration else { return }
+        let page = document.page
+        document.page += 1
+        document.tableNextCursor = nil
+        await execute(document, statements: [], retainedTableSession: session,
+                      retainedTableColumns: document.tableColumns, duckDBCursor: cursor)
+        if document.runtime === runtime, document.tableResult?.queryId == query { document.page = page }
+    }
+
     func runScript(_ document: SQLDocument) async {
         guard let fragment = executionFragment(document, script: true) else { return }
         await runResolved(document, fragment: fragment, script: true)
@@ -1839,7 +1952,10 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     private func requestQueryParameters(_ definitions: [SQLParameterDefinition], document: SQLDocument,
-                                        profile: SavedConnection) async -> [QueryParameterBinding]? {
+                                        profile: SavedConnection) async throws -> [QueryParameterBinding]? {
+        guard profile.engine == .duckdb || !definitions.contains(where: { $0.type.requiresDuckDB }) else {
+            throw ExecutionPolicyError(message: "Select a DuckDB connection to use DuckDB-specific query parameters.")
+        }
         if let queryParameterDecision { return await queryParameterDecision(definitions, profile) }
         guard pendingQueryParameterPrompt == nil, presentationWindow != nil else { return nil }
         return await withCheckedContinuation { continuation in
@@ -1900,7 +2016,8 @@ final class ApplicationWorkspace: ObservableObject {
 
     private func execute(_ document: SQLDocument, statements: [SQLStatement], export: ExportRequest? = nil,
                          isScript: Bool = false, sourceSQL: String? = nil, forNavigating: Bool = false,
-                         retainedTableSession: String? = nil, retainedTableColumns: [[String: String]]? = nil) async {
+                         retainedTableSession: String? = nil, retainedTableColumns: [[String: String]]? = nil,
+                         duckDBCursor: String? = nil) async {
         guard canStartOperation(document, forNavigating: forNavigating), !document.isRunning else { return }
         guard pendingQueryParameterPrompt == nil, pendingExplainOptionsPrompt == nil else {
             document.localError = "Finish or cancel the current parameter entry before running another query."
@@ -1938,6 +2055,7 @@ final class ApplicationWorkspace: ObservableObject {
         document.clearExecutionSuccess()
         let executionRevision = document.executionRevision
         let previousGrid = document.table == nil ? nil : document.grid
+        let observedTableRevision = document.observedTableRevision
         previousGrid?.isReloading = true
         document.isRunning = true
         document.stopRequested = false
@@ -1965,7 +2083,7 @@ final class ApplicationWorkspace: ObservableObject {
                         throw ExecutionPolicyError(message: "DuckDB query parameters require one read on a read-only connection.")
                     }
                 }
-                guard let values = await requestQueryParameters(definitions, document: document, profile: profile) else { return }
+                guard let values = try await requestQueryParameters(definitions, document: document, profile: profile) else { return }
                 try QueryParameterBinding.validate(values)
                 guard values.map({ SQLParameterDefinition(name: $0.name, type: $0.type) }) == definitions else {
                     throw ExecutionPolicyError(message: "The query parameter definitions changed. Review them and run again.")
@@ -2083,9 +2201,14 @@ final class ApplicationWorkspace: ObservableObject {
                 let historyProfile = SQLHistoryProfile(profile, currentKeyspace: runtime.currentKeyspace)
                 let configuration = document.browseConfiguration
                 if runtime.engine == .duckdb {
+                    guard document.observedTableRevision == observedTableRevision else { return }
+                    let exact = DuckDBCatalogAdmission.supportsExact(runtime.capabilities)
+                    let validFilters = exact
+                        ? DuckDBCatalogAdmission.filtersMatchColumns(configuration.filterExpression, columns: metadata, extended: true)
+                        : DuckDBSearchPredicates.accepts(configuration.filterExpression, columns: metadata,
+                            enabled: runtime.capabilities.contains(DuckDBSearchPredicates.capability), intervals: false)
                     guard DuckDBCatalogAdmission.allowsConfiguration(configuration, tableKind: table.kind, capabilities: runtime.capabilities),
-                          DuckDBCatalogAdmission.filtersMatchColumns(configuration.filterExpression, columns: metadata),
-                          DuckDBCatalogAdmission.sortsMatchColumns(configuration.sort, table: table, columns: metadata) else {
+                          validFilters, DuckDBCatalogAdmission.sortsMatchColumns(configuration.sort, table: table, columns: metadata, extended: exact) else {
                         document.localError = "Choose supported DuckDB filter and sorting columns. Custom sorting requires a primary key."
                         return
                     }
@@ -2105,10 +2228,11 @@ final class ApplicationWorkspace: ObservableObject {
                     return
                 }
                 let completion = await runtime.run(catalog: CatalogRequest(kind: "browse", schema: table.schema,
-                    object: table.name, objectKind: table.kind, page: runtime.usesCursorPagination ? 0 : document.page,
-                    cursor: runtime.usesCursorPagination ? document.tableCursor : nil, sort: configuration.sort,
+                    object: table.name, objectKind: table.kind, page: runtime.usesCursorPagination || duckDBCursor != nil ? 0 : document.page,
+                    cursor: runtime.usesCursorPagination ? document.tableCursor : duckDBCursor, sort: configuration.sort,
                     filters: supportsTree ? nil : configuration.filterExpression?.flattenedConjunction,
                     filterExpression: supportsTree ? configuration.filterExpression : nil, relationshipScope: configuration.relationshipScope))
+                guard document.observedTableRevision == observedTableRevision else { return }
                 if runtime.queryFailure == nil, let result = runtime.result {
                     if runtime.engine == .duckdb, retainedTableSession == nil, previousGrid?.duckDBBrowseSessionID != result.sessionId {
                         document.tableBackHistory = []
@@ -2125,21 +2249,33 @@ final class ApplicationWorkspace: ObservableObject {
                     }
                     document.tableColumns = metadata
                     document.tableNextCursor = result.nextCursor
-                    let grid = GridDraft(reference: table, result: result, metadata: metadata)
+                    let grid = GridDraft(reference: table, result: result, metadata: metadata,
+                        supportsDuckDBTypedRows: runtime.supportsDuckDBReviewedTypedRows,
+                        supportsDuckDBScalarRows: runtime.supportsDuckDBReviewedScalarRows,
+                        supportsDuckDBTableRows: runtime.supportsDuckDBReviewedTableRows)
                     grid.policyReadOnly = runtime.policy.readOnly
                     grid.supportsEditing = runtime.supportsGridEditing
                     grid.supportsDuckDBReviewedRows = runtime.supportsDuckDBReviewedRows
                     document.attachGrid(grid)
                     document.tableNeedsExplicitLoad = false
-                    if retainedTableSession == nil { await loadForeignKeys(document, forNavigating: forNavigating) }
+                    if retainedTableSession == nil || duckDBCursor != nil { await loadForeignKeys(document, forNavigating: forNavigating) }
                 } else {
                     document.tableFailure = runtime.queryFailure
                     if runtime.queryFailure?.category == "cursor" { document.resetTablePaging() }
                 }
             } else {
                 guard let sessionID = runtime.sessionId else { return }
+                if profile.engine == .duckdb, runtime.operationSupport != nil,
+                   !runtime.permitsOperation("execute", legacyAllowed: runtime.capabilities.contains("execute")) {
+                    throw ExecutionPolicyError(message: runtime.operationSupport?.availability("execute")?.reason ?? "SQL execution is unavailable on this connection.")
+                }
                 if let export, profile.engine == .duckdb, !(await client.supportsDuckDBRunToFile(sessionId: sessionID, format: export.format)) {
                     throw ExecutionPolicyError(message: "Run to File requires an ordinary DuckDB read-only session with the matching helper. SQL was not executed.")
+                }
+                if parameters != nil, profile.engine == .duckdb,
+                   !runtime.permitsOperation(DuckDBQueryParameters.queryCapability, legacyAllowed: runtime.capabilities.contains(DuckDBQueryParameters.queryCapability)) {
+                    throw ExecutionPolicyError(message: runtime.operationSupport?.availability(DuckDBQueryParameters.queryCapability)?.reason ??
+                        "This DuckDB connection does not support named parameters.")
                 }
                 if parameters != nil, !runtime.capabilities.contains("queryParametersV1") {
                     throw ExecutionPolicyError(message: "This connection does not support query parameters. Reconnect with the matching app and helper.")
@@ -2148,7 +2284,7 @@ final class ApplicationWorkspace: ObservableObject {
                     guard let sql = statements.first?.sql, DuckDBQueryParameters.preparedSQL(sql, parameters) != nil else {
                         throw ExecutionPolicyError(message: "Check the named DuckDB parameters and keep decimal definitions within 38 digits.")
                     }
-                    guard await client.supportsDuckDBQueryParameters(sessionId: sessionID), runtime.sessionId == sessionID else {
+                    guard await client.supportsDuckDBQueryParameters(sessionId: sessionID, parameters: parameters), runtime.sessionId == sessionID else {
                         throw BackendRequestError.unsupportedQueryParameters
                     }
                 }
@@ -2296,19 +2432,21 @@ final class ApplicationWorkspace: ObservableObject {
               runtime.activeConnectionId == profile.id, runtime.sessionId != nil, runtime.transactionStatus == .idle,
               runtime.capabilities.contains(DuckDBExplainAdmission.workingCopyCapability),
               !editorState.hasMultipleSelections(for: document.id),
-              (sqlLibraryExecutionBinding(document)?.parameters ?? []).isEmpty,
               fragment.diagnostic == nil, fragment.kind != .script, fragment.statements.count == 1 else { return false }
-        guard let statement = DuckDBExplainAdmission.workingCopyStatement(fragment.statements[0].sql) else { return false }
-        return DuckDBExplainAdmission.canUseWorkingCopy(statement, capabilities: Set(runtime.capabilities))
+        let definitions = sqlLibraryExecutionBinding(document)?.parameters ?? []
+        let placeholders = definitions.isEmpty ? nil : definitions.map { QueryParameterBinding(name: $0.name, type: $0.type, value: nil) }
+        guard let statement = DuckDBExplainAdmission.workingCopyStatement(fragment.statements[0].sql, parameters: placeholders) else { return false }
+        return DuckDBExplainAdmission.canUseWorkingCopy(statement, capabilities: Set(runtime.capabilities), parameters: placeholders)
     }
 
-    func canExplainDuckDBRaw(_ document: SQLDocument, fragment: SQLExecutionFragment, mode: ExplainMode) -> Bool {
+    func canExplainDuckDBRaw(_ document: SQLDocument, fragment: SQLExecutionFragment, mode: ExplainMode,
+                            format: DuckDBRawExplainFormat) -> Bool {
         guard !editorState.hasMultipleSelections(for: document.id), document.isSQLDocument,
               let profile = library.savedConnections.first(where: { $0.id == document.profileID }),
               profile.engine == .duckdb, profile.policy.readOnly, profile.duckdb?.reviewedWrites != true,
               let runtime = document.runtime, runtime.connectionState == .connected,
               runtime.activeConnectionId == profile.id, runtime.sessionId != nil, runtime.transactionStatus == .idle,
-              runtime.capabilities.contains(DuckDBExplainAdmission.rawFormatsCapability) else { return false }
+              DuckDBExplainAdmission.canUseRawFormat(format, capabilities: Set(runtime.capabilities)) else { return false }
         return (try? ExplainPlanModel.request(fragment: fragment, mode: mode, engine: .duckdb)) != nil
     }
 
@@ -2321,12 +2459,12 @@ final class ApplicationWorkspace: ObservableObject {
               let profile = library.savedConnections.first(where: { $0.id == profileID }) else { return }
         do {
             if let duckDBFormat {
-                guard !workingCopy, canExplainDuckDBRaw(document, fragment: fragment, mode: mode) else {
+                guard !workingCopy, canExplainDuckDBRaw(document, fragment: fragment, mode: mode, format: duckDBFormat) else {
                     throw ExecutionPolicyError(message: "The selected DuckDB \(duckDBFormat.label) format requires one read statement on the original idle owner.")
                 }
             } else if workingCopy {
                 guard canExplainOnDuckDBWorkingCopy(document, fragment: fragment) else {
-                    throw ExecutionPolicyError(message: "Working-copy Explain needs the original idle read-only DuckDB tab and one supported parameterless statement.")
+                    throw ExecutionPolicyError(message: "Working-copy Explain needs the original idle read-only DuckDB tab and one supported DML statement.")
                 }
             } else {
                 _ = try ExplainPlanModel.request(fragment: fragment, mode: mode, engine: profile.engine)
@@ -2356,24 +2494,28 @@ final class ApplicationWorkspace: ObservableObject {
               choice.profile.supportsExplain(draft.mode),
               pendingQueryParameterPrompt == nil, pendingExplainOptionsPrompt == nil else { return }
         if choice.profile.engine == .duckdb {
-            guard planKind == nil, statements.count == 1, let statement = statements.first,
-                  statement.action == .plan else {
-                throw ExecutionPolicyError(message: "DuckDB Explain accepts one read statement.")
+            guard planKind == nil, (1...256).contains(statements.count),
+                  statements.allSatisfy({ $0.action == .plan && $0.matches(draft.sourceText) }),
+                  zip(statements, statements.dropFirst()).allSatisfy({ NSMaxRange($0.0.range) <= $0.1.range.location }),
+                  statements.count == 1 || !workingCopy && duckDBFormat == nil else {
+                throw ExecutionPolicyError(message: "Choose separate DuckDB reads in document order. Setup and write operations require a separate action.")
             }
-            let fragment = SQLExecutionFragment(kind: .statement, sourceSQL: statement.sql, range: statement.range,
-                statements: [.init(sql: statement.sql, range: statement.range)], diagnostic: nil, firstLine: statement.line, lastLine: statement.line)
-            if duckDBFormat != nil {
-                guard !workingCopy, choice.documentID == source.id, choice.sessionID == source.runtime?.sessionId,
-                      canExplainDuckDBRaw(source, fragment: fragment, mode: draft.mode) else {
-                    throw ExecutionPolicyError(message: "The original DuckDB raw-plan owner or selected statement changed.")
+            for statement in statements {
+                let fragment = SQLExecutionFragment(kind: .statement, sourceSQL: statement.sql, range: statement.range,
+                    statements: [.init(sql: statement.sql, range: statement.range)], diagnostic: nil, firstLine: statement.line, lastLine: statement.line)
+                if let duckDBFormat {
+                    guard !workingCopy, choice.documentID == source.id, choice.sessionID == source.runtime?.sessionId,
+                          canExplainDuckDBRaw(source, fragment: fragment, mode: draft.mode, format: duckDBFormat) else {
+                        throw ExecutionPolicyError(message: "The original DuckDB raw-plan owner or selected statement changed.")
+                    }
+                } else if workingCopy {
+                    guard choice.documentID == source.id, choice.sessionID == source.runtime?.sessionId,
+                          canExplainOnDuckDBWorkingCopy(source, fragment: fragment) else {
+                        throw ExecutionPolicyError(message: "The working-copy Explain owner or selected statement changed.")
+                    }
+                } else {
+                    _ = try ExplainPlanModel.request(fragment: fragment, mode: draft.mode, engine: .duckdb)
                 }
-            } else if workingCopy {
-                guard choice.documentID == source.id, choice.sessionID == source.runtime?.sessionId,
-                      canExplainOnDuckDBWorkingCopy(source, fragment: fragment) else {
-                    throw ExecutionPolicyError(message: "The working-copy Explain owner or selected statement changed.")
-                }
-            } else {
-                _ = try ExplainPlanModel.request(fragment: fragment, mode: draft.mode, engine: .duckdb)
             }
         }
         if choice.profile.engine.hasEngineDiagnostics {
@@ -2432,7 +2574,7 @@ final class ApplicationWorkspace: ObservableObject {
             }
         }
         func targetValid() -> Bool {
-            sourceValid() && canStartOperation(target) && !target.stopRequested && target.profileID == choice.profile.id &&
+            (choice.profile.engine != .duckdb || !Task.isCancelled) && sourceValid() && canStartOperation(target) && !target.stopRequested && target.profileID == choice.profile.id &&
                 target.runtime === expectedRuntime && target.runtime?.sessionId == expectedSessionID &&
                 target.runtime?.transactionStatus == expectedTransaction && !target.queryResultSelectionLocked && (target.runtime?.connectionState != .connected ||
                     target.runtime.map { choice.binding.matchesRuntime($0) } == true)
@@ -2440,7 +2582,7 @@ final class ApplicationWorkspace: ObservableObject {
         do {
             let parameters: [QueryParameterBinding]?
             if !draft.definitions.isEmpty {
-                guard let values = await requestQueryParameters(draft.definitions, document: source, profile: choice.profile) else { return }
+                guard let values = try await requestQueryParameters(draft.definitions, document: source, profile: choice.profile) else { return }
                 try QueryParameterBinding.validate(values)
                 guard values.map({ SQLParameterDefinition(name: $0.name, type: $0.type) }) == draft.definitions else {
                     throw ExecutionPolicyError(message: "The query parameter definitions changed. Review them and run again.")
@@ -2473,27 +2615,39 @@ final class ApplicationWorkspace: ObservableObject {
             let helperSupportsExplainParameters = await client.supportsExplainParameters()
             let helperSupportsEngineDiagnostics = await client.supportsEngineDiagnostics()
             let duckDBOwner = choice.profile.engine == .duckdb
+            var duckDBBindings: [[QueryParameterBinding]?] = []
             if duckDBOwner {
                 guard runtime.policy.readOnly, runtime.transactionStatus == .idle,
                       await client.supportsDuckDBExplain(sessionId: sessionID), targetValid() else {
                     throw ExecutionPolicyError(message: "DuckDB Explain is unavailable for this read-only owner.")
                 }
-                if duckDBFormat != nil {
-                    guard await client.supportsDuckDBRawExplain(sessionId: sessionID), targetValid() else {
+                if let duckDBFormat {
+                    guard await client.supportsDuckDBRawExplain(sessionId: sessionID, format: duckDBFormat), targetValid() else {
                         throw ExecutionPolicyError(message: "The selected native raw format is unavailable for this DuckDB owner.")
                     }
                 } else if workingCopy {
-                    guard let sql = statements.first?.sql, let statement = DuckDBExplainAdmission.workingCopyStatement(sql),
-                          await client.supportsDuckDBWorkingCopyExplain(sessionId: sessionID, statement: statement), targetValid() else {
+                    guard let sql = statements.first?.sql, let statement = DuckDBExplainAdmission.workingCopyStatement(sql, parameters: parameters),
+                          await client.supportsDuckDBWorkingCopyExplain(sessionId: sessionID, statement: statement, parameters: parameters),
+                          targetValid() else {
                         throw ExecutionPolicyError(message: "Working-copy Explain is unavailable for this DuckDB owner.")
                     }
                 }
                 if let parameters {
-                    guard let sql = statements.first?.sql, DuckDBQueryParameters.preparedSQL(sql, parameters) != nil else {
-                        throw ExecutionPolicyError(message: "Check the named DuckDB parameters and keep decimal definitions within 38 digits.")
+                    for statement in statements {
+                        guard let referenced = DuckDBQueryParameters.selectedBindings(statement.sql, parameters) else {
+                            throw ExecutionPolicyError(message: "Check the named DuckDB parameters and keep decimal definitions within 38 digits.")
+                        }
+                        duckDBBindings.append(draft.statements.count == 1 ? parameters : referenced.isEmpty ? nil : referenced)
                     }
-                    guard await client.supportsDuckDBExplainParameters(sessionId: sessionID), targetValid() else {
+                    guard await client.supportsDuckDBExplainParameters(sessionId: sessionID, parameters: parameters), targetValid() else {
                         throw ExecutionPolicyError(message: "This helper does not support parameterized DuckDB Explain for this connection.")
+                    }
+                }
+                if statements.count > 1 {
+                    guard runtime.capabilities.contains(DuckDBOperationSupport.capability),
+                          runtime.operationSupport?.availability("explain.selection")?.state == .available else {
+                        throw ExecutionPolicyError(message: runtime.operationSupport?.availability("explain.selection")?.reason ??
+                            "This DuckDB connection supports one Explain statement at a time. Select a single read.")
                     }
                 }
             }
@@ -2543,7 +2697,8 @@ final class ApplicationWorkspace: ObservableObject {
                         rangeLength: statement.range.length, profileId: choice.profile.id.uuidString,
                         sessionId: sessionID, transactionStatus: transaction.rawValue)
                 }
-                var request = ExplainRequest(sql: statement.sql, mode: draft.mode, parameters: parameters, planKind: planKind,
+                let planParameters = duckDBBindings.isEmpty ? parameters : duckDBBindings[index]
+                var request = ExplainRequest(sql: statement.sql, mode: draft.mode, parameters: planParameters, planKind: planKind,
                     duckDBWorkingCopy: workingCopy ? true : nil, duckDBFormat: duckDBFormat)
                 if statement.action == .plan {
                     let helperSupportsOptions = await client.supportsExplainOptions()
@@ -3829,12 +3984,27 @@ final class ApplicationWorkspace: ObservableObject {
     func completionContext(profileID: UUID?, keyspace: String? = nil) -> SQLCompletionContext {
         var context = completionCatalog.context(profileID: profileID)
         let profile = library.savedConnections.first { $0.id == profileID }
+        if let profile, profile.engine == .duckdb {
+            guard let current = erConnectedProfileContext(profile.id),
+                  completionCatalog.duckDBOwner(profile.id) == current,
+                  services[profile.id]?.capabilities.contains(DuckDBCatalogAdmission.completionCapability) == true else {
+                return SQLCompletionContext(profileID: profile.id, catalog: [])
+            }
+        }
         context.keyspace = keyspace ?? (profile?.engine == .cassandra ? profile?.database : nil)
         let service = profileID.flatMap { services[$0] }
         return logicalCompletionContext(context, profile: profile, capabilities: service?.capabilities ?? [], connected: service?.connectionState == .connected)
     }
 
     func completionContext(document: SQLDocument) -> SQLCompletionContext {
+        if let id = document.profileID, let profile = library.savedConnections.first(where: { $0.id == id }),
+           profile.engine == .duckdb, let tab = document.runtime {
+            guard document.isSQLDocument, tab.connectionState == .connected, tab.activeConnectionId == id,
+                  tab.transactionStatus == .idle, tab.capabilities.contains(DuckDBCatalogAdmission.completionCapability),
+                  ExplainProfileBinding(profile)?.matchesRuntime(tab) == true else {
+                return SQLCompletionContext(profileID: id, catalog: [])
+            }
+        }
         guard let profileID = document.profileID,
               let profile = library.savedConnections.first(where: { $0.id == profileID }),
               profile.engine == .sqlite, document.isSQLDocument else {
@@ -3909,8 +4079,12 @@ final class ApplicationWorkspace: ObservableObject {
     }
 
     func recordMigrationOutcome(_ profileID: UUID, report: MigrationExecutionDocument) {
-        if let index = migrationOutcomeReports.firstIndex(where: { $0.report.id == report.id }) { migrationOutcomeReports[index].report = report }
-        else { migrationOutcomeReports.append(.init(profileID: profileID, report: report)) }
+        if let index = migrationOutcomeReports.firstIndex(where: { $0.profileID == profileID && $0.report.id == report.id }) {
+            let previous = migrationOutcomeReports[index].report
+            guard previous.duckDBOwner == report.duckDBOwner,
+                  StructureTarget.intentBytes(previous.plan) == StructureTarget.intentBytes(report.plan) else { return }
+            migrationOutcomeReports[index].report = report
+        } else { migrationOutcomeReports.append(.init(profileID: profileID, report: report)) }
         for document in documents where document.profileID == profileID { document.markQueryResultStale() }
         schemaComparison?.dismissPlan(); dataComparison?.dismissPlan()
         invalidateStructureMetadata(profileID)
@@ -3918,7 +4092,11 @@ final class ApplicationWorkspace: ObservableObject {
 
     func recordStructureOutcome(_ profileID: UUID, schema: String, table: String, review: TableStructureExecutionReview,
                                 refreshMetadata: Bool = true, preserveSchemaObservation: Bool = false) {
-        if let index = structureOutcomeReports.firstIndex(where: { $0.outcome.executionId == review.outcome.executionId }) {
+        if let index = structureOutcomeReports.firstIndex(where: { $0.profileID == profileID && $0.outcome.executionId == review.outcome.executionId }) {
+            let previous = structureOutcomeReports[index]
+            guard previous.review.plan == review.plan, previous.review.draft == review.draft,
+                  StructureTarget.sameIdentifier(previous.schema, schema),
+                  StructureTarget.sameIdentifier(previous.table, table) else { return }
             structureOutcomeReports[index].review = review
         } else {
             structureOutcomeReports.append(.init(profileID: profileID, schema: schema, table: table, review: review))
@@ -3927,6 +4105,35 @@ final class ApplicationWorkspace: ObservableObject {
         schemaComparison?.dismissPlan()
         dataComparison?.dismissPlan()
         invalidateStructureMetadata(profileID, preserveSchemaObservation: preserveSchemaObservation)
+    }
+
+    /// Retire the captured facts without initiating reads or changing drafts.
+    func invalidateObservedDuckDBMetadata(_ context: ERDiagramLoadContext, tables: Set<ERTableID>, reason: String) {
+        let id = context.profileID
+        guard context.engine == .duckdb, !tables.isEmpty, tables.allSatisfy({ $0.profileID == id }),
+              erConnectedProfileContext(id) == context else { return }
+        completionLoads.removeValue(forKey: id)?.task.cancel()
+        completionCatalog.remove(profileID: id)
+        catalogRoots[id] = nil
+        for document in documents {
+            if let model = document.erDiagramModel, erDiagramContext(model, profileID: id) == context,
+               !tables.isDisjoint(with: model.stored.tables) {
+                stopERDiagramSource(model, profileID: id, reason: reason, preserveSchemaObservation: true)
+            }
+            guard document.profileID == id, let table = document.table, table.kind == "table",
+                  tables.contains(.init(profileID: id, schema: table.schema, name: table.name)),
+                  document.runtime?.engine == .duckdb else { continue }
+            document.incomingRelationships?.stop()
+            document.markQueryResultStale()
+            document.observedTableRevision &+= 1
+            document.foreignKeysRequestID = UUID()
+            document.isLoadingForeignKeys = false
+            document.tableForeignKeys = []
+            document.tableNextCursor = nil
+            document.tableNeedsExplicitLoad = true
+            document.tableNavigationError = "Observed DuckDB metadata may have changed. Reload this table to refresh its columns and relationships."
+        }
+        retireChangedERDiagramExports()
     }
 
     func invalidateStructureMetadata(_ profileID: UUID, preserveSchemaObservation: Bool = false) {
@@ -3942,13 +4149,19 @@ final class ApplicationWorkspace: ObservableObject {
     /// must never initiate a database connection or use a tab's transaction.
     func loadCompletionCatalog(_ profileID: UUID, refresh: Bool = false) async {
         guard shutdownTask == nil, !isClosing, !disconnectingProfiles.contains(profileID),
-              let service = services[profileID], service.connectionState == .connected, service.engine != .duckdb,
+              let service = services[profileID], service.connectionState == .connected,
               let sessionID = service.sessionId else { return }
+        let duckDBOwner = service.engine == .duckdb ? erConnectedProfileContext(profileID) : nil
+        if service.engine == .duckdb {
+            guard duckDBOwner != nil, service.transactionStatus == .idle,
+                  service.capabilities.contains(DuckDBCatalogAdmission.completionCapability) else { return }
+        }
         if let loading = completionLoads[profileID] {
             if refresh { loading.task.cancel() }
             else { await loading.task.value; return }
         }
         let loadID = UUID()
+        if duckDBOwner != nil { completionCatalog.remove(profileID: profileID) }
         let task = Task { @MainActor in
             do {
                 var records: [[String: String]] = []
@@ -3962,11 +4175,17 @@ final class ApplicationWorkspace: ObservableObject {
                     }
                     let batch = reply.catalogRecords
                     records += batch
-                    if batch.count < 200 { break }
+                    if duckDBOwner != nil || batch.count < 200 { break }
                 }
                 try Task.checkCancellation()
                 guard self.services[profileID]?.sessionId == sessionID else { return }
-                self.completionCatalog.record(records, request: CatalogRequest(kind: "completion"), profileID: profileID)
+                if let duckDBOwner {
+                    guard self.erConnectedProfileContext(profileID) == duckDBOwner,
+                          self.completionLoads[profileID]?.id == loadID else { return }
+                    self.completionCatalog.recordDuckDB(records, owner: duckDBOwner)
+                } else {
+                    self.completionCatalog.record(records, request: CatalogRequest(kind: "completion"), profileID: profileID)
+                }
             } catch {
                 // Completion metadata is optional; failures leave the editor
                 // usable and preserve names already loaded by catalog browsing.
@@ -3997,7 +4216,7 @@ final class ApplicationWorkspace: ObservableObject {
         guard let profile = library.savedConnections.first(where: { $0.id == profileID }), profile.engine == .duckdb else { return true }
         guard let service = services[profileID], service.connectionState == .connected,
               service.duckdb == profile.duckdb else { return false }
-        return service.capabilities.contains(DuckDBCatalogAdmission.catalogCapability)
+        return service.permitsOperation("catalog", legacyAllowed: service.capabilities.contains(DuckDBCatalogAdmission.catalogCapability))
     }
 
     func canBrowseCatalogData(_ profileID: UUID) -> Bool {
@@ -4280,10 +4499,15 @@ final class ApplicationWorkspace: ObservableObject {
         return documents.contains(where: { $0 === document }) ? document : nil
     }
 
+    func makeDuckDBLinkRuntime() -> WorkspaceModel {
+        WorkspaceModel(connectionStore: connectionStore, credentialStore: credentialStore)
+    }
+
     func openDuckDBSearchMatch(_ observation: DatabaseSearchObservation, profile: SavedConnection,
                                binding: SessionMonitorProfileBinding, client: BackendClient) async throws {
         let reference = observation.table.reference
-        guard let receipt = observation.duckDBMatch, let predicate = observation.predicate, let filter = predicate.condition else {
+        guard let receipt = observation.duckDBMatch, let nativeType = observation.duckDBKeyType,
+              let predicate = observation.predicate, let filter = predicate.condition else {
             throw DatabaseSearchFailure("Run Find Data again to reopen the original DuckDB match.")
         }
         func requireCurrent() throws {
@@ -4309,15 +4533,18 @@ final class ApplicationWorkspace: ObservableObject {
                     schema: reference.schema, object: reference.name, objectKind: "table")))
                 try requireCurrent()
                 let columns = metadata.catalogRecords
-                guard metadata.transactionStatus == .idle, metadata.truncated != true, !columns.isEmpty,
-                      DuckDBCatalogAdmission.filtersMatchColumns(predicate, columns: columns) else {
+                guard metadata.sessionId == owner, metadata.transactionStatus == .idle, metadata.truncated != true, !columns.isEmpty,
+                      DuckDBValueSearchAdmission.verifiesPrimaryKey(columns, filter: filter, nativeType: nativeType,
+                          compound: observation.duckDBCompoundAllowed),
+                      DuckDBSearchPredicates.accepts(predicate, columns: columns,
+                          enabled: runtime.capabilities.contains(DuckDBSearchPredicates.capability)) else {
                     throw DatabaseSearchFailure("The original DuckDB key metadata changed. Run Find Data again.")
                 }
                 let completion = await runtime.run(catalog: .init(kind: "browse", schema: reference.schema,
                     object: reference.name, objectKind: "table", page: 0, filterExpression: predicate))
                 try requireCurrent()
                 guard runtime.sessionId == owner, let result = completion?.reply, result.sessionId == owner,
-                      DuckDBValueSearchAdmission.retainsMatch(result, filter: filter) else {
+                      DuckDBValueSearchAdmission.retainsMatch(result, filter: filter, nativeType: nativeType) else {
                     throw DatabaseSearchFailure(runtime.errorMessage ?? "The original DuckDB row could not be reopened.")
                 }
                 let document = SQLDocument(title: reference.name, text: "Table data", profileID: profile.id)

@@ -54,7 +54,7 @@ enum TuningTransportAdmission {
 
     static func validateCommand(_ command: BackendCommand, owner: ExplainSupport, transaction: TransactionStatus?) throws {
         guard let session = command.sessionId, BackendMessage.validID(session), command.queryId.map(BackendMessage.validID) == true else { throw BackendRequestError.invalidCommand }
-        if owner.engine == .duckdb, command.type != "tuning.inspect" { throw BackendRequestError.invalidCommand }
+        if owner.engine == .duckdb, command.type != "tuning.inspect" && command.type != "tuning.validate" { throw BackendRequestError.invalidCommand }
         let payload: String
         switch command.type {
         case "tuning.inspect":
@@ -65,6 +65,8 @@ enum TuningTransportAdmission {
         case "tuning.validate":
             payload = "tuningValidation"
             guard let request = command.tuningValidation, request.valid, request.original.context?.sessionId == session,
+                  (request.duckDBTrial != nil) == (owner.engine == .duckdb),
+                  request.duckDBTrial == nil || owner.modes.contains(.analyze),
                   request.mariaDBOptimizer == nil || owner.engine == .mariadb,
                   transaction == .idle, request.original.context?.transactionStatus == transaction?.rawValue,
                   command.authorization.map(BackendMessage.validID) == true else { throw BackendRequestError.invalidCommand }
@@ -86,10 +88,11 @@ enum TuningTransportAdmission {
     }
 
     static func validateOperation(_ operation: OperationRequest, session: String, owner: ExplainSupport, transaction: TransactionStatus?) throws {
-        guard owner.engine != .duckdb else { throw BackendRequestError.invalidCommand }
         let expected: Set<String>
         if let request = operation.tuningValidation {
             guard operation.type == "tuning.validate", request.valid, transaction == .idle,
+                  (request.duckDBTrial != nil) == (owner.engine == .duckdb),
+                  request.duckDBTrial == nil || owner.modes.contains(.analyze),
                   request.mariaDBOptimizer == nil || owner.engine == .mariadb,
                   request.original.context?.sessionId == session else { throw BackendRequestError.invalidCommand }
             expected = ["type", "tuningValidation"]
@@ -117,18 +120,15 @@ enum TuningTransportAdmission {
                 guard inspection.valid, reply.transactionStatus == .idle, request.estimateQueryId != nil else {
                     throw BackendTransportError(.invalidMessage)
                 }
-                if let advice = inspection.duckDBART {
-                    guard request.capture.nodes.count == 1, let scan = request.capture.nodes.first, scan.id == advice.nodeId,
-                          scan.operation == "SEQ_SCAN", scan.execution == "estimated", scan.children.isEmpty,
-                          scan.details["Filters"]?.hasPrefix("(\(advice.column) = ") == true,
-                          scan.metrics["estimatedCardinality"]?.value == advice.estimatedRows else {
-                        throw BackendTransportError(.invalidMessage)
-                    }
+                if let advice = inspection.duckDBART, !matchesDuckDBAdvice(advice, request: request) {
+                    throw BackendTransportError(.invalidMessage)
                 }
             }
         }
         if let request = command.tuningValidation, let result = reply.tuningValidation {
-            guard result.originalRows <= request.maxRows, result.variantRows <= request.maxRows,
+            guard result.valid, result.duckDBTrial?.trial == request.duckDBTrial,
+                  request.duckDBTrial == nil || owner.engine == .duckdb && reply.transactionStatus == .idle,
+                  result.originalRows <= request.maxRows, result.variantRows <= request.maxRows,
                   result.comparedBytes <= request.maxBytes else { throw BackendTransportError(.invalidMessage) }
         }
         if let request = command.tuningSetting, let result = reply.tuningSetting {

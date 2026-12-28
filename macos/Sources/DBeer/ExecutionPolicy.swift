@@ -46,6 +46,7 @@ struct OperationRequest: Codable, Equatable, Sendable {
     var structure: StructureApply?
     var parameters: [QueryParameterBinding]?
     var tableImport: TableImportRequest?
+    @OptionalTransportPayload var duckdbCheckpointReview: String? = nil
     var nativeCommand: NativeCommand? = nil
     var queryId: String? = nil
     @OptionalTransportPayload var tuningValidation: TuningValidationRequest? = nil

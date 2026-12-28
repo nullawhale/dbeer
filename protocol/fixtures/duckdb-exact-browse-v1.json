@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "capability": "duckdbExactBrowseV1",
+  "cursorCapability": "duckdbBrowseCursorV1",
+  "command": {
+    "type": "catalog",
+    "requestId": "browse-request",
+    "sessionId": "ordinary-read-only",
+    "queryId": "next-page",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "exact_rows",
+      "objectKind": "table",
+      "cursor": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sort": [
+        {"column": "stamp", "direction": "desc"},
+        {"column": "large_value", "direction": "asc"}
+      ],
+      "filterExpression": {
+        "kind": "and",
+        "children": [
+          {"kind": "condition", "condition": {"column": "stamp", "operator": "gte", "value": "2024-02-29 12:00:00.000000001"}},
+          {"kind": "or", "children": [
+            {"kind": "condition", "condition": {"column": "large_value", "operator": "eq", "value": "340282366920938463463374607431768211455"}},
+            {"kind": "condition", "condition": {"column": "large_value", "operator": "isNull"}}
+          ]}
+        ]
+      }
+    }
+  }
+}

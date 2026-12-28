@@ -12,16 +12,31 @@ import (
 
 const DataComparisonCapability = "dataComparisonV1"
 const DuckDBDataComparisonCapability = "duckdbDataComparisonV1"
+const DuckDBDataComparisonScalarKeysCapability = "duckdbDataComparisonScalarKeysV1"
+const DuckDBDataComparisonExtendedCapability = "duckdbDataComparisonExtendedV1"
+const MaxDuckDBDataComparisonKeys = 32
 
 func DuckDBComparisonSides(source, target *DataReadSide, describe bool, mappings []tc.Mapping) bool {
+	return duckDBComparisonSides(source, target, describe, mappings, false, false)
+}
+
+func (r DataComparisonRequest) ValidDuckDBComparisonSides(describe bool) bool {
+	return (!r.DuckDBExtended || r.DuckDBScalarKeys) && (!r.DuckDBSync || r.DuckDBExtended) &&
+		duckDBComparisonSides(r.Source, r.Target, describe, r.Columns, r.DuckDBScalarKeys, r.DuckDBSync)
+}
+
+func duckDBComparisonSides(source, target *DataReadSide, describe bool, mappings []tc.Mapping, scalarKeys, syncTarget bool) bool {
 	if source == nil || target == nil {
 		return false
 	}
-	for _, side := range []*DataReadSide{source, target} {
+	for i, side := range []*DataReadSide{source, target} {
+		managed := i == 1 && syncTarget
 		connection := side.Connection
-		if !connection.Valid() || connection.DatabaseEngine() != "duckdb" || connection.DuckDB.ReviewedWrites ||
-			connection.DuckDBFileIdentity != nil || connection.SessionPurpose != "" || connection.Policy == nil || !connection.Policy.ReadOnly ||
-			!side.Table.Valid() || !describe && (side.Filters == nil || len(*side.Filters) != 0) {
+		if !connection.Valid() || connection.DatabaseEngine() != "duckdb" || connection.DuckDB.ReviewedWrites != managed ||
+			connection.DuckDBFileIdentity != nil || connection.SessionPurpose != "" || connection.Policy == nil || connection.Policy.ReadOnly == managed ||
+			connection.DuckDBSearchMatchOpen != "" || connection.DuckDBLinkOwner != "" ||
+			!side.Table.Valid() || !describe && (side.Filters == nil || len(*side.Filters) != 0) ||
+			describe && scalarKeys && side.Filters != nil {
 			return false
 		}
 	}
@@ -37,7 +52,7 @@ func DuckDBComparisonSides(source, target *DataReadSide, describe bool, mappings
 			keys++
 		}
 	}
-	return keys == 1
+	return keys == 1 || scalarKeys && keys > 1 && keys <= MaxDuckDBDataComparisonKeys
 }
 
 type DataReadSide struct {
@@ -48,17 +63,22 @@ type DataReadSide struct {
 	ReadLimit        int          `json:"readLimit,omitempty"`
 }
 type DataComparisonRequest struct {
-	Source      *DataReadSide `json:"source,omitempty"`
-	Target      *DataReadSide `json:"target,omitempty"`
-	Columns     []tc.Mapping  `json:"columns,omitempty"`
-	Originals   string        `json:"originals,omitempty"`
-	JobID       string        `json:"jobId,omitempty"`
-	Offset      int64         `json:"offset,omitempty"`
-	Limit       int           `json:"limit,omitempty"`
-	MaxBytes    int           `json:"maxBytes,omitempty"`
-	CellOffset  int           `json:"cellOffset,omitempty"`
-	ValueRef    string        `json:"valueRef,omitempty"`
-	ModelDigest string        `json:"modelDigest,omitempty"`
+	DuckDBExtended   bool          `json:"duckDBExtended,omitempty"`
+	DuckDBSync       bool          `json:"duckDBSync,omitempty"`
+	ReviewDigest     string        `json:"reviewDigest,omitempty"`
+	Confirmed        bool          `json:"confirmed,omitempty"`
+	DuckDBScalarKeys bool          `json:"duckDBScalarKeys,omitempty"`
+	Source           *DataReadSide `json:"source,omitempty"`
+	Target           *DataReadSide `json:"target,omitempty"`
+	Columns          []tc.Mapping  `json:"columns,omitempty"`
+	Originals        string        `json:"originals,omitempty"`
+	JobID            string        `json:"jobId,omitempty"`
+	Offset           int64         `json:"offset,omitempty"`
+	Limit            int           `json:"limit,omitempty"`
+	MaxBytes         int           `json:"maxBytes,omitempty"`
+	CellOffset       int           `json:"cellOffset,omitempty"`
+	ValueRef         string        `json:"valueRef,omitempty"`
+	ModelDigest      string        `json:"modelDigest,omitempty"`
 }
 type DataDescriptors struct {
 	Source tc.Descriptor `json:"source"`
@@ -74,19 +94,20 @@ type DataComparisonSummary struct {
 	ModelDigest   string                `json:"modelDigest"`
 }
 type DataComparisonResponse struct {
-	Offset      *int64                 `json:"offset,omitempty"`
-	CellOffset  *int                   `json:"cellOffset,omitempty"`
-	Diff        *textdiff.Diff         `json:"diff,omitempty"`
-	JobID       string                 `json:"jobId"`
-	State       string                 `json:"state"`
-	Phase       string                 `json:"phase,omitempty"`
-	Code        string                 `json:"code,omitempty"`
-	Message     string                 `json:"message,omitempty"`
-	Descriptors *DataDescriptors       `json:"descriptors,omitempty"`
-	Summary     *DataComparisonSummary `json:"summary,omitempty"`
-	Page        *resultcompare.Page    `json:"page,omitempty"`
-	Value       *resultcompare.Value   `json:"value,omitempty"`
-	Plan        *syncplan.Plan         `json:"plan,omitempty"`
+	DuckDBReview *DuckDBDataReview      `json:"duckDBReview,omitempty"`
+	Offset       *int64                 `json:"offset,omitempty"`
+	CellOffset   *int                   `json:"cellOffset,omitempty"`
+	Diff         *textdiff.Diff         `json:"diff,omitempty"`
+	JobID        string                 `json:"jobId"`
+	State        string                 `json:"state"`
+	Phase        string                 `json:"phase,omitempty"`
+	Code         string                 `json:"code,omitempty"`
+	Message      string                 `json:"message,omitempty"`
+	Descriptors  *DataDescriptors       `json:"descriptors,omitempty"`
+	Summary      *DataComparisonSummary `json:"summary,omitempty"`
+	Page         *resultcompare.Page    `json:"page,omitempty"`
+	Value        *resultcompare.Value   `json:"value,omitempty"`
+	Plan         *syncplan.Plan         `json:"plan,omitempty"`
 }
 
 func dataDigest(s string) bool {
@@ -111,10 +132,15 @@ func parseDataComparison(raw json.RawMessage, kind string) (DataComparisonReques
 	switch kind {
 	case "data.describe":
 		needed = []string{"source", "target"}
+		allowed["duckDBScalarKeys"], allowed["duckDBExtended"], allowed["duckDBSync"] = true, true, true
 	case "data.start":
 		needed = []string{"source", "target", "columns", "originals"}
+		allowed["duckDBScalarKeys"], allowed["duckDBExtended"], allowed["duckDBSync"] = true, true, true
 	case "data.status", "data.cancel", "data.close":
-	case "data.plan":
+	case "data.duckdbApply":
+		needed = append(needed, "reviewDigest", "confirmed")
+		fallthrough
+	case "data.plan", "data.duckdbPreview":
 		needed = append(needed, "modelDigest")
 	case "data.diff":
 		allowed = map[string]bool{"offset": true, "cellOffset": true}
@@ -152,7 +178,7 @@ func parseDataComparison(raw json.RawMessage, kind string) (DataComparisonReques
 			if name == "target" {
 				side = r.Target
 			}
-			connection, ok := parseConnection(nested["connection"])
+			connection, ok := parseConnectionFields(nested["connection"], r.DuckDBSync && name == "target")
 			if !ok || side == nil || !side.Table.Valid() {
 				return r, false
 			}
@@ -180,8 +206,15 @@ func parseDataComparison(raw json.RawMessage, kind string) (DataComparisonReques
 			}
 		}
 		engine := r.Source.Connection.DatabaseEngine()
+		_, scalarKeysField := f["duckDBScalarKeys"]
+		_, extendedField := f["duckDBExtended"]
+		_, syncField := f["duckDBSync"]
+		if extendedField != r.DuckDBExtended || syncField != r.DuckDBSync || r.DuckDBExtended && (!r.DuckDBScalarKeys || !scalarKeysField) {
+			return r, false
+		}
 		if engine != r.Target.Connection.DatabaseEngine() ||
-			engine == "duckdb" && !DuckDBComparisonSides(r.Source, r.Target, kind == "data.describe", r.Columns) {
+			scalarKeysField && engine != "duckdb" ||
+			engine == "duckdb" && !r.ValidDuckDBComparisonSides(kind == "data.describe") {
 			return r, false
 		}
 		if kind == "data.describe" {
@@ -209,7 +242,10 @@ func parseDataComparison(raw json.RawMessage, kind string) (DataComparisonReques
 	if !ValidID(r.JobID) || strings.ContainsAny(r.JobID, "\x00\r\n") || r.Offset < 0 || r.CellOffset < 0 {
 		return r, false
 	}
-	if kind == "data.plan" {
+	if kind == "data.duckdbApply" {
+		return r, r.Confirmed && dataDigest(r.ModelDigest) && dataDigest(r.ReviewDigest)
+	}
+	if kind == "data.plan" || kind == "data.duckdbPreview" {
 		return r, syncplan.DigestValid(r.ModelDigest)
 	}
 	if kind == "data.page" {

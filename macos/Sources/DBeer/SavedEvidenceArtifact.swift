@@ -92,6 +92,7 @@ struct SavedStructureEvidence: Codable, Equatable, Sendable {
 struct SavedEvidenceArtifact: Codable, Equatable, Sendable, Identifiable {
     static let currentVersion = 4
     static let maximumBytes = 8 * 1_024 * 1_024
+    private static let localMonitorTitle = "DuckDB resource snapshot"
     var version = Self.currentVersion
     var id: UUID
     var kind: SavedEvidenceKind
@@ -117,7 +118,8 @@ struct SavedEvidenceArtifact: Codable, Equatable, Sendable, Identifiable {
             return diagnostic == nil && structure?.valid == true && [.postgresql, .mysql, .mariadb, .sqlite].contains(engine) &&
                 (structure?.observed.map { $0.engine == engine.rawValue } ?? true)
         case .diagnostic:
-            return structure == nil && diagnostic?.valid == true && diagnostic?.engine == engine
+            return structure == nil && diagnostic?.valid == true && diagnostic?.engine == engine &&
+                (engine != .duckdb || profileName == nil && title == Self.localMonitorTitle)
         }
     }
 
@@ -130,9 +132,10 @@ struct SavedEvidenceArtifact: Codable, Equatable, Sendable, Identifiable {
         return value
     }
     @MainActor static func capture(_ model: SessionMonitorModel, title: String) throws -> Self {
-        guard let snapshot = model.snapshot else { throw PlanArtifactError.invalid }
-        let value = Self(id: UUID(), kind: .diagnostic, title: title, savedAt: saveTime(), engine: snapshot.engine,
-            profileName: model.profile.name, environment: model.profile.policy.environment, sourceWasStale: model.isStale,
+        guard let snapshot = model.snapshot, snapshot.engine == model.profile.engine else { throw PlanArtifactError.invalid }
+        let value = Self(id: UUID(), kind: .diagnostic, title: model.isDuckDB ? localMonitorTitle : title,
+            savedAt: saveTime(), engine: snapshot.engine,
+            profileName: model.isDuckDB ? nil : model.profile.name, environment: model.profile.policy.environment, sourceWasStale: model.isStale,
             structure: nil, diagnostic: snapshot)
         guard value.valid else { throw PlanArtifactError.invalid }
         return value
@@ -166,7 +169,7 @@ struct SavedEvidenceArtifact: Codable, Equatable, Sendable, Identifiable {
             for step in record["steps"] as? [Any] ?? [] { _ = try closed(step, keys: ["state", "message"]) }
         }
         if let diagnostic = fields["diagnostic"] {
-            let record = try closed(diagnostic, keys: ["engine", "collectionStartedAt", "collectedAt", "sessions", "waits", "sessionsComplete", "waitsComplete", "notices"])
+            let record = try closed(diagnostic, keys: ["engine", "collectionStartedAt", "collectedAt", "sessions", "waits", "sessionsComplete", "waitsComplete", "notices", "duckdb"])
             for session in record["sessions"] as? [Any] ?? [] {
                 _ = try closed(session, keys: ["id", "user", "database", "client", "application", "state", "query", "queryAgeMs", "transactionAgeMs", "waitType", "waitEvent", "isMonitor", "queryTruncated"])
             }

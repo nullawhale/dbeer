@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "capability": "duckdbTuningTrialV1",
+  "command": {
+    "type": "tuning.validate",
+    "requestId": "private-trial",
+    "sessionId": "fixture-owner",
+    "queryId": "trial",
+    "authorization": "confirmed-once",
+    "tuningValidation": {
+      "version": 1,
+      "original": {
+        "sql": "SELECT id FROM main.sample WHERE lookup_key = 515",
+        "mode": "plan",
+        "context": {
+          "documentId": "doc",
+          "targetDocumentId": "doc",
+          "rangeLocation": 0,
+          "rangeLength": 49,
+          "profileId": "profile",
+          "sessionId": "fixture-owner",
+          "transactionStatus": "idle"
+        }
+      },
+      "variant": {
+        "sql": "SELECT id FROM main.sample WHERE lookup_key = 515",
+        "mode": "plan",
+        "context": {
+          "documentId": "doc",
+          "targetDocumentId": "doc",
+          "rangeLocation": 0,
+          "rangeLength": 49,
+          "profileId": "profile",
+          "sessionId": "fixture-owner",
+          "transactionStatus": "idle"
+        }
+      },
+      "target": {
+        "schema": "main",
+        "table": "sample",
+        "create": false
+      },
+      "metadataFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "maxRows": 1000,
+      "maxBytes": 1048576,
+      "timeoutMs": 30000,
+      "comparison": "multiset",
+      "duckDBTrial": {
+        "estimateQueryId": "original-estimate",
+        "column": "lookup_key",
+        "estimatedRows": "1"
+      }
+    }
+  },
+  "reply": {
+    "type": "tuning.validate.result",
+    "requestId": "private-trial",
+    "sessionId": "fixture-owner",
+    "queryId": "trial",
+    "transactionStatus": "idle",
+    "tuningValidation": {
+      "version": 1,
+      "state": "observedEqual",
+      "comparison": "multiset",
+      "originalRows": 1,
+      "variantRows": 1,
+      "comparedBytes": 62,
+      "complete": true,
+      "scope": "duckDBPrivateCopy",
+      "limitations": [
+        "Both reads ran on a private copy."
+      ],
+      "duckDBTrial": {
+        "trial": {
+          "estimateQueryId": "original-estimate",
+          "column": "lookup_key",
+          "estimatedRows": "1"
+        },
+        "before": "Sequential Scan",
+        "after": "Index Scan",
+        "draftDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "purpose": "duckdbSequenceCreate",
+  "capability": "duckdbSequenceCreateV1",
+  "target": {"schema": "main", "table": "tickets", "create": true},
+  "draft": {
+    "authoringVersion": 2,
+    "duckDBSequence": {"name": "ticket_id", "column": "id"},
+    "columns": [
+      {"name": "label", "type": {"kind": "text"}, "nullable": true, "default": {"kind": "text", "value": "O'Brien"}},
+      {"name": "id", "type": {"kind": "bigint"}, "nullable": false, "default": {"kind": "none"}},
+      {"name": "qty", "type": {"kind": "integer"}, "nullable": true, "default": {"kind": "none"}}
+    ],
+    "keys": [{"action": "add", "kind": "primary", "name": "PRIMARY", "columns": ["id"]}]
+  },
+  "limit": "Create a new sequence and a new table in main. Choose a BIGINT column without a default or a generated expression.",
+  "risk": "Create both objects in one DuckDB transaction. The new sequence starts at 1. Future allocations may leave gaps.",
+  "expression": "nextval('main.ticket_id')",
+  "sql": "CREATE SEQUENCE \"reviewed structure\".\"main\".\"ticket_id\" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START 1 NO CYCLE;\nCREATE TABLE \"reviewed structure\".\"main\".\"tickets\" (\"label\" VARCHAR DEFAULT 'O''Brien', \"id\" BIGINT NOT NULL DEFAULT nextval('main.ticket_id'), \"qty\" INTEGER, PRIMARY KEY (\"id\"));"
+}

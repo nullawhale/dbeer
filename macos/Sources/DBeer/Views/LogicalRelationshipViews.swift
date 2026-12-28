@@ -3,6 +3,8 @@ import SwiftUI
 struct LogicalRelationshipsView: View {
     @ObservedObject var workspace: ApplicationWorkspace
     @ObservedObject var store: LogicalRelationshipStore
+    private var draftTask = SwiftUI.State<Task<Void, Never>?>(initialValue: nil)
+    private var draftError = SwiftUI.State<String?>(initialValue: nil)
     init(workspace: ApplicationWorkspace) { self.workspace = workspace; store = workspace.logicalRelationships }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,7 +23,8 @@ struct LogicalRelationshipsView: View {
                     Button("Reload Library") { Task { await store.reload() } }.controlHover().disabled(store.isBusy)
                 }.font(.caption)
             }
-            if store.isBusy { ProgressView().controlSize(.small) }
+            if let issue = draftError.wrappedValue { Text(issue).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
+            if store.isBusy || draftTask.wrappedValue != nil { ProgressView().controlSize(.small) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if store.relationships.isEmpty, store.isLoaded {
@@ -33,6 +36,18 @@ struct LogicalRelationshipsView: View {
                                 Label(relationship.name, systemImage: "link").fontWeight(.semibold)
                                 Spacer()
                                 Text("Local · Confirmed").font(.caption).foregroundStyle(.secondary)
+                                if relationship.source.engine == .duckdb && !relationship.isCrossProfile {
+                                    Button("Open JOIN SQL") {
+                                        draftError.wrappedValue = nil
+                                        draftTask.wrappedValue = Task { @MainActor in
+                                            defer { draftTask.wrappedValue = nil }
+                                            do {
+                                                try await workspace.draftDuckDBLink(relationship)
+                                                workspace.dismissLogicalRelationships()
+                                            } catch { if !Task.isCancelled { draftError.wrappedValue = error.localizedDescription } }
+                                        }
+                                    }.controlHover().disabled(draftTask.wrappedValue != nil || !workspace.canDraftDuckDBLink(relationship))
+                                }
                                 Button("Edit…") { workspace.editLogicalRelationship(relationship) }.controlHover()
                                 Button("Delete", role: .destructive) { Task { try? await store.delete(id: relationship.id) } }.controlHover()
                             }.disabled(store.isBusy || !workspace.canManageWorkspace)
@@ -60,7 +75,7 @@ struct LogicalRelationshipsView: View {
             .sheet(item: $workspace.logicalRelationshipEditor) { model in
                 LogicalRelationshipEditorView(model: model, store: store, close: { workspace.closeLogicalRelationshipEditor(id: model.id) })
             }
-            .onDisappear { workspace.closeLogicalRelationshipEditor() }
+            .onDisappear { draftTask.wrappedValue?.cancel(); workspace.closeLogicalRelationshipEditor() }
     }
     private func endpoint(_ endpoint: LogicalRelationshipEndpoint) -> String {
         let profile = workspace.library.savedConnections.first { $0.id == endpoint.profileID }

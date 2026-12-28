@@ -13,7 +13,7 @@ struct DuckDBERJoinTests {
             sslMode: "disable", engine: .duckdb, policy: .init(readOnly: true), duckdb: .init(path: path)))
     }
 
-    @Test func typeProofRequiresEveryExactCurrentPair() {
+    @Test func typeProofRequiresEveryExactCurrentPair() throws {
         let key = TableForeignKey(name: "key", target: .init(schema: schema, name: parent, kind: "table"),
             columns: [.init(source: "Link \"B", target: "Key B", position: 1), .init(source: "Link A", target: "Key \"A", position: 2)])
         func column(_ name: String, _ type: String) -> ERColumn {
@@ -24,8 +24,19 @@ struct DuckDBERJoinTests {
         #expect(DuckDBERJoin.exactTypes(key, source: source, target: target) == ["INTEGER", "BIGINT"])
         #expect(DuckDBERJoin.exactTypes(key, source: source, target: target + [target[0]]) == nil)
         #expect(DuckDBERJoin.exactTypes(key, source: source, target: [column("Key \"A", "INTEGER"), target[1]]) == nil)
-        #expect(DuckDBERJoin.exactTypes(key, source: [column("Link A", "VARCHAR"), source[1]],
-                                     target: [column("Key \"A", "VARCHAR"), target[1]]) == nil)
+        let textTypes = DuckDBERJoin.exactTypes(key, source: [column("Link A", "VARCHAR"), source[1]],
+                                               target: [column("Key \"A", "VARCHAR"), target[1]])
+        #expect(textTypes == ["INTEGER", "VARCHAR"])
+        let sql = try DuckDBERJoin.sql(key, types: try #require(textTypes), sourceName: "src", targetName: "dst", sourceFirst: true)
+        #expect(sql.contains(#""source_row"."Link A" COLLATE "binary" = "target_row"."Key ""A" COLLATE "binary""#))
+        #expect(throws: Error.self) {
+            try DuckDBERJoin.sql(key, types: ["VARCHAR"], sourceName: "src", targetName: "dst", sourceFirst: true)
+        }
+        #expect(DuckDBERJoin.exactTypes(key, source: [column("Link A", "TIMESTAMP_NS"), source[1]],
+                                       target: [column("Key \"A", "TIMESTAMP"), target[1]]) == nil)
+        for type in ["FLOAT", "JSON", "TIMESTAMP WITH TIME ZONE", "INTEGER[]", "DECIMAL(039,1)"] {
+            #expect(!DuckDBERJoin.supports(type))
+        }
         #expect(DuckDBERJoin.exactTypes(key, source: source, target: [target[0], column("KEY B", "INTEGER")]) == nil)
     }
 

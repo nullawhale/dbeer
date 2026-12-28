@@ -11,19 +11,27 @@ struct ForeignKeyPickerView: View {
             Text("Choose Related Record").font(.title2)
             Text(model.key.displayLabel).font(.callout).textSelection(.enabled)
             HStack {
-                Picker("Search column", selection: Binding(get: { Data(model.searchColumn.utf8) }, set: {
-                    model.searchColumn = String(decoding: $0, as: UTF8.self)
-                })) {
-                    ForEach(Array(model.displayOptions.enumerated()), id: \.offset) { _, name in
-                        Text(name).tag(Data(name.utf8))
-                    }
-                }.frame(maxWidth: 240)
-                TextField("Search value", text: $model.search).textFieldStyle(.roundedBorder)
+                if model.engine != .duckdb || model.searchOptions.count > 1 {
+                    Picker("Search column", selection: Binding(get: { Data(model.searchColumn.utf8) }, set: {
+                        model.searchColumn = String(decoding: $0, as: UTF8.self)
+                    })) {
+                        ForEach(Array(model.searchOptions.enumerated()), id: \.offset) { _, name in
+                            Text(name).tag(Data(name.utf8))
+                        }
+                    }.frame(maxWidth: 240)
+                }
+                TextField(model.engine == .duckdb && !model.searchesDuckDBLabel ? "Exact key value" : "Search value", text: $model.search).textFieldStyle(.roundedBorder)
                     .onSubmit { search() }
-                Toggle("Exact Match", isOn: $model.exactMatch).toggleStyle(.checkbox)
+                if model.engine != .duckdb || model.searchesDuckDBLabel {
+                    Toggle("Exact Match", isOn: $model.exactMatch).toggleStyle(.checkbox)
+                }
                 Button("Search", action: search).controlHover().disabled(model.isBusy || model.metadata.isEmpty)
             }
-            Text("Use Exact Match for numbers, UUIDs and Base64 binary keys.").font(.caption).appSecondaryText()
+            if model.searchesDuckDBLabel {
+                Text("Text searches are case-sensitive. % and _ match literal characters.").font(.caption).appSecondaryText()
+            } else if model.engine != .duckdb {
+                Text("Use Exact Match for numbers, UUIDs and Base64 binary keys.").font(.caption).appSecondaryText()
+            }
             if model.engine == .sqlite && model.exactMatch {
                 Picker("SQLite storage type", selection: $model.sqliteSearchType) {
                     Text("Text").tag("text")

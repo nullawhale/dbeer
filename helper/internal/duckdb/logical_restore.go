@@ -97,7 +97,7 @@ func restoreLogicalPackage(ctx context.Context, selected logicalRestoreSelection
 	if err != nil {
 		return errLogicalProof
 	}
-	if err := verifyLogicalRestoredCatalog(ctx, filepath.Join(target.path, base), current.tables); err != nil {
+	if err := verifyLogicalRestoredObjects(ctx, filepath.Join(target.path, base), current.tables, current.objects); err != nil {
 		return err
 	}
 	if !sameDirectory(inputFD, selected.path) || !root.matchesPath() || !target.matchesPath() {
@@ -145,7 +145,7 @@ func loadLogicalRestore(ctx context.Context, root, parquet, target *privateLogic
 		return root.matchesPath() && parquet.matchesPath() && target.matchesPath()
 	}
 	err := withLogicalNativeOwner(ctx, nil, paths, func(conn db.Connection) error {
-		witness := logicalWitness{}
+		witness := logicalWitness{version: selected.version, objects: selected.objects}
 		for _, expected := range selected.tables {
 			if !current() {
 				return errLogicalRestoreDestination
@@ -153,7 +153,10 @@ func loadLogicalRestore(ctx context.Context, root, parquet, target *privateLogic
 			observed := expected
 			observed.RowCount = 0
 			relation := "system.main.read_parquet(" + logicalLiteral(filepath.Join(parquet.path, expected.Name+".parquet")) + ")"
-			err := observed.reviewRowsFrom(ctx, conn, &witness, relation, expected.RowCount+1)
+			relation, err := expected.parquetRelation(ctx, conn, relation)
+			if err == nil {
+				err = observed.reviewRowsFrom(ctx, conn, &witness, relation, expected.RowCount+1)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -169,14 +172,30 @@ func loadLogicalRestore(ctx context.Context, root, parquet, target *privateLogic
 				return err
 			}
 		}
-		for _, table := range selected.tables {
+		ordered, err := logicalLoadOrder(selected.tables)
+		if err != nil {
+			return err
+		}
+		for _, sql := range selected.objects.beforeTables() {
+			if err := logicalNativeExec(ctx, conn, sql); err != nil {
+				return err
+			}
+		}
+		for _, table := range ordered {
 			if !current() {
 				return errLogicalRestoreDestination
 			}
-			if err := logicalNativeExec(ctx, conn, table.createLogicalTableSQL()); err != nil {
-				return err
+			for _, sql := range table.logicalSchemaSQL() {
+				if err := logicalNativeExec(ctx, conn, sql); err != nil {
+					return err
+				}
 			}
 			if err := logicalNativeExec(ctx, conn, table.copyLogicalParquetSQL(filepath.Join(parquet.path, table.Name+".parquet"))); err != nil {
+				return err
+			}
+		}
+		for _, sql := range selected.objects.afterTables() {
+			if err := logicalNativeExec(ctx, conn, sql); err != nil {
 				return err
 			}
 		}
@@ -200,6 +219,10 @@ func loadLogicalRestore(ctx context.Context, root, parquet, target *privateLogic
 }
 
 func verifyLogicalRestoredCatalog(ctx context.Context, path string, expected []logicalTable) error {
+	return verifyLogicalRestoredObjects(ctx, path, expected, logicalObjects{})
+}
+
+func verifyLogicalRestoredObjects(ctx context.Context, path string, expected []logicalTable, objects logicalObjects) error {
 	database, err := openNativeFile(path, "READ_ONLY")
 	if err != nil {
 		return errLogicalProof
@@ -214,12 +237,15 @@ func verifyLogicalRestoredCatalog(ctx context.Context, path string, expected []l
 	if err != nil {
 		return err
 	}
-	if len(actual.tables) != len(expected) {
+	if !reflect.DeepEqual(actual.objects, objects) || len(actual.tables) != len(expected) {
 		return errLogicalProof
 	}
 	for i, table := range actual.tables {
 		table.definition = ""
-		if !reflect.DeepEqual(table, expected[i]) {
+		input := expected[i]
+		input.PrimaryKeyColumns = input.keyColumns()
+		input.PrimaryKey = ""
+		if !reflect.DeepEqual(table, input) {
 			return errLogicalProof
 		}
 	}

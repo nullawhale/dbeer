@@ -11,6 +11,8 @@ struct SynchronizationSQLStep: Codable, Equatable, Sendable, Identifiable {
     var reason: String
     var dependsOn: [String]
     var selected: Bool
+    var duckDBCreate: StructureMigrationObject? = nil
+    var duckDBObject: DuckDBSchemaObject? = nil
 }
 
 struct SynchronizationSQLPlan: Codable, Equatable, Sendable {
@@ -23,7 +25,7 @@ struct SynchronizationSQLPlan: Codable, Equatable, Sendable {
     var steps: [SynchronizationSQLStep]
 
     var valid: Bool {
-        guard formatVersion == 1, ["schema", "data"].contains(kind), ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine),
+        guard formatVersion == 1, ["schema", "data"].contains(kind), ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"].contains(engine),
               DataComparisonRequest.digestValid(modelDigest), steps.count <= 2_000, warnings.count <= 64,
               warnings.allSatisfy({ Self.textValid($0, limit: 4_096) }),
               let data = try? JSONEncoder().encode(self), data.count <= Self.maximumBytes else { return false }
@@ -37,7 +39,7 @@ struct SynchronizationSQLPlan: Codable, Equatable, Sendable {
                   step.manual ? step.sql.isEmpty && !step.selected && !step.reason.isEmpty : !step.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             seen[step.id] = step
         }
-        return true
+        return validDuckDBCreates
     }
 
     private static func textValid(_ value: String, limit: Int) -> Bool { value.utf8.count <= limit && !value.contains("\0") }
@@ -81,15 +83,18 @@ struct SynchronizationPlanEndpoint: Sendable {
     let engine: DatabaseEngine
     let description: String
     let profile: SavedConnection?
+    let bundlePath: String?
 
     init(profile: SavedConnection) {
         name = profile.name; engine = profile.engine; description = profile.endpointDescription; self.profile = profile
+        bundlePath = nil
     }
     init?(bundle: SchemaImportedSource) {
         guard bundle.valid, let engine = bundle.source.databaseEngine else { return nil }
         name = bundle.label; self.engine = engine
         description = "Historical schema bundle · " + (bundle.source.contentSha256 ?? "")
         profile = nil
+        bundlePath = bundle.source.path
     }
 }
 
@@ -99,27 +104,32 @@ final class SynchronizationPlanDraft: ObservableObject, Identifiable {
     let plan: SynchronizationSQLPlan
     let source: SynchronizationPlanEndpoint
     let target: SynchronizationPlanEndpoint
-    @Published var selected: Set<String> { didSet { saved = false; error = nil } }
+    @Published var selected: Set<String> { didSet { saved = false; error = nil; preparedTable = nil } }
+    @Published private(set) var preparedTable: String?
     @Published private(set) var isValid = true
     @Published private(set) var error: String?
     @Published private(set) var saved = false
     private let open: @MainActor (String, SavedConnection) -> Bool
     private let validateTarget: @MainActor (SavedConnection) -> Bool
     private let current: @MainActor () -> Bool
+    private let prepareTable: (@MainActor (Set<String>) -> Bool)?
 
     init(plan: SynchronizationSQLPlan, source: SavedConnection, target: SavedConnection,
          validateTarget: @escaping @MainActor (SavedConnection) -> Bool = { _ in true },
          open: @escaping @MainActor (String, SavedConnection) -> Bool) {
         self.plan = plan; self.source = .init(profile: source); self.target = .init(profile: target); self.open = open; self.validateTarget = validateTarget
         current = { true }
+        prepareTable = nil
         selected = Set(plan.steps.filter(\.selected).map(\.id))
     }
 
     init(plan: SynchronizationSQLPlan, source: SynchronizationPlanEndpoint, target: SynchronizationPlanEndpoint,
          current: @escaping @MainActor () -> Bool, validateTarget: @escaping @MainActor (SavedConnection) -> Bool,
+         prepareTable: (@MainActor (Set<String>) -> Bool)? = nil,
          open: @escaping @MainActor (String, SavedConnection) -> Bool) {
         self.plan = plan; self.source = source; self.target = target; self.current = current
         self.validateTarget = validateTarget; self.open = open
+        self.prepareTable = prepareTable
         selected = Set(plan.steps.filter(\.selected).map(\.id))
     }
     var canOpenInEditor: Bool { sql != nil && target.profile != nil }
@@ -144,14 +154,70 @@ final class SynchronizationPlanDraft: ObservableObject, Identifiable {
 
     private func targetIsCurrent() -> Bool {
         guard current(), target.profile.map(validateTarget) ?? true else {
-            error = "The target connection changed or the comparison closed. Create a new comparison before using this plan."
+            error = "The source or target changed, or the comparison closed. Create a new comparison before using this plan."
             return false
         }
         return true
     }
 
+    private func acceptsDestination(_ destination: URL, extension suffix: String) -> Bool {
+        guard plan.engine == "duckdb" else { return true }
+        let output = destination.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        let paths = [source.profile?.duckdb?.path, target.profile?.duckdb?.path].compactMap { $0 }
+        let databaseFiles = paths.flatMap { path -> [String] in
+            let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            return [file, file + ".wal"]
+        }
+        let bundle = source.bundlePath.map { URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath().path.lowercased() }
+        guard destination.pathExtension.lowercased() == suffix, !databaseFiles.contains(output),
+              bundle.map({ output != $0 && !output.hasPrefix($0 + "/") }) ?? true else {
+            error = "Choose a separate file outside the selected databases and schema bundle."
+            return false
+        }
+        return true
+    }
+
+    var singleDuckDBTable: StructureMigrationObject? {
+        guard isValid, prepareTable != nil, target.profile != nil else { return nil }
+        return plan.singleDuckDBCreate(selected)
+    }
+
+    func prepareDuckDBTable() {
+        guard let table = singleDuckDBTable, targetIsCurrent(), prepareTable?(selected) == true else {
+            preparedTable = nil
+            error = "Choose one independent table from a current DuckDB comparison."
+            return
+        }
+        preparedTable = table.target.table
+        error = nil
+    }
+
+    var duckDBMigration: MigrationDraftDocument? {
+        guard isValid, plan.engine == "duckdb", (2...DuckDBAtomicCreateMigrationAdmission.maximumTables).contains(selected.count),
+              plan.selectionError(selected) == nil else { return nil }
+        let objects = plan.steps.filter { selected.contains($0.id) }.compactMap(\.duckDBCreate)
+        let draft = StructureMigrationDraft(version: 1, objects: objects, repairs: [])
+        guard objects.count == selected.count, DuckDBAtomicCreateMigrationAdmission.admitsDraft(draft,
+            supportsTypedCreate: true, supportsGroup: true, supportsAfter: true) else { return nil }
+        return MigrationDraftDocument(draft: draft)
+    }
+
+    func saveMigration(to destination: URL, expectedDocument: MigrationDraftDocument) {
+        guard targetIsCurrent(), acceptsDestination(destination, extension: "dbeermigration") else { return }
+        guard let document = duckDBMigration, document == expectedDocument else {
+            error = "The selected operations changed. Review the migration and save again."
+            return
+        }
+        do {
+            let limit = MigrationDraftDocument.maximumBytes
+            let version = try SQLFileBinding.reviewedVersion(at: destination, maximumBytes: limit)
+            _ = try SQLFileBinding.write(document.encoded(), to: destination, expectedVersion: version, maximumBytes: limit)
+            saved = true; error = nil
+        } catch { self.error = "The migration draft could not be saved. Check the destination and file size." }
+    }
+
     func save(to destination: URL, expectedSQL: String? = nil) {
-        guard let sql, targetIsCurrent() else { return }
+        guard let sql, targetIsCurrent(), acceptsDestination(destination, extension: "sql") else { return }
         guard expectedSQL == nil || expectedSQL == sql else {
             error = "The selected operations changed while the save dialog was open. Review the SQL and save again."
             return

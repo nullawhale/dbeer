@@ -8,6 +8,16 @@ import (
 )
 
 const OperationSupportCapability = "operationSupportV1"
+const DuckDBOperationSupportCapability = "duckdbOperationSupportV1"
+
+// Only regular tab and catalog owners opt in. Dedicated connections keep
+// their existing, closed capability sets and never inherit tab descriptors.
+func (c Command) ValidDuckDBOperationSupportRequest() bool {
+	s := c.Connection
+	return c.Type == "connect" && c.DuckDBOperationSupport && s != nil && s.Valid() &&
+		s.DatabaseEngine() == "duckdb" && s.DuckDB != nil && s.Policy != nil && s.Policy.ReadOnly != s.DuckDB.ReviewedWrites &&
+		s.SessionPurpose == "" && s.DuckDBFileIdentity == nil && s.DuckDBLinkOwner == "" && s.DuckDBSearchMatchOpen == ""
+}
 
 // OperationSupport describes eligibility in the context of its owning reply.
 // Object and result evidence is ephemeral and never grants write permission.
@@ -30,6 +40,10 @@ func (s OperationSupport) Valid() bool {
 	}
 	switch s.Engine {
 	case "postgresql", "mysql", "mariadb", "sqlite", "cassandra", "mongodb":
+	case "duckdb":
+		if s.Scope != "session" {
+			return false
+		}
 	default:
 		return false
 	}

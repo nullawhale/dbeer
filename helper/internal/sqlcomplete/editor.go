@@ -45,7 +45,7 @@ func FormatEditor(text, engine string, options FormatOptions) (string, error) {
 	if engine == "mongodb" {
 		return formatJSONEditor(text, indent)
 	}
-	if engine != "postgresql" && !mysqlLexicalEngine(engine) && engine != "cassandra" && engine != "sqlite" {
+	if engine != "postgresql" && !mysqlLexicalEngine(engine) && engine != "cassandra" && engine != "sqlite" && engine != "duckdb" {
 		return "", errors.New("Unsupported editor language.")
 	}
 	tokens, diagnostics := lex(text, engine)

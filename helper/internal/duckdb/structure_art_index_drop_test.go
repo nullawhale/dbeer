@@ -63,8 +63,12 @@ func prepareARTDropFixture(t *testing.T, store *tableedit.Store, owner tableedit
 	}
 	preview, err := store.Preview(owner, base.ID, draft)
 	want := []string{"DROP INDEX \"reviewed structure\".\"main\".\"selected_index\";"}
+	risk := duckDBARTIndexDropLimitation
+	if base.Indexes[0].Unique {
+		risk = duckDBARTIndexUniqueDropLimitation
+	}
 	if err != nil || preview.Plan == nil || !preview.Plan.Destructive || !slices.Equal(preview.Plan.SQL, want) ||
-		!slices.Equal(preview.Plan.Risks, []string{duckDBARTIndexDropLimitation}) || len(preview.Plan.Conditions) != 1 ||
+		!slices.Equal(preview.Plan.Risks, []string{risk}) || len(preview.Plan.Conditions) != 1 ||
 		preview.Plan.Conditions[0].Operation.Kind != "dropIndex" || preview.Plan.Conditions[0].NativeTargetID != base.NativeTargetID {
 		t.Fatal("exact selected DROP INDEX did not enter reviewed preview", err)
 	}
@@ -108,7 +112,10 @@ func TestDuckDBReviewedARTIndexDropRetainsOriginalTableAndDurableRows(t *testing
 func TestDuckDBReviewedARTIndexDropAdmitsOnlyOneSimpleExplicitIndex(t *testing.T) {
 	for _, statements := range [][]string{
 		nil,
-		{"UPDATE witness SET payload=8 WHERE id=2", "CREATE UNIQUE INDEX wrong ON witness(payload)"},
+		{"CREATE UNIQUE INDEX wrong ON witness(id)"},
+		{"CREATE UNIQUE INDEX wrong ON witness(payload,id)"},
+		{"UPDATE witness SET payload=8 WHERE id=2", "CREATE UNIQUE INDEX wrong ON witness(payload + 1)"},
+		{"CREATE INDEX wrong ON witness(payload)", "COMMENT ON INDEX wrong IS 'retain this'"},
 		{"CREATE INDEX wrong ON witness(id)"},
 		{"CREATE INDEX wrong ON witness(payload + 1)"},
 		{"CREATE INDEX first_idx ON witness(payload)", "CREATE INDEX second_idx ON witness(payload)"},
@@ -123,6 +130,55 @@ func TestDuckDBReviewedARTIndexDropAdmitsOnlyOneSimpleExplicitIndex(t *testing.T
 		}
 		owner.Close()
 		peer.Close()
+	}
+}
+
+func TestDuckDBReviewedARTIndexDropUniqueBindsTheOriginalConstraint(t *testing.T) {
+	for _, scenario := range []string{"applied", "replaced with nonunique", "lost commit"} {
+		t.Run(scenario, func(t *testing.T) {
+			actor, peer, target := artDropFixture(t, false)
+			artFixtureSQL(t, peer, "UPDATE witness SET payload=8 WHERE id=2")
+			artFixtureSQL(t, peer, "CREATE UNIQUE INDEX selected_index ON witness(payload)")
+			owner := artIndexReceiptProbe{actor, func(command reviewedTxCommand) bool {
+				return scenario == "lost commit" && command == reviewedCommitCommand
+			}}
+			var store tableedit.Store
+			base, apply := prepareARTDropFixture(t, &store, owner, target)
+			if !base.Indexes[0].Unique || !slices.Equal(base.Limitations, []string{duckDBARTIndexUniqueDropLimitation}) {
+				t.Fatal("removal lost the uniqueness warning")
+			}
+			if scenario == "replaced with nonunique" {
+				artFixtureSQL(t, peer, "DROP INDEX selected_index")
+				artFixtureSQL(t, peer, "CREATE INDEX selected_index ON witness(payload)")
+			}
+			reply, err := store.Apply(t.Context(), owner, apply)
+			outcome := reply.Outcome
+			if err != nil || outcome == nil || len(outcome.Steps) != 1 {
+				t.Fatal("missing removal receipt", err)
+			}
+			switch scenario {
+			case "applied":
+				if outcome.State != "applied" || outcome.Observed == nil || len(outcome.Observed.Indexes) != 0 ||
+					!slices.Equal(outcome.Observed.Limitations, base.Limitations) || outcome.Observed.NativeTargetID != base.NativeTargetID {
+					t.Fatal("removal did not retain the original table and selected UNIQUE warning")
+				}
+				artFixtureSQL(t, peer, "INSERT INTO witness VALUES(88,7)")
+			case "replaced with nonunique":
+				_, rows, err := peer.catalogQuery(t.Context(), "SELECT is_unique FROM system.main.duckdb_indexes() WHERE index_name='selected_index'")
+				if err != nil || !reflect.DeepEqual(rows, [][]any{{false}}) || outcome.State != "failed" ||
+					outcome.Steps[0].State != "notStarted" || outcome.Observed != nil {
+					t.Fatal("a replacement index inherited removal authority", err)
+				}
+			case "lost commit":
+				if outcome.State != "outcomeUnknown" || outcome.Steps[0].State != "unknown" || outcome.Observed != nil ||
+					outcome.RefreshError == "" || actor.TransactionStatus() != "unknown" {
+					t.Fatal("a lost UNIQUE removal acknowledgement became a known outcome")
+				}
+			}
+			if _, err := store.Apply(t.Context(), owner, apply); !errors.Is(err, tableedit.ErrStale) || !reflect.DeepEqual(store.Status().Outcome, outcome) {
+				t.Fatal("UNIQUE removal receipt changed or replayed", err)
+			}
+		})
 	}
 }
 

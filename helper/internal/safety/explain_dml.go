@@ -75,7 +75,7 @@ func mariaDBExplainInsertCTE(ts []token) bool {
 	return true
 }
 
-// DuckDBWorkingCopyDML admits direct DML and one closed INSERT CTE shape.
+// DuckDBWorkingCopyDML admits direct DML and one closed writable CTE.
 // The disposable owner must also verify the native prepared statement type.
 func DuckDBWorkingCopyDML(sql string) (Statement, string, bool) {
 	l := lexer{sql: sql, engine: "duckdb"}
@@ -86,8 +86,11 @@ func DuckDBWorkingCopyDML(sql string) (Statement, string, bool) {
 	if ts[len(ts)-1].kind == symbol && ts[len(ts)-1].text == ";" {
 		ts = ts[:len(ts)-1]
 	}
-	if ts[0].kind == word && ts[0].text == "WITH" && duckDBWorkingCopyInsertCTE(sql, ts) {
-		return Statement{ts[0].start, ts[len(ts)-1].end, Read, "duckdb_working_copy_explain"}, "insertCTE", true
+	if ts[0].kind == word && ts[0].text == "WITH" {
+		if kind := duckDBWorkingCopyCTE(sql, ts); kind != "" {
+			return Statement{ts[0].start, ts[len(ts)-1].end, Read, "duckdb_working_copy_explain"}, kind, true
+		}
+		return Statement{}, "", false
 	}
 	if ts[0].kind != word || !oneOf(ts[0].text, "INSERT", "UPDATE", "DELETE") || len(ts) < 3 ||
 		ts[0].text == "INSERT" && (ts[1].kind != word || ts[1].text != "INTO") ||
@@ -102,34 +105,105 @@ func DuckDBWorkingCopyDML(sql string) (Statement, string, bool) {
 	return Statement{ts[0].start, ts[len(ts)-1].end, Read, "duckdb_working_copy_explain"}, target.Statement, true
 }
 
-func duckDBWorkingCopyInsertCTE(sql string, tokens []token) bool {
+func duckDBWorkingCopyCTE(sql string, tokens []token) string {
 	if len(tokens) != 8 || tokens[1].kind != word || !duckDBWorkingCopyCTEName(tokens[1].text) ||
 		!words(tokens[2:3], "AS") || tokens[3].kind != group || tokens[3].text != "(" ||
 		!words(tokens[4:5], "SELECT") || tokens[5].kind != symbol || tokens[5].text != "*" ||
 		!words(tokens[6:8], "FROM", tokens[1].text) {
-		return false
+		return ""
 	}
 	body := tokens[3].children
-	if len(body) < 7 || !words(body[:2], "INSERT", "INTO") || !isName(body[2]) ||
+	if len(body) < 7 ||
 		!words(body[len(body)-2:len(body)-1], "RETURNING") ||
 		body[len(body)-1].kind != symbol || body[len(body)-1].text != "*" ||
 		!duckDBWorkingCopyTokens(sql, body) {
-		return false
+		return ""
 	}
-	if target, valid := explainTargetTokens("duckdb", body, 0); !valid || target.Statement != "insert" {
-		return false
+	target, valid := explainTargetTokens("duckdb", body, 0)
+	if !valid {
+		return ""
 	}
-
-	// Account for the entire body. Only [catalog.]schema.table, optional
-	// column names and one or more VALUES tuples precede RETURNING *.
 	end := len(body) - 2
-	i := 3
+	i := 1
+	switch target.Statement {
+	case "insert":
+		if !words(body[:2], "INSERT", "INTO") {
+			return ""
+		}
+		i++
+	case "delete":
+		if !words(body[:2], "DELETE", "FROM") {
+			return ""
+		}
+		i++
+	case "update":
+	default:
+		return ""
+	}
+	if !isName(body[i]) {
+		return ""
+	}
+	i++
 	for range 2 {
 		if i+1 >= end || body[i].kind != symbol || body[i].text != "." || !isName(body[i+1]) {
 			break
 		}
 		i += 2
 	}
+	if i >= end {
+		return ""
+	}
+	if target.Statement == "insert" {
+		if !duckDBWorkingCopyInsertValues(body[i:end]) {
+			return ""
+		}
+		return "insertCTE"
+	}
+	// A single explicit target, assignments (for UPDATE) and a required
+	// predicate. No FROM/USING, joins, nested reads or second write.
+	tail := body[i:end]
+	if !duckDBWorkingCopyCTEValues(tail) {
+		return ""
+	}
+	where := -1
+	for index, t := range tail {
+		if t.kind == word && oneOf(t.text, "FROM", "USING", "JOIN", "VALUES") {
+			return ""
+		}
+		if t.kind == word && t.text == "WHERE" {
+			if where >= 0 {
+				return ""
+			}
+			where = index
+		}
+	}
+	if where < 0 || where == len(tail)-1 {
+		return ""
+	}
+	if target.Statement == "delete" {
+		if where != 0 {
+			return ""
+		}
+		return "deleteCTE"
+	}
+	if where < 4 || !words(tail[:1], "SET") {
+		return ""
+	}
+	start := 1
+	for i := start; i <= where; i++ {
+		if i == where || tail[i].kind == symbol && tail[i].text == "," {
+			if i-start < 3 || !isName(tail[start]) || tail[start+1].kind != symbol || tail[start+1].text != "=" {
+				return ""
+			}
+			start = i + 1
+		}
+	}
+	return "updateCTE"
+}
+
+func duckDBWorkingCopyInsertValues(body []token) bool {
+	// Optional column names and one or more VALUES tuples.
+	i, end := 0, len(body)
 	if i < end && body[i].kind == group && body[i].text == "(" {
 		if !identifierList(body[i]) {
 			return false

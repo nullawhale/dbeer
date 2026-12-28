@@ -119,12 +119,21 @@ extension ApplicationWorkspace {
             throw ChangesClientError(message: "The source session changed or has an active transaction. Discard local changes and run the query again before editing.")
         }
         if profile.engine == .duckdb {
+            guard DuckDBReviewedWriteAdmission.withinValueBudget(request) else {
+                throw ChangesClientError(message: "Apply smaller batches of DuckDB rows. The original and edited values must fit within 1 MiB.")
+            }
             guard runtime.supportsGridEditing, runtime.transactionStatus == .idle,
                   grid.querySource == nil, document.table == grid.reference,
                   grid.duckDBBrowseSessionID == boundSessionID,
                   grid.duckDBChangeSourceID == request.sourceServerIdentity,
                   !DuckDBReviewedWriteAdmission.needsRowsCapability(request) || runtime.supportsDuckDBReviewedRows,
-                  DuckDBReviewedWriteAdmission.admits(request) else {
+                  !grid.duckDBRequiresTypedRows || runtime.supportsDuckDBReviewedTypedRows,
+                  !grid.duckDBRequiresScalarRows || runtime.supportsDuckDBReviewedScalarRows,
+                  !grid.duckDBRequiresTableRows || runtime.supportsDuckDBReviewedTableRows,
+                  DuckDBReviewedWriteAdmission.admits(request, supportsTypedRows: runtime.supportsDuckDBReviewedTypedRows,
+                    supportsScalarRows: runtime.supportsDuckDBReviewedScalarRows,
+                    supportsTableRows: runtime.supportsDuckDBReviewedTableRows,
+                    keyColumns: grid.duckDBKeyColumns) else {
                 throw ChangesClientError(message: "Reload the DuckDB table from the current reviewed-write connection before editing.")
             }
         }
@@ -149,7 +158,10 @@ extension ApplicationWorkspace {
                   runtime.ssh == boundSettings.ssh, runtime.sqlite == boundSettings.sqlite, runtime.mongodb == boundSettings.mongodb,
                   runtime.duckdb == boundSettings.duckdb,
                   profile.engine != .duckdb || runtime.supportsGridEditing && runtime.transactionStatus == .idle &&
-                    grid.duckDBBrowseSessionID == boundSessionID && document.table == grid.reference,
+                    grid.duckDBBrowseSessionID == boundSessionID && document.table == grid.reference &&
+                    (!grid.duckDBRequiresTypedRows || runtime.supportsDuckDBReviewedTypedRows) &&
+                    (!grid.duckDBRequiresScalarRows || runtime.supportsDuckDBReviewedScalarRows) &&
+                    (!grid.duckDBRequiresTableRows || runtime.supportsDuckDBReviewedTableRows),
                   runtime.passwordCommand == boundSettings.passwordCommand,
                   (runtime.sslRootCert.isEmpty ? nil : runtime.sslRootCert) == boundSettings.sslRootCert else {
                 throw ChangesClientError(message: "The profile changed after this table was loaded. Reconnect the profile and reload the table before previewing or applying changes.")
@@ -174,7 +186,10 @@ extension ApplicationWorkspace {
         guard let sessionID = connected.sessionId else { throw ChangesClientError(message: "The changes session could not be opened.") }
         if profile.engine == .duckdb, connected.engine != .duckdb ||
             connected.capabilities?.contains(DuckDBReviewedWriteAdmission.capability) != true || connected.transactionStatus != .idle ||
-            (DuckDBReviewedWriteAdmission.needsRowsCapability(request) && connected.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) != true) {
+            (DuckDBReviewedWriteAdmission.needsRowsCapability(request) && connected.capabilities?.contains(DuckDBReviewedWriteAdmission.rowsCapability) != true) ||
+            (grid.duckDBRequiresTypedRows && !DuckDBReviewedWriteAdmission.supportsTypedRows(Set(connected.capabilities ?? []))) ||
+            (grid.duckDBRequiresScalarRows && !DuckDBReviewedWriteAdmission.supportsScalarRows(Set(connected.capabilities ?? []))) ||
+            (grid.duckDBRequiresTableRows && !DuckDBReviewedWriteAdmission.supportsTableRows(Set(connected.capabilities ?? []))) {
             _ = try? await client.request(.disconnect(sessionId: sessionID))
             throw ChangesClientError(message: "The helper did not negotiate reviewed writes for this DuckDB file.")
         }

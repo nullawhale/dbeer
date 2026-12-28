@@ -89,7 +89,7 @@ func lex(text, engine string) ([]token, []Diagnostic) {
 			add(commentToken, start, i, "", depth > 0)
 			continue
 		}
-		if (engine == "postgresql" || engine == "cassandra" && strings.HasPrefix(text[i:], "$$")) && text[i] == '$' {
+		if (engine == "postgresql" || engine == "duckdb" || engine == "cassandra" && strings.HasPrefix(text[i:], "$$")) && text[i] == '$' {
 			end := i + 1
 			for end < len(text) {
 				r, size := utf8.DecodeRuneInString(text[end:])

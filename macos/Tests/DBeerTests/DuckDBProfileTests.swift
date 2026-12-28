@@ -508,7 +508,15 @@ struct DuckDBProfileTests {
             #expect(decisions.count == 2 && analyzed.mode == .analyze && analyzed.status == "tree" && analyzed.complete)
             #expect(analyzed.nodes.contains { $0.metrics["operatorRows"]?.value == "250" })
             #expect(analyzed.nodes.contains { $0.metrics["operatorTime"]?.unit == "ms" && $0.metrics["operatorTime"]?.basis == "total" })
-            #expect(ExplainRanking(analyzed).entries.isEmpty)
+            #expect(ExplainFlameBasis.selection(.inclusiveTime, for: analyzed) == .operatorTime)
+            #expect(ExplainFlameBasis.choices(for: plan) == [.estimatedCardinality])
+            let measured = ExplainRanking(analyzed)
+            #expect(!measured.entries.isEmpty && measured.entries.count <= 3)
+            for entry in measured.entries {
+                let captured = try #require(analyzed.nodes.first { $0.id == entry.id })
+                #expect(!analyzed.roots.contains(entry.id))
+                #expect(captured.metrics["operatorTime"]?.decimal == entry.score)
+            }
             #expect(document.runtime === runtime && runtime.sessionId == owner && runtime.transactionStatus == .idle && runtime.result == initialRows)
 
             let baseline = try #require(await workspace.planArtifacts.save(estimate, title: "DuckDB estimate", baselineName: "Estimate"))

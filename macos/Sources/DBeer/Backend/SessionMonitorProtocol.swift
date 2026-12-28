@@ -1,5 +1,34 @@
 import Foundation
 
+struct DuckDBLocalMonitor: Codable, Sendable, Equatable {
+    static let capability = "duckdbLocalMonitorV1"
+    static let notice = "Activity covers this file in the current helper. DuckDB runs in process and does not report other applications, server sessions or blocking relationships."
+    let memoryBytes: Int64
+    let tableMemoryBytes: Int64
+    let indexMemoryBytes: Int64
+    let temporaryBytes: Int64
+    let fileBytes: Int64
+    let walPresent: Bool
+    let walBytes: Int64
+    let blockBytes: Int64
+    let totalBlocks: Int64
+    let freeBlocks: Int64
+    let threadLimit: Int64
+    let connections: Int64
+    let activeReads: Int64
+    let reviewedWrites: Bool
+    let writerReserved: Bool
+
+    var valid: Bool {
+        memoryBytes >= 0 && tableMemoryBytes >= 0 && indexMemoryBytes >= 0 &&
+            indexMemoryBytes <= memoryBytes && tableMemoryBytes <= memoryBytes - indexMemoryBytes &&
+            temporaryBytes >= 0 && fileBytes > 0 && walBytes >= 0 && (walPresent || walBytes == 0) &&
+            blockBytes > 0 && totalBlocks >= 0 && freeBlocks >= 0 && freeBlocks <= totalBlocks &&
+            threadLimit > 0 && connections > 0 && activeReads >= 0 && activeReads < connections &&
+            (!writerReserved || reviewedWrites)
+    }
+}
+
 struct MonitoredSession: Codable, Sendable, Equatable, Identifiable {
     var id: String
     var user: String?
@@ -51,6 +80,7 @@ struct SessionMonitorSnapshot: Codable, Sendable, Equatable {
     var sessionsComplete: Bool
     var waitsComplete: Bool
     var notices: [String]
+    var duckdb: DuckDBLocalMonitor?
 
     static func validNumber(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 20 && (value == "0" || value.utf8.first != 48) &&
@@ -96,8 +126,11 @@ struct SessionMonitorSnapshot: Codable, Sendable, Equatable {
         return (days * 86_400 + hour * 3_600 + minute * 60 + second - offset, nanos)
     }
     var valid: Bool {
-        guard [.postgresql, .mysql, .mariadb].contains(engine),
-              let start = Self.date(collectionStartedAt), let end = Self.date(collectedAt), end >= start,
+        if engine == .duckdb {
+            guard duckdb?.valid == true, sessions.isEmpty, waits.isEmpty, !sessionsComplete, !waitsComplete,
+                  notices == [DuckDBLocalMonitor.notice] else { return false }
+        } else if duckdb != nil || ![.postgresql, .mysql, .mariadb].contains(engine) { return false }
+        guard let start = Self.date(collectionStartedAt), let end = Self.date(collectedAt), end >= start,
               sessions.count <= 500, waits.count <= 2_000, notices.count <= 16,
               sessions.allSatisfy(\.valid), waits.allSatisfy(\.valid),
               Set(sessions.map(\.id)).count == sessions.count,
@@ -106,5 +139,40 @@ struct SessionMonitorSnapshot: Codable, Sendable, Equatable {
               notices.allSatisfy({ !$0.isEmpty && Self.validText($0, limit: 1_024) }),
               let bytes = try? JSONEncoder().encode(self), bytes.count <= 4 * 1_024 * 1_024 else { return false }
         return true
+    }
+}
+
+private struct MonitorCodingKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
+extension SessionMonitorSnapshot {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        engine = try fields.decode(DatabaseEngine.self, forKey: .engine)
+        collectionStartedAt = try fields.decode(String.self, forKey: .collectionStartedAt)
+        collectedAt = try fields.decode(String.self, forKey: .collectedAt)
+        sessions = try fields.decode([MonitoredSession].self, forKey: .sessions)
+        waits = try fields.decode([MonitorWait].self, forKey: .waits)
+        sessionsComplete = try fields.decode(Bool.self, forKey: .sessionsComplete)
+        waitsComplete = try fields.decode(Bool.self, forKey: .waitsComplete)
+        notices = try fields.decode([String].self, forKey: .notices)
+        if engine == .duckdb {
+            let top = try decoder.container(keyedBy: MonitorCodingKey.self)
+            let metrics = try fields.nestedContainer(keyedBy: MonitorCodingKey.self, forKey: .duckdb)
+            guard Set(top.allKeys.map(\.stringValue)) == ["engine", "collectionStartedAt", "collectedAt", "sessions",
+                "waits", "sessionsComplete", "waitsComplete", "notices", "duckdb"],
+                Set(metrics.allKeys.map(\.stringValue)) == ["memoryBytes", "tableMemoryBytes", "indexMemoryBytes",
+                    "temporaryBytes", "fileBytes", "walPresent", "walBytes", "blockBytes", "totalBlocks", "freeBlocks",
+                    "threadLimit", "connections", "activeReads", "reviewedWrites", "writerReserved"] else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            duckdb = try fields.decode(DuckDBLocalMonitor.self, forKey: .duckdb)
+        } else if fields.contains(.duckdb) {
+            throw BackendTransportError(.invalidMessage)
+        }
     }
 }

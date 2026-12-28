@@ -53,6 +53,7 @@ func exactParquetWorkerWire(t *testing.T, data, expected []byte) {
 func TestDuckDBParquetWorkerModePrecedesOrdinaryDispatch(t *testing.T) {
 	for _, args := range [][]string{
 		{parquetWorkerFlag, "--mcp"}, {"--language-server", parquetWorkerFlag}, {parquetWorkerFlag + "=other"}, {parquetWorkerFlag, "--build-info"},
+		{parquetImportWorkerFlag, "--mcp"}, {parquetImportWorkerFlag, parquetWorkerFlag}, {parquetImportWorkerFlag + "=other"},
 	} {
 		var output bytes.Buffer
 		if err := runCommand(args, forbiddenProductInput{t}, &output, "", "", ""); err == nil || output.Len() != 0 {
@@ -60,14 +61,17 @@ func TestDuckDBParquetWorkerModePrecedesOrdinaryDispatch(t *testing.T) {
 		}
 	}
 	var output bytes.Buffer
-	if err := runCommand([]string{parquetWorkerFlag}, forbiddenProductInput{t}, &output, "invalid-metadata", "", ""); err != productidentity.ErrInvalid || output.Len() != 0 {
-		t.Fatal("worker bypassed compiled helper identity checks")
+	for _, worker := range []string{parquetWorkerFlag, parquetImportWorkerFlag} {
+		if err := runCommand([]string{worker}, forbiddenProductInput{t}, &output, "invalid-metadata", "", ""); err != productidentity.ErrInvalid || output.Len() != 0 {
+			t.Fatal("worker bypassed compiled helper identity checks")
+		}
 	}
 	fixture := readParquetWorkerFixture(t)
 	input := `{"type":"hello","requestId":"hello","protocolVersion":6}` + "\n" + string(fixture.Command) +
 		`{"type":"shutdown","requestId":"shutdown"}` + "\n"
 	replies := runMessages(t, input)
 	if len(replies) != 3 || replies[0].Type != "hello.ack" || slices.Contains(replies[0].Capabilities, protocol.DuckDBParquetPreviewCapability) != duckdb.Available() ||
+		slices.Contains(replies[0].Capabilities, protocol.DuckDBTransferParquetCapability) != duckdb.Available() ||
 		replies[1].Type != "error" || replies[1].Category != "protocol" || replies[1].RequestID != "parquet-preview-1" || replies[2].Type != "shutdown.ack" {
 		t.Fatal("ordinary helper accepted a worker operation or advertised incorrect support")
 	}

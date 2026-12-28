@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "capability": "duckdbReviewedTableRowsV1",
+  "preview": {
+    "type": "changes.preview",
+    "requestId": "defined-preview",
+    "queryId": "defined-insert",
+    "sessionId": "defined-owner",
+    "changes": {
+      "schema": "main",
+      "table": "related_rows",
+      "sourceServerIdentity": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "duckDBDefaults": true,
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "INTEGER",
+          "engine": "duckdb"
+        },
+        {
+          "name": "tenant",
+          "nativeType": "VARCHAR",
+          "engine": "duckdb"
+        },
+        {
+          "name": "parent_id",
+          "nativeType": "UBIGINT",
+          "engine": "duckdb"
+        },
+        {
+          "name": "choice",
+          "nativeType": "INTEGER",
+          "engine": "duckdb"
+        },
+        {
+          "name": "note",
+          "nativeType": "VARCHAR",
+          "engine": "duckdb"
+        },
+        {
+          "name": "display_name",
+          "nativeType": "VARCHAR",
+          "engine": "duckdb"
+        },
+        {
+          "name": "qty",
+          "nativeType": "INTEGER",
+          "engine": "duckdb"
+        },
+        {
+          "name": "total",
+          "nativeType": "INTEGER",
+          "engine": "duckdb"
+        }
+      ],
+      "changes": [
+        {
+          "kind": "insert",
+          "values": [
+            {
+              "column": "id",
+              "value": {
+                "kind": "text",
+                "value": "1"
+              }
+            },
+            {
+              "column": "tenant",
+              "value": {
+                "kind": "text",
+                "value": "blue"
+              }
+            },
+            {
+              "column": "parent_id",
+              "value": {
+                "kind": "text",
+                "value": "7"
+              }
+            },
+            {
+              "column": "choice",
+              "value": {
+                "kind": "text",
+                "value": "5"
+              }
+            },
+            {
+              "column": "note",
+              "value": {
+                "kind": "default"
+              }
+            },
+            {
+              "column": "display_name",
+              "value": {
+                "kind": "default"
+              }
+            },
+            {
+              "column": "qty",
+              "value": {
+                "kind": "default"
+              }
+            },
+            {
+              "column": "total",
+              "value": {
+                "kind": "default"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "picker": {
+    "type": "catalog",
+    "requestId": "related-key",
+    "sessionId": "defined-owner",
+    "queryId": "typed-picker",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "duckdbForeignKeyPicker",
+      "schema": "main",
+      "object": "related_parent",
+      "objectKind": "table",
+      "duckdbForeignKeyPickerSourceQueryId": "source-browse",
+      "duckdbForeignKeyPickerType": "UBIGINT",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "ext",
+          "operator": "eq",
+          "value": "18446744073709551615"
+        }
+      }
+    }
+  },
+  "labelCapability": "duckdbForeignKeyLabelsV1",
+  "label": {
+    "type": "catalog",
+    "requestId": "related-label",
+    "sessionId": "defined-owner",
+    "queryId": "label-picker",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "duckdbForeignKeyPicker",
+      "schema": "main",
+      "object": "related_parent",
+      "objectKind": "table",
+      "duckdbForeignKeyPickerSourceQueryId": "source-browse",
+      "duckdbForeignKeyPickerType": "VARCHAR",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "label",
+          "operator": "contains",
+          "value": "et"
+        }
+      },
+      "duckdbForeignKeyPickerLabel": true
+    }
+  }
+}

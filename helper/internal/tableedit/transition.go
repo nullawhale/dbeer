@@ -7,8 +7,11 @@ import (
 )
 
 type Condition struct {
-	MariaDBDecimalNarrowing bool `json:",omitempty"`
-	MariaDBVarcharNarrowing bool `json:",omitempty"`
+	DuckDBEnum              *DuckDBEnum           `json:",omitempty"`
+	DuckDBSequence          *DuckDBSequence       `json:",omitempty"`
+	DuckDBCreate            *DuckDBCreateEvidence `json:",omitempty"`
+	MariaDBDecimalNarrowing bool                  `json:",omitempty"`
+	MariaDBVarcharNarrowing bool                  `json:",omitempty"`
 
 	MariaDBMixedRebuild bool `json:",omitempty"`
 

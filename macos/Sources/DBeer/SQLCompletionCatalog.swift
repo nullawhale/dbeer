@@ -4,6 +4,7 @@ import Foundation
 /// client and cannot open a restored connection.
 struct SQLCompletionCatalog {
     private var profiles: [UUID: [SQLCompletionRelation]] = [:]
+    private var duckDBOwners: [UUID: ERDiagramLoadContext] = [:]
     private static let limit = 10_000
 
     func context(profileID: UUID?) -> SQLCompletionContext {
@@ -35,9 +36,61 @@ struct SQLCompletionCatalog {
             .sorted { (Int($0[key] ?? "0") ?? 0) < (Int($1[key] ?? "0") ?? 0) }.compactMap { $0["name"] }
     }
 
-    mutating func remove(profileID: UUID) { profiles[profileID] = nil }
+    mutating func remove(profileID: UUID) {
+        profiles[profileID] = nil
+        duckDBOwners[profileID] = nil
+    }
+
+    func duckDBOwner(_ id: UUID) -> ERDiagramLoadContext? { duckDBOwners[id] }
+
+    // Install a complete read-only snapshot atomically. The helper supplies
+    // declared keys only. Confirmed user mappings are merged in memory later.
+    mutating func recordDuckDB(_ records: [[String: String]], owner: ERDiagramLoadContext) {
+        remove(profileID: owner.profileID)
+        guard owner.engine == .duckdb, records.count <= 200 else { return }
+        func identity(_ schema: String, _ name: String) -> Data { Data((schema + "\0" + name).utf8) }
+        func folded(_ name: String) -> Data { Data(name.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }) }
+        var seen = Set<Data>()
+        var columns: [Data: Set<Data>] = [:]
+        var relations: [SQLCompletionRelation] = []
+        var remainingColumns = 1_000, remainingKeyColumns = 1_000
+        for row in records {
+            guard row.count == 6, row["kind"] == "table", let schema = row["schema"], let name = row["name"],
+                  ERTableID.validName(schema), ERTableID.validName(name), seen.insert(folded(schema + "\0" + name)).inserted,
+                  let names = row["columns"], let keys = row["foreignKeys"],
+                  names.utf8.count <= 262_144, keys.utf8.count <= 262_144,
+                  let fields = try? JSONDecoder().decode([String].self, from: Data(names.utf8)),
+                  !fields.isEmpty, fields.count <= remainingColumns, fields.allSatisfy(ERTableID.validName),
+                  Set(fields.map(folded)).count == fields.count,
+                  (try? ExactJSONKeys.validate(Data(keys.utf8), maximumBytes: 262_144)) != nil,
+                  let foreignKeys = try? JSONDecoder().decode([SQLCompletionForeignKey].self, from: Data(keys.utf8)),
+                  foreignKeys.count <= 64, Set(foreignKeys.map { Data($0.name.utf8) }).count == foreignKeys.count else { return }
+            let entries = CatalogColumnTypeEntry.parse(row["columnTypeEntries"], columns: fields)
+            guard entries.map({ Data($0.name.utf8) }) == fields.map({ Data($0.utf8) }),
+                  entries.allSatisfy({ $0.comparison == nil }) else { return }
+            remainingColumns -= fields.count
+            columns[identity(schema, name)] = Set(fields.map { Data($0.utf8) })
+            relations.append(.init(schema: schema, name: name, kind: "table", columns: fields, foreignKeys: foreignKeys,
+                                   columnTypes: displayTypes(entries), columnTypeEntries: entries))
+        }
+        for relation in relations {
+            for key in relation.foreignKeys {
+                guard key.origin == "declared", ERTableID.validName(key.name), ERTableID.validName(key.targetTable),
+                      relation.schema.utf8.elementsEqual(key.targetSchema.utf8), (1...32).contains(key.columns.count),
+                      key.columns.count <= remainingKeyColumns, let source = columns[identity(relation.schema, relation.name)],
+                      let target = columns[identity(key.targetSchema, key.targetTable)],
+                      Set(key.columns.map { Data($0.source.utf8) }).count == key.columns.count,
+                      Set(key.columns.map { Data($0.target.utf8) }).count == key.columns.count,
+                      key.columns.allSatisfy({ source.contains(Data($0.source.utf8)) && target.contains(Data($0.target.utf8)) }) else { return }
+                remainingKeyColumns -= key.columns.count
+            }
+        }
+        profiles[owner.profileID] = relations
+        duckDBOwners[owner.profileID] = owner
+    }
 
     mutating func record(_ records: [[String: String]], request: CatalogRequest, profileID: UUID) {
+        duckDBOwners[profileID] = nil
         var relations = profiles[profileID] ?? []
         switch request.kind {
         case "completion":

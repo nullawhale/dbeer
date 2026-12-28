@@ -65,6 +65,16 @@ actor StandaloneOperationHelper {
         return try await client.request(command)
     }
 
+    func supportsDuckDBTransferBooleanTarget() async -> Bool {
+        guard feature == .dataTransfer, !closed else { return false }
+        return await client.supportsDuckDBTransferBooleanTarget()
+    }
+
+    func supportsDuckDBTransferScalars() async -> Bool {
+        guard feature == .dataTransfer, !closed else { return false }
+        return await client.supportsDuckDBTransferScalars()
+    }
+
     func shutdown() async {
         if let shutdownTask { await shutdownTask.value; return }
         closed = true

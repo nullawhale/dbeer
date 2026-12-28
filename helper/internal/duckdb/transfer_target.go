@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"math"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,12 @@ func OpenTransferTarget(ctx context.Context, settings protocol.Connection, readO
 		settings.DuckDBFileIdentity != nil || settings.SessionPurpose != "" || settings.Policy == nil || settings.Policy.ReadOnly {
 		return nil, dt.ErrInvalid
 	}
+	// Opening a writable DuckDB database may replay and checkpoint a WAL.
+	// A stale transfer must refuse that file before asking DuckDB to open it.
+	path, identity, err := inspectFile(settings.DuckDB.Path)
+	if err != nil || !cleanTransferFile(path) {
+		return nil, dt.ErrChanged
+	}
 	local, policy := *settings.DuckDB, *settings.Policy
 	local.ReviewedWrites, policy.ReadOnly = !readOnly, readOnly
 	settings.DuckDB, settings.Policy = &local, &policy
@@ -35,8 +43,22 @@ func OpenTransferTarget(ctx context.Context, settings protocol.Connection, readO
 		return nil, err
 	}
 	session := physical.(*Session)
+	if session.identity != identity || session.resolved != path || !cleanTransferFile(path) {
+		session.Close()
+		return nil, dt.ErrChanged
+	}
 	session.transferSourceVerified = false
 	return &transferTarget{Session: session}, nil
+}
+
+func cleanTransferFile(path string) bool {
+	for _, extension := range []string{backupWAL, backupCheckpoint} {
+		rev, err := transferRevision(path+extension, true)
+		if err != nil || rev != (transferFileRevision{}) {
+			return false
+		}
+	}
+	return true
 }
 
 type transferTargetDefinition struct {
@@ -47,11 +69,16 @@ type transferTargetDefinition struct {
 }
 
 func makeTransferTarget(catalog, schema, table string, columns []protocol.TransferColumn) (transferTargetDefinition, error) {
+	return makeTransferDefinition(catalog, schema, table, columns, nil)
+}
+
+func makeTransferDefinition(catalog, schema, table string, columns []protocol.TransferColumn, existingTypes []string) (transferTargetDefinition, error) {
 	var output transferTargetDefinition
 	foldedCatalog := foldCatalogIdentifier(catalog)
 	if schema != "main" || !validTransferName(catalog) || !validTransferName(table) ||
 		foldedCatalog == "temp" || foldedCatalog == "system" ||
-		len(columns) == 0 || len(columns) > protocol.MaxDuckDBTransferTargetColumns {
+		len(columns) == 0 || len(columns) > protocol.MaxDuckDBTransferTargetColumns ||
+		existingTypes != nil && len(existingTypes) != len(columns) {
 		return output, dt.ErrInvalid
 	}
 	names := make([]string, len(columns))
@@ -64,18 +91,12 @@ func makeTransferTarget(catalog, schema, table string, columns []protocol.Transf
 			return output, dt.ErrInvalid
 		}
 		seen[folded] = true
-		var nativeType string
-		switch column.Type {
-		case "text":
-			nativeType = "VARCHAR"
-		case "integer":
-			nativeType = "BIGINT"
-		case "binary":
-			nativeType = "BLOB"
-		case "decimal":
-			nativeType = fmt.Sprintf("DECIMAL(%d,%d)", column.Precision, column.Scale)
-		default:
-			return output, dt.ErrInvalid
+		nativeType := column.DuckDBNativeType()
+		if existingTypes != nil && existingTypes[i] != nativeType {
+			if nativeType != "BIGINT" || existingTypes[i] != "INTEGER" {
+				return output, dt.ErrInvalid
+			}
+			nativeType = "INTEGER"
 		}
 		names[i] = quoteCatalogIdentifier(column.Name)
 		parts[i] = names[i] + " " + nativeType
@@ -90,14 +111,16 @@ func makeTransferTarget(catalog, schema, table string, columns []protocol.Transf
 	}
 	output.relation = catalogRelation{database: catalog}
 	name := output.relation.name(schema, table, true)
-	output.create = "CREATE TABLE " + name + " (" + strings.Join(parts, ", ") + ");"
+	if existingTypes == nil {
+		output.create = "CREATE TABLE " + name + " (" + strings.Join(parts, ", ") + ");"
+	}
 	output.insert = "INSERT INTO " + name + " (" + strings.Join(names, ", ") + ") VALUES (" + strings.Join(arguments, ", ") + ");"
 	return output, nil
 }
 
 func (s *transferTarget) preflight(ctx context.Context, schema, table string, columns []protocol.TransferColumn) (transferTargetDefinition, string, error) {
 	var definition transferTargetDefinition
-	if s.conn.Ptr == nil {
+	if s.conn.Ptr == nil || dt.DuckDBTransferDestination(ctx) != "" && !s.plainTransferPairTypes(ctx) {
 		return definition, "", dt.ErrInvalid
 	}
 	main, wal, err := s.transferRevision()
@@ -207,6 +230,16 @@ func (s *transferTarget) applyRows(ctx context.Context, definition transferTarge
 			var state db.State
 			if cell.Kind == "null" {
 				state = db.BindNull(statement, index)
+			} else if native := definition.shape[j].nativeType; native == "FLOAT" || native == "DOUBLE" {
+				bits, err := strconv.ParseUint(*cell.Value, 16, 64)
+				if err != nil {
+					return dt.ErrInvalid
+				}
+				if native == "FLOAT" {
+					state = db.BindFloat(statement, index, math.Float32frombits(uint32(bits)))
+				} else {
+					state = db.BindDouble(statement, index, math.Float64frombits(bits))
+				}
 			} else {
 				state = db.BindVarcharLength(statement, index, *cell.Value, db.IdxT(len(*cell.Value)))
 			}
@@ -274,23 +307,58 @@ func (s *transferTarget) TransferApply(ctx context.Context, schema, table, ident
 
 func (s *transferTarget) applyTransfer(ctx context.Context, schema, table, identity string, columns []protocol.TransferColumn, read dt.RowReader,
 	progress func(int64), loseAck func(reviewedTxCommand) bool) (output dt.Result, err error) {
+	return s.applyTransferPlan(ctx, schema, table, identity, columns, read, progress, false, loseAck)
+}
+
+func (s *transferTarget) applyTransferPlan(ctx context.Context, schema, table, identity string, columns []protocol.TransferColumn, read dt.RowReader,
+	progress func(int64), appendRows bool, loseAck func(reviewedTxCommand) bool) (output dt.Result, err error) {
 	if !s.managedWrites {
 		return output, dt.ErrInvalid
 	}
-	definition, actual, err := s.preflight(ctx, schema, table, columns)
-	if err != nil {
-		return output, err
-	}
-	if actual != identity {
-		return output, dt.ErrChanged
+	var definition transferTargetDefinition
+	if !appendRows {
+		var actual string
+		definition, actual, err = s.preflight(ctx, schema, table, columns)
+		if err != nil {
+			return output, err
+		}
+		if actual != identity {
+			return output, dt.ErrChanged
+		}
 	}
 	rows, expected, err := collectTransferTarget(ctx, columns, read)
 	if err != nil {
 		return output, err
 	}
+	release, err := s.reserveManagedWriter(ctx)
+	if err != nil {
+		if err == errReviewedChangeSource {
+			return output, dt.ErrChanged
+		}
+		return output, err
+	}
+	defer release()
+	var before transferAppendState
+	if appendRows {
+		if len(rows) == 0 || len(identity) != 64 {
+			return output, dt.ErrInvalid
+		}
+		// Resolve the catalog for the transaction owner. The entire table is
+		// captured and compared inside the transaction, before the first INSERT.
+		meta, err := s.appendCatalog(ctx, schema, table)
+		if err := ctx.Err(); err != nil {
+			return output, err
+		}
+		if err != nil || !meta.target.Matches(columns) {
+			return output, dt.ErrAppendChanged
+		}
+		definition = meta.definition
+	}
 	tx := &reviewedTransaction{owner: s.conn, catalog: definition.relation.database,
-		plan:    []reviewedStatement{{sql: definition.create, kind: db.StatementTypeCreate}},
 		receipt: reviewedTxReceipt{State: reviewedTxArmed}, loseAck: loseAck}
+	if !appendRows {
+		tx.plan = []reviewedStatement{{sql: definition.create, kind: db.StatementTypeCreate}}
+	}
 	defer func() {
 		receipt := tx.Status()
 		if receipt.State == reviewedTxActive || receipt.State == reviewedTxRollbackOnly {
@@ -308,24 +376,50 @@ func (s *transferTarget) applyTransfer(ctx context.Context, schema, table, ident
 	if err = tx.Begin(ctx); err != nil {
 		return output, err
 	}
-	if _, observed, err := s.preflight(ctx, schema, table, columns); err != nil || observed != identity {
-		return output, dt.ErrChanged
-	}
-	if err = tx.ApplyNext(ctx); err != nil {
-		return output, err
+	if appendRows {
+		before, err = s.appendSnapshot(ctx, schema, table)
+		if err := ctx.Err(); err != nil {
+			return output, err
+		}
+		if err != nil || before.target.Digest != identity || !before.target.Matches(columns) || before.definition.insert != definition.insert {
+			return output, dt.ErrAppendChanged
+		}
+		for _, row := range rows {
+			if err := before.checkRow(row); err != nil {
+				return output, err
+			}
+		}
+		expected = before.rows
+		slices.Sort(expected)
+	} else {
+		if _, observed, err := s.preflight(ctx, schema, table, columns); err != nil || observed != identity {
+			return output, dt.ErrChanged
+		}
+		if err = tx.ApplyNext(ctx); err != nil {
+			return output, err
+		}
 	}
 	if err = s.applyRows(ctx, definition, rows, progress); err != nil {
 		return output, err
 	}
+	if appendRows {
+		after, err := s.appendCatalog(ctx, schema, table)
+		if err := ctx.Err(); err != nil {
+			return output, err
+		}
+		if err != nil || !reflect.DeepEqual(after.metadata, before.metadata) || !slices.Equal(after.target.PrimaryKey, before.target.PrimaryKey) {
+			return output, dt.ErrAppendChanged
+		}
+	}
 	if err = s.verifyRows(ctx, definition, schema, table, columns, expected); err != nil {
 		return output, err
 	}
-	if !s.sameFile() {
+	if !s.sameFile() || dt.RecheckDuckDBTransferPair(ctx) != nil {
 		return output, dt.ErrChanged
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return output, err
 	}
-	output.Rows, output.TableCreated = int64(len(rows)), true
+	output.Rows, output.TableCreated = int64(len(rows)), !appendRows
 	return output, nil
 }

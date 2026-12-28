@@ -5,9 +5,12 @@ extension ApplicationWorkspace {
         guard node.engine == .duckdb, node.kind == .object, node.objectKind == "table",
               let sessionID = node.duckDBStorageOwnerID, let service = services[node.profileID],
               service.sessionId == sessionID, service.connectionState == .connected, service.transactionStatus == .idle,
-              DuckDBStorageInfoAdmission.ownerCapabilities.isSubset(of: service.capabilities),
+              service.activeConnectionId == node.profileID, DuckDBStorageInfoAdmission.supports(service.capabilities),
               let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
-              profile.engine == .duckdb, profile.policy.readOnly, profile.duckdb?.reviewedWrites != true,
+              profile.engine == .duckdb, profile.policy == service.policy,
+              profile.duckdb?.reviewedWrites == service.duckdb?.reviewedWrites,
+              profile.policy.readOnly == service.capabilities.contains(DuckDBStorageInfoAdmission.capability),
+              (profile.duckdb?.reviewedWrites == true) == service.capabilities.contains(DuckDBStorageInfoAdmission.managedCapability),
               let path = profile.duckdb?.path, service.duckdb?.path.utf8.elementsEqual(path.utf8) == true else { return false }
         return true
     }
@@ -25,7 +28,8 @@ extension ApplicationWorkspace {
                 object: node.name, objectKind: "table")
             let reply = try await catalog(request, profileID: node.profileID, connectedSessionID: sessionID)
             guard inspection?.id == opened.id else { return }
-            guard !Task.isCancelled, canInspectDuckDBStorage(node), reply.sessionId == sessionID else {
+            guard !Task.isCancelled, canInspectDuckDBStorage(node), reply.sessionId == sessionID,
+                  DuckDBStorageInfoAdmission.validReply(reply) else {
                 inspection?.error = "The selected DuckDB table owner changed. Reopen it from the current catalog."
                 return
             }

@@ -35,6 +35,12 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 	if c.Structure == nil || !c.Structure.Valid(c.Type) {
 		return reject("protocol", "Invalid structure request.")
 	}
+	if c.Structure.ObserveDuckDBViews && duckDBStructureCapability(physical) != protocol.DuckDBReconstructionCapability {
+		return reject("unsupported", "View preservation requires a dedicated DuckDB reconstruction session.")
+	}
+	if c.Structure.ObserveDuckDBARTContent && duckDBStructureCapability(physical) != protocol.DuckDBARTIndexCreateCapability {
+		return reject("unsupported", "A content comparison requires a dedicated DuckDB ART creation owner.")
+	}
 	if c.Structure.ObserveMariaDBTimestampHistoryAppend {
 		if _, mariaDB := physical.(tableedit.MariaDBScopedPhysicalInspector); !mariaDB {
 			return reject("unsupported", "Timestamp history append is a MariaDB structure operation.")
@@ -58,6 +64,10 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		owner.migration.Close()
 		owner.invalidateGrant()
 		result, err = owner.structure.Load(ctx, a, *c.Structure.Target)
+		if err == nil && result.Baseline != nil && len(result.Baseline.DuckDBViews) > 0 && !c.Structure.ObserveDuckDBViews {
+			owner.structure.Close()
+			return reject("unsupported", "Review the existing view projections before reconstructing this table.")
+		}
 		owner.mariaDBNativeStorageAppendLoaded = err == nil && c.Structure.ObserveMariaDBNativeStorageAppend &&
 			result.Baseline != nil && result.Baseline.Engine == "mariadb" && result.Baseline.MariaDBNativeStorageAppendReady
 		owner.mariaDBTimestampHistoryAppendLoaded = err == nil && c.Structure.ObserveMariaDBTimestampHistoryAppend &&
@@ -107,7 +117,11 @@ func (owner *owner) runStructure(ctx context.Context, physical adapter.Session, 
 		if c.Structure.Draft.MariaDBVarcharWiden && !owner.mariaDBVarcharWidenLoaded {
 			return reject("unsupported", "Load an eligible column with the scoped MariaDB VARCHAR observation before reviewing the locked widening.")
 		}
-		result, err = owner.structure.PreviewContext(ctx, a, c.Structure.BaselineID, *c.Structure.Draft)
+		if c.Structure.DuckDBReconstructionChecks {
+			result, err = owner.structure.CheckedDuckDBPreview(ctx, a, c.Structure.BaselineID, *c.Structure.Draft)
+		} else {
+			result, err = owner.structure.PreviewContext(ctx, a, c.Structure.BaselineID, *c.Structure.Draft)
+		}
 		if err == nil && result.Plan.IsMariaDBAutoIncrementEnable() && !owner.mariaDBAutoIncrementEnableLoaded {
 			owner.structure.Close()
 			return reject("unsupported", "Load the table with the scoped MariaDB AUTO_INCREMENT enable observation before reviewing COPY.")

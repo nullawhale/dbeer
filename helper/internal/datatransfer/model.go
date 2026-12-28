@@ -1,4 +1,4 @@
-// Package datatransfer owns reviewed, immutable new-table transfer plans.
+// Package datatransfer owns reviewed, immutable data transfer plans.
 package datatransfer
 
 import (
@@ -26,6 +26,11 @@ var ErrChanged = errors.New("The source structure changed. Describe and review t
 var ErrExists = errors.New("The destination already exists. Choose a new table name.")
 var ErrQuota = errors.New("The private transfer workspace exceeded its 4 GiB limit.")
 var ErrDuckDBTargetLimit = errors.New("This DuckDB destination accepts up to 10,000 rows and 8 MiB of mapped values.")
+var ErrAppendChanged = errors.New("The DuckDB destination changed. Read the columns and review the transfer again.")
+var ErrAppendShape = errors.New("Choose a plain DuckDB table in main with supported columns and at most a primary key.")
+var ErrAppendConflict = errors.New("A primary key conflicts with an existing or incoming row. No rows were added.")
+var ErrAppendLimit = errors.New("Existing and incoming DuckDB rows together must fit within 10,000 rows and 8 MiB of typed values.")
+var ErrAppendMapping = errors.New("Match each database source column to the destination type, decimal precision and scale, and nullability.")
 
 type Description struct {
 	Columns []protocol.TransferColumn
@@ -48,6 +53,36 @@ type Source interface {
 type Target interface {
 	TransferPreview(context.Context, string, string, []protocol.TransferColumn) (string, string, error)
 	TransferApply(context.Context, string, string, string, []protocol.TransferColumn, RowReader, func(int64)) (Result, error)
+}
+
+// Only the dedicated DuckDB target can opt into inserting into a table.
+// The mapping, destination identity and captured rows are frozen before Apply.
+type AppendReview struct {
+	Target   protocol.DuckDBTransferAppend
+	SQL      string
+	CheckRow func([]protocol.CellValue) error
+}
+
+type AppendTarget interface {
+	TransferAppendPreview(context.Context, string, string) (AppendReview, error)
+	TransferAppendApply(context.Context, string, string, string, []protocol.TransferColumn, RowReader, func(int64)) (Result, error)
+}
+
+func validAppendSource(engine string, source, columns []protocol.TransferColumn) bool {
+	for _, column := range columns {
+		if column.SourceIndex < 0 || column.SourceIndex >= len(source) {
+			return false
+		}
+		from := source[column.SourceIndex]
+		// MySQL-family BOOLEAN columns are exposed as integers. Normalize
+		// still requires every non-NULL captured value to be exactly 0 or 1.
+		boolean := (engine == "mysql" || engine == "mariadb") && from.Type == "integer" && column.Type == "boolean"
+		if !from.Valid() || from.SourceIndex != column.SourceIndex || from.Nullable != column.Nullable ||
+			from.Type != column.Type && !boolean || from.Precision != column.Precision || from.Scale != column.Scale {
+			return false
+		}
+	}
+	return true
 }
 
 type Database interface {
@@ -119,7 +154,7 @@ func Decimal(value string) (string, int, int, error) {
 }
 
 func Normalize(value protocol.CellValue, column protocol.TransferColumn, engine string) (protocol.CellValue, error) {
-	if !column.Valid() || value.Kind == "default" || !value.Valid(false) {
+	if !column.Valid() || engine != "duckdb" && column.DuckDBOnly() || value.Kind == "default" || !value.Valid(false) {
 		return value, ErrInvalid
 	}
 	if value.Kind == "null" {
@@ -145,10 +180,25 @@ func Normalize(value protocol.CellValue, column protocol.TransferColumn, engine 
 	if value.Kind != "text" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return value, ErrInvalid
 	}
+	if engine == "duckdb" && column.DuckDBScalar() {
+		canonical, ok := duckDBScalarText(column.DuckDBNativeType(), text)
+		if !ok {
+			return value, ErrInvalid
+		}
+		value.Value = &canonical
+		return value, nil
+	}
 	switch column.Type {
 	case "text":
 	case "integer":
-		n, err := strconv.ParseInt(text, 10, 64)
+		bits := 64
+		if column.DuckDBInteger32 {
+			if engine != "duckdb" {
+				return value, ErrInvalid
+			}
+			bits = 32
+		}
+		n, err := strconv.ParseInt(text, 10, bits)
 		if err != nil {
 			return value, ErrInvalid
 		}
@@ -219,6 +269,8 @@ func Infer(headers []string, rows [][]protocol.CellValue, engine string) ([]prot
 	notices := []string{}
 	kinds := []string{"integer", "decimal", "boolean", "date", "timestampTZ", "timestamp", "json", "binary", "text"}
 	if engine == "duckdb" {
+		// Boolean destination support is negotiated separately. Keep CSV
+		// suggestions compatible with older clients until explicitly mapped.
 		kinds = []string{"integer", "decimal", "binary", "text"}
 	}
 	for index, header := range headers {
@@ -337,7 +389,7 @@ func ValidateColumns(columns []protocol.TransferColumn, engine string) error {
 		if engine == "mariadb" {
 			key = strings.ToLower(key)
 		}
-		if !column.Valid() || engine == "duckdb" && !column.ValidDuckDBTarget() || seen[key] || (engine == "mysql" || engine == "mariadb") && utf8.RuneCountInString(column.Name) > 64 || engine == "postgresql" && len([]byte(column.Name)) > 63 || column.Type == "decimal" && !transferDecimalFits(engine, column.Precision, column.Scale) {
+		if !column.Valid() || engine == "duckdb" && !column.ValidDuckDBTarget() || engine != "duckdb" && column.DuckDBOnly() || seen[key] || (engine == "mysql" || engine == "mariadb") && utf8.RuneCountInString(column.Name) > 64 || engine == "postgresql" && len([]byte(column.Name)) > 63 || column.Type == "decimal" && !transferDecimalFits(engine, column.Precision, column.Scale) {
 			return ErrInvalid
 		}
 		seen[key] = true

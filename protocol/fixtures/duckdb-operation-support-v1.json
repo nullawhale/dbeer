@@ -1,0 +1,41 @@
+{
+  "capability": "duckdbOperationSupportV1",
+  "connect": {
+    "type": "connect",
+    "requestId": "session-operations",
+    "duckdbOperationSupport": true,
+    "connection": {
+      "engine": "duckdb", "host": "", "port": 0, "database": "", "user": "", "password": "", "sslMode": "disable",
+      "policy": {"environment": "development", "readOnly": true},
+      "duckdb": {"path": "/synthetic/session.duckdb"}
+    }
+  },
+  "capabilities": [
+    "execute", "cancel", "quoteIdentifiers", "executionPolicy", "operationAssessment",
+    "nativeResultValuesV1", "serverReadOnly", "duckdbReadOnlyV1", "duckdbOperationSupportV1"
+  ],
+  "report": {
+    "version": 1, "engine": "duckdb", "scope": "session",
+    "operations": [
+      {"operation": "execute", "state": "available"},
+      {"operation": "cancel", "state": "available"},
+      {"operation": "catalog", "state": "unavailable", "reason": "This connection has no DuckDB catalog reader."},
+      {"operation": "queryParametersV1", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."},
+      {"operation": "gridEditing", "state": "unavailable", "reason": "This operation requires a DuckDB profile with reviewed writes enabled."},
+      {"operation": "tableImportV1", "state": "unavailable", "reason": "Use a separately reviewed DuckDB transfer for supported imports."},
+      {"operation": "structure.preview", "state": "unavailable", "reason": "Open a dedicated DuckDB structure editor and review the exact table changes there."},
+      {"operation": "structure.apply", "state": "unavailable", "reason": "Open a dedicated DuckDB structure editor and review the exact table changes there."},
+      {"operation": "structure.physical.preview", "state": "unavailable", "reason": "DuckDB physical structure previews are unavailable."},
+      {"operation": "structure.physical.apply", "state": "unavailable", "reason": "DuckDB physical structure changes are unavailable."},
+      {"operation": "session.monitor", "state": "unavailable", "reason": "Local monitoring requires a verified native DuckDB instance."},
+      {"operation": "explain.plan", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."},
+      {"operation": "explain.analyze", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."},
+      {"operation": "explain.selection", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."},
+      {"operation": "duckdbRunToFileV1", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."},
+      {"operation": "duckdbPhysicalBackupV1", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."},
+      {"operation": "duckdbLogicalBackupV1", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."},
+      {"operation": "duckdbCheckpointV1", "state": "unavailable", "reason": "This operation requires a DuckDB profile with reviewed writes enabled."},
+      {"operation": "tuning.inspect", "state": "unavailable", "reason": "This operation requires an ordinary read-only DuckDB connection with matching helper support."}
+    ]
+  }
+}

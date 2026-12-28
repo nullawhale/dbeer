@@ -41,6 +41,16 @@ const visibleCatalogRelations = visibleCatalogSchemas + `, visible_relations AS 
 const catalogObjectList = `SELECT name, kind, schema_name AS "schema", '' AS identity, NULL::VARCHAR AS "typeKind"
 	FROM visible_relations`
 
+const catalogSearchOrdered = visibleCatalogRelations + catalogObjectList + `
+	WHERE system.main.instr(system.main.lower(name), system.main.lower(?)) > 0 AND (? = '' OR schema_name = ?)
+	ORDER BY schema_name COLLATE "binary", name COLLATE "binary", kind COLLATE "binary"`
+
+const catalogIndexesOrdered = `SELECT index_name AS name, CAST(index_oid AS VARCHAR) AS identity, sql AS definition,
+	CAST(is_unique AS VARCHAR) AS "unique", comment
+	FROM system.main.duckdb_indexes()
+	WHERE database_name = ? AND schema_oid = ? AND table_oid = ?
+	ORDER BY index_name COLLATE "binary"`
+
 const catalogColumnsOrdered = `SELECT c.column_name AS name, c.data_type AS "nativeType", c.is_nullable::VARCHAR AS nullable,
 	CASE WHEN c.is_generated THEN NULL ELSE c.column_default END AS "default",
 	COALESCE(c.generation_expression, '') AS generated,
@@ -55,26 +65,28 @@ const catalogColumnsOrdered = `SELECT c.column_name AS name, c.data_type AS "nat
 
 const catalogColumns = catalogColumnsOrdered + ` LIMIT 1001`
 
-const catalogKeys = `SELECT constraint_name AS name,
+const catalogKeysOrdered = `SELECT constraint_name AS name,
 	CASE constraint_type WHEN 'PRIMARY KEY' THEN 'primaryKey' WHEN 'UNIQUE' THEN 'unique' ELSE 'foreignKey' END AS kind,
 	constraint_text AS definition
 	FROM system.main.duckdb_constraints()
 	WHERE database_name = ? AND schema_oid = ? AND table_oid = ?
 	  AND constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')
-	ORDER BY constraint_index LIMIT 1001`
+	ORDER BY constraint_index`
+
+const catalogKeys = catalogKeysOrdered + ` LIMIT 1001`
 
 // Native DuckDB requires a referenced table to be in the source schema and
 // catalog. Constraints retain the spelling used in DDL, while the diagram
 // identifies endpoints by exact catalog names. Resolve the stored zero-based
 // source indexes and fold only ASCII when looking up a referenced identifier.
 // Coalesce identical mappings and reject ambiguous native constraint names.
-const catalogForeignKeys = `WITH mappings AS (
+const catalogForeignKeysOrdered = `WITH mappings AS (
 	SELECT DISTINCT constraint_name, database_name, schema_oid, table_oid, schema_name, referenced_table,
 	       constraint_column_indexes, referenced_column_names
 	FROM system.main.duckdb_constraints()
 	WHERE database_name = ? AND schema_oid = ? AND table_oid = ? AND constraint_type = 'FOREIGN KEY'
 ), named AS (
-	SELECT *, count(*) OVER (PARTITION BY constraint_name) AS name_count FROM mappings
+	SELECT *, system.main.count(*) OVER (PARTITION BY constraint_name) AS name_count FROM mappings
 )
 	SELECT CASE WHEN k.name_count = 1 AND sc.column_name IS NOT NULL AND tc.column_name IS NOT NULL
 	                 AND system.main.array_length(k.constraint_column_indexes) = system.main.array_length(k.referenced_column_names)
@@ -83,7 +95,12 @@ const catalogForeignKeys = `WITH mappings AS (
 	tc.column_name AS "targetColumn",
 	part.position::VARCHAR AS position
 	FROM named k
-	LEFT JOIN LATERAL system.main.unnest(k.constraint_column_indexes) WITH ORDINALITY AS part(source_index, position) ON true
+` + catalogKeyColumnJoins + `	ORDER BY k.constraint_name COLLATE "binary", part.position`
+
+const catalogForeignKeys = catalogForeignKeysOrdered + ` LIMIT 1001`
+
+// Resolve the exact column spellings for both catalog and reviewed reconstruction.
+const catalogKeyColumnJoins = `	LEFT JOIN LATERAL system.main.unnest(k.constraint_column_indexes) WITH ORDINALITY AS part(source_index, position) ON true
 	LEFT JOIN system.main.duckdb_columns() sc ON sc.database_name = k.database_name AND sc.schema_oid = k.schema_oid
 	  AND sc.table_oid = k.table_oid AND sc.column_index = part.source_index + 1 AND NOT sc.internal
 	LEFT JOIN system.main.duckdb_tables() t ON t.database_name = k.database_name AND t.schema_oid = k.schema_oid
@@ -94,7 +111,7 @@ const catalogForeignKeys = `WITH mappings AS (
 	  AND tc.table_oid = t.table_oid AND NOT tc.internal
 	  AND system.main.translate(tc.column_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
 	      system.main.translate(system.main.array_extract(k.referenced_column_names, part.position), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-	ORDER BY k.constraint_name, part.position LIMIT 1001`
+`
 
 var errDuckDBCatalogLimit = errors.New("The DuckDB catalog result exceeds the supported size.")
 
@@ -212,18 +229,24 @@ func (s *Session) lookupCatalogRelation(ctx context.Context, request protocol.Ca
 // Catalog handles the bounded read-only catalog operations for a native owner.
 func (s *Session) Catalog(ctx context.Context, c protocol.Command) protocol.Response {
 	browse := c.Catalog != nil && c.Catalog.Kind == "browse"
-	if browse {
+	if browse && c.Catalog.Cursor == "" {
 		s.loadedBrowse = nil
+		delete(s.searchPreviews, c.QueryID)
 	}
 	result := s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
 		return s.executeCatalog(ctx, c)
 	})
-	if (c.ValidDuckDBIncomingRelations() || c.ValidDuckDBStorageInfo()) && result.Type == "query.result" && !s.sameFile() {
+	if (c.ValidDuckDBIncomingRelations() || c.ValidDuckDBSearchPreview() || c.ValidDuckDBStorageInfo() || c.ValidDuckDBForeignKeyPicker() || c.ValidDuckDBCompletion()) &&
+		result.Type == "query.result" && !s.sameFile() {
 		s.Close()
 		return s.failure(ctx, c, "conflict", errDuckDBFileChanged.Error(), true)
 	}
 	if browse && (result.Type != "query.result" || ctx.Err() != nil) {
 		s.loadedBrowse = nil
+		delete(s.searchPreviews, c.QueryID)
+	}
+	if s.searchPreview && ctx.Err() != nil && result.Type == "query.result" {
+		return s.failure(ctx, c, "cancelled", "The DuckDB search was cancelled.", true)
 	}
 	return result
 }
@@ -237,7 +260,7 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 		s.Close()
 		return s.failure(ctx, c, "conflict", "The selected DuckDB file changed. Disconnect and explicitly reconnect before continuing.", false)
 	}
-	if s.valueSearch && !c.ValidDuckDBValueSearchCommand() {
+	if s.valueSearch && !c.ValidDuckDBScopedSearch(s.searchPredicates, s.SupportsDuckDBSearchRelations(), s.SupportsDuckDBSearchPreview()) {
 		return s.failure(ctx, c, "capability", "This DuckDB search owner accepts only bounded catalog reads.", false)
 	}
 	if s.schemaWatch != nil {
@@ -248,14 +271,21 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 		(request.ObjectKind != "" && request.ObjectKind != "table" && request.ObjectKind != "view") {
 		return s.failure(ctx, c, "validation", "Invalid DuckDB catalog request.", false)
 	}
-	if request.Kind == protocol.DuckDBIncomingRelationsCatalogKind {
+	if request.Kind == protocol.DuckDBSearchPreviewKind {
+		return s.readSearchPreview(ctx, c)
+	}
+	if protocol.IsDuckDBIncomingCatalog(request.Kind) {
 		return s.readIncomingRelations(ctx, c)
 	}
 	if request.Kind == protocol.DuckDBFreshSampleCatalogKind {
 		return s.readProfileSample(ctx, c)
 	}
-	if request.Cursor != "" || request.RelationshipScope != nil {
-		return s.failure(ctx, c, "capability", "DuckDB uses offset pages for this table browser.", false)
+	if request.Kind == protocol.DuckDBForeignKeyPickerCatalogKind {
+		return s.readForeignKeyPicker(ctx, c)
+	}
+	if request.RelationshipScope != nil || request.Cursor != "" && (!s.SupportsDuckDBExactBrowse() ||
+		request.ObjectKind != "table" || c.ResultValues != protocol.NativeResultValuesFormat || !protocol.ValidID(c.SessionID) || !protocol.ValidID(c.QueryID)) {
+		return s.failure(ctx, c, "capability", "DuckDB continuation requires the original read-only table browser.", false)
 	}
 	if len(request.Sort) != 0 && (!s.SupportsDuckDBBrowseSort() || request.Kind != "browse" || request.ObjectKind != "table") {
 		return s.failure(ctx, c, "capability", "DuckDB sorting requires an ordinary read-only table browser.", false)
@@ -279,6 +309,11 @@ func (s *Session) executeCatalog(ctx context.Context, c protocol.Command) protoc
 
 func (s *Session) catalog(ctx context.Context, c protocol.Command, request protocol.CatalogRequest) (protocol.Response, error) {
 	switch request.Kind {
+	case "completion":
+		if !s.SupportsDuckDBCompletion() || !c.ValidDuckDBCompletion() {
+			return s.failure(ctx, c, "capability", "Completion requires an ordinary read-only DuckDB session.", false), nil
+		}
+		return s.completionCatalog(ctx, c)
 	case "schemas":
 		return s.readCatalog(ctx, c, visibleCatalogSchemas+`
 			SELECT schema_name AS name, 'schema' AS kind FROM visible_schemas ORDER BY schema_name LIMIT 1001`)
@@ -286,9 +321,7 @@ func (s *Session) catalog(ctx context.Context, c protocol.Command, request proto
 		return s.readCatalog(ctx, c, visibleCatalogRelations+catalogObjectList+
 			` WHERE schema_name = ? AND kind = ? ORDER BY name LIMIT 1001`, request.Schema, request.ObjectKind)
 	case "search":
-		return s.readCatalog(ctx, c, visibleCatalogRelations+catalogObjectList+`
-			WHERE system.main.instr(system.main.lower(name), system.main.lower(?)) > 0 AND (? = '' OR schema_name = ?)
-			ORDER BY schema_name, name, kind LIMIT 1001`, request.Search, request.Schema, request.Schema)
+		return s.readCatalog(ctx, c, catalogSearchOrdered+` LIMIT 1001`, request.Search, request.Schema, request.Schema)
 	case protocol.DuckDBStorageInfoCatalogKind:
 		return s.readStorageInfo(ctx, c)
 	case "indexes":
@@ -312,7 +345,7 @@ func (s *Session) relationCatalog(ctx context.Context, c protocol.Command, reque
 	case "columns":
 		result, err := s.readCatalog(ctx, c, catalogColumns, relation.args()...)
 		if err == nil && relation.kind == "table" && s.SupportsReviewedChanges() {
-			proof, proofErr := s.reviewedChangeTable(ctx, request.Schema, request.Object)
+			proof, proofErr := s.reviewedGridChangeTable(ctx, request.Schema, request.Object)
 			if proofErr == nil {
 				proof.markEditableColumns(&result)
 			}
@@ -321,12 +354,7 @@ func (s *Session) relationCatalog(ctx context.Context, c protocol.Command, reque
 	case "keys":
 		return s.readCatalog(ctx, c, catalogKeys, relation.args()...)
 	case "indexes":
-		return s.readCatalog(ctx, c, `
-			SELECT index_name AS name, CAST(index_oid AS VARCHAR) AS identity, sql AS definition,
-			       CAST(is_unique AS VARCHAR) AS "unique", comment
-			FROM system.main.duckdb_indexes()
-			WHERE database_name = ? AND schema_oid = ? AND table_oid = ?
-			ORDER BY index_name COLLATE "binary" LIMIT 1001`, relation.args()...)
+		return s.readCatalog(ctx, c, catalogIndexesOrdered+` LIMIT 1001`, relation.args()...)
 	case "foreignKeys":
 		return s.readCatalog(ctx, c, catalogForeignKeys, relation.args()...)
 	case "definition":
@@ -390,6 +418,14 @@ func (s *Session) readCatalog(ctx context.Context, c protocol.Command, sql strin
 }
 
 func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request protocol.CatalogRequest, relation catalogRelation) (protocol.Response, error) {
+	ordinaryBrowse := request.Kind == "browse"
+	prior := s.loadedBrowse
+	if ordinaryBrowse {
+		s.loadedBrowse = nil
+	}
+	if request.Cursor != "" && !relation.primaryKey {
+		return s.failure(ctx, c, "conflict", "This DuckDB page no longer has a stable key. Reload the table.", false), nil
+	}
 	if len(request.Sort) != 0 && (relation.kind != "table" || !relation.primaryKey) {
 		return s.failure(ctx, c, "capability", "DuckDB sorting requires a stored table with a primary key.", false), nil
 	}
@@ -397,17 +433,21 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		return s.failure(ctx, c, "capability", "DuckDB views and tables without a primary key support only the first page.", false), nil
 	}
 	projection := "*"
-	if s.valueSearch {
-		projection = quoteCatalogIdentifier(request.FilterExpression.Condition.Column)
+	if s.valueSearch && ordinaryBrowse {
+		lower, _ := request.FilterExpression.DuckDBSearchBounds()
+		projection = quoteCatalogIdentifier(lower.Column)
 	}
 	sql := "SELECT " + projection + " FROM " + relation.name(request.Schema, request.Object, true)
 	expression, _ := request.EffectiveFilterExpression()
 	var args []any
 	if expression != nil {
-		if relation.kind != "table" || !s.SupportsDuckDBBrowseFilters() {
-			return s.failure(ctx, c, "capability", "DuckDB filters require an ordinary table browser.", false), nil
+		ordinaryView := ordinaryBrowse && s.SupportsDuckDBExactBrowse() && request.Page == 0 &&
+			request.Cursor == "" && c.ResultValues == protocol.NativeResultValuesFormat
+		filteredView := relation.kind == "view" && (ordinaryView || s.SupportsDuckDBSearchRelations())
+		if !s.SupportsDuckDBBrowseFilters() || relation.kind != "table" && !filteredView {
+			return s.failure(ctx, c, "capability", "This DuckDB owner cannot filter the selected object.", false), nil
 		}
-		predicate, bound, err := s.compileBrowseFilters(ctx, relation, *expression)
+		predicate, bound, err := s.compileBrowseFilters(ctx, relation, *expression, request.DuckDBForeignKeyPickerType, request.DuckDBForeignKeyPickerLabel)
 		if errors.Is(err, errDuckDBBrowseFilter) {
 			return s.failure(ctx, c, "validation", err.Error(), false), nil
 		}
@@ -417,13 +457,28 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		sql += " WHERE " + predicate
 		args = bound
 	}
+	var order []string
 	if relation.primaryKey && !s.valueSearch {
-		order, err := s.catalogBrowseOrder(ctx, relation, request.Sort)
+		var err error
+		order, err = s.catalogBrowseOrder(ctx, relation, request.Sort)
 		if errors.Is(err, errDuckDBBrowseSort) {
 			return s.failure(ctx, c, "validation", err.Error(), false), nil
 		}
 		if err != nil {
 			return protocol.Response{}, err
+		}
+		if request.Cursor != "" {
+			cursor := prior.resume(c, relation, order)
+			if cursor == nil {
+				return s.failure(ctx, c, "conflict", "The DuckDB page expired or belongs to a different table, filter or order. Reload the table.", false), nil
+			}
+			if expression != nil {
+				sql += " AND "
+			} else {
+				sql += " WHERE "
+			}
+			sql += cursor.predicate
+			args = append(args, cursor.args...)
 		}
 		sql += " ORDER BY " + strings.Join(order, ", ")
 	}
@@ -432,12 +487,12 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		sql += " OFFSET " + strconv.Itoa(request.Page*catalogPageSize)
 	}
 	var before reviewedChangeTable
-	if relation.kind == "table" && s.SupportsReviewedChanges() && c.ResultValues == protocol.NativeResultValuesFormat {
-		before, _ = s.reviewedChangeTable(ctx, request.Schema, request.Object)
+	if ordinaryBrowse && relation.kind == "table" && s.SupportsReviewedChanges() && c.ResultValues == protocol.NativeResultValuesFormat {
+		before, _ = s.reviewedGridChangeTable(ctx, request.Schema, request.Object)
 	}
 	c.Type, c.SQL, c.Catalog, c.Stream = "execute", sql, nil, false
 	var result protocol.Response
-	if expression == nil {
+	if expression == nil && request.Cursor == "" {
 		result = s.executeRead(ctx, c, nil, false)
 	} else {
 		if !s.sameFile() {
@@ -449,23 +504,33 @@ func (s *Session) browseCatalog(ctx context.Context, c protocol.Command, request
 		})
 	}
 	if result.Type == "query.result" {
-		if s.captureSearchMatches {
+		if s.captureSearchMatches && ordinaryBrowse && ctx.Err() == nil {
 			s.captureSearchMatch(ctx, request, relation, &result)
+			s.captureSearchPreview(request, relation, &result)
 		}
-		if expression == nil {
+		if expression == nil && request.Cursor == "" {
 			result.SQL = sql
 		}
-		if s.SupportsDuckDBFreshSample() && relation.kind == "table" && relation.definition != nil &&
+		if before.identity != "" {
+			after, err := s.reviewedGridChangeTable(ctx, request.Schema, request.Object)
+			if err == nil && after == before {
+				result.Source = after.source(result.Columns)
+			}
+		}
+		if ordinaryBrowse && s.SupportsDuckDBFreshSample() && relation.kind == "table" && relation.definition != nil &&
 			c.ResultValues == protocol.NativeResultValuesFormat && result.NativeValues != nil && !result.Truncated {
 			s.loadedBrowse = &loadedBrowseLease{
 				sessionID: c.SessionID, queryID: c.QueryID, schema: request.Schema, table: request.Object,
 				relation: relation, columns: slices.Clone(result.Columns),
 			}
-		}
-		if before.identity != "" {
-			after, err := s.reviewedChangeTable(ctx, request.Schema, request.Object)
-			if err == nil && after == before {
-				result.Source = after.source(result.Columns)
+			if result.Source != nil {
+				s.loadedBrowse.sourceIdentity = result.Source.SourceServerIdentity
+			}
+			if s.SupportsDuckDBExactBrowse() && protocol.ValidID(c.SessionID) && protocol.ValidID(c.QueryID) {
+				s.loadedBrowse.next = makeBrowseCursor(request, result, order)
+				if s.loadedBrowse.next != nil {
+					result.NextCursor = s.loadedBrowse.next.token
+				}
 			}
 		}
 	}

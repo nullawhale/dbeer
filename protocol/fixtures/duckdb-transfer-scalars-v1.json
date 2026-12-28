@@ -1,0 +1,392 @@
+{
+  "version": 6,
+  "capability": "duckdbTransferScalarsV1",
+  "nativeTypes": [
+    "TINYINT",
+    "SMALLINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "HUGEINT",
+    "UHUGEINT",
+    "UUID",
+    "DATE",
+    "TIME",
+    "TIME_NS",
+    "TIMESTAMP_S",
+    "TIMESTAMP_MS",
+    "TIMESTAMP",
+    "TIMESTAMP_NS",
+    "FLOAT",
+    "DOUBLE",
+    "TIMESTAMP WITH TIME ZONE"
+  ],
+  "invalidValues": [
+    "-129",
+    "-32769",
+    "256",
+    "65536",
+    "4294967296",
+    "18446744073709551616",
+    "-170141183460469231731687303715884105729",
+    "340282366920938463463374607431768211456",
+    "6d46f04582314f4b9cbd04db6ec307c6",
+    "2023-02-29",
+    "12:34:56.1234567",
+    "12:34:56.1234567891",
+    "1969-12-31 23:59:59.1",
+    "1969-12-31 23:59:59.9999",
+    "1969-12-31 23:59:59.9999990001",
+    "2262-04-11 23:47:16.854775807",
+    "-0.0",
+    "80000000",
+    "1970-01-01T05:44:59.9999990001+05:45"
+  ],
+  "previews": [
+    {
+      "type": "transfer.preview",
+      "requestId": "review-exact_scalars",
+      "transfer": {
+        "mode": "csv",
+        "duckDBScalars": true,
+        "target": {
+          "connection": {
+            "engine": "duckdb",
+            "host": "",
+            "port": 0,
+            "database": "",
+            "user": "",
+            "password": "",
+            "sslMode": "disable",
+            "policy": {
+              "environment": "development",
+              "readOnly": false
+            },
+            "duckdb": {
+              "path": "/fixtures/destination.duckdb",
+              "reviewedWrites": true
+            }
+          },
+          "schema": "main",
+          "table": "exact_scalars"
+        },
+        "headers": [
+          "i8",
+          "i16",
+          "u8",
+          "u16",
+          "u32",
+          "u64",
+          "i128",
+          "u128",
+          "token",
+          "day_key",
+          "clock_us",
+          "clock_ns",
+          "instant_s",
+          "instant_ms",
+          "instant_us",
+          "instant_ns"
+        ],
+        "columns": [
+          {
+            "sourceIndex": 0,
+            "name": "i8",
+            "type": "duckdbTinyInt",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 1,
+            "name": "i16",
+            "type": "duckdbSmallInt",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 2,
+            "name": "u8",
+            "type": "duckdbUTinyInt",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 3,
+            "name": "u16",
+            "type": "duckdbUSmallInt",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 4,
+            "name": "u32",
+            "type": "duckdbUInteger",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 5,
+            "name": "u64",
+            "type": "duckdbUBigInt",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 6,
+            "name": "i128",
+            "type": "duckdbHugeInt",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 7,
+            "name": "u128",
+            "type": "duckdbUHugeInt",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 8,
+            "name": "token",
+            "type": "duckdbUUID",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 9,
+            "name": "day_key",
+            "type": "date",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 10,
+            "name": "clock_us",
+            "type": "duckdbTime",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 11,
+            "name": "clock_ns",
+            "type": "duckdbTimeNS",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 12,
+            "name": "instant_s",
+            "type": "duckdbTimestampS",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 13,
+            "name": "instant_ms",
+            "type": "duckdbTimestampMS",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 14,
+            "name": "instant_us",
+            "type": "timestamp",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 15,
+            "name": "instant_ns",
+            "type": "duckdbTimestampNS",
+            "nullable": true
+          }
+        ],
+        "rows": [
+          [
+            {
+              "kind": "text",
+              "value": "-128"
+            },
+            {
+              "kind": "text",
+              "value": "-32768"
+            },
+            {
+              "kind": "text",
+              "value": "255"
+            },
+            {
+              "kind": "text",
+              "value": "65535"
+            },
+            {
+              "kind": "text",
+              "value": "4294967295"
+            },
+            {
+              "kind": "text",
+              "value": "18446744073709551615"
+            },
+            {
+              "kind": "text",
+              "value": "-170141183460469231731687303715884105728"
+            },
+            {
+              "kind": "text",
+              "value": "340282366920938463463374607431768211455"
+            },
+            {
+              "kind": "text",
+              "value": "6d46f045-8231-4f4b-9cbd-04db6ec307c6"
+            },
+            {
+              "kind": "text",
+              "value": "2024-02-29"
+            },
+            {
+              "kind": "text",
+              "value": "12:34:56.123456"
+            },
+            {
+              "kind": "text",
+              "value": "12:34:56.123456789"
+            },
+            {
+              "kind": "text",
+              "value": "1969-12-31 23:59:59"
+            },
+            {
+              "kind": "text",
+              "value": "1969-12-31 23:59:59.999"
+            },
+            {
+              "kind": "text",
+              "value": "1969-12-31 23:59:59.999999"
+            },
+            {
+              "kind": "text",
+              "value": "1969-12-31 23:59:59.999999999"
+            }
+          ],
+          [
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "type": "transfer.preview",
+      "requestId": "review-bits_and_utc",
+      "transfer": {
+        "mode": "csv",
+        "duckDBScalars": true,
+        "target": {
+          "connection": {
+            "engine": "duckdb",
+            "host": "",
+            "port": 0,
+            "database": "",
+            "user": "",
+            "password": "",
+            "sslMode": "disable",
+            "policy": {
+              "environment": "development",
+              "readOnly": false
+            },
+            "duckdb": {
+              "path": "/fixtures/destination.duckdb",
+              "reviewedWrites": true
+            }
+          },
+          "schema": "main",
+          "table": "bits_and_utc"
+        },
+        "headers": [
+          "ratio",
+          "score",
+          "utc_instant"
+        ],
+        "columns": [
+          {
+            "sourceIndex": 0,
+            "name": "ratio",
+            "type": "duckdbFloatBits",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 1,
+            "name": "score",
+            "type": "duckdbDoubleBits",
+            "nullable": true
+          },
+          {
+            "sourceIndex": 2,
+            "name": "utc_instant",
+            "type": "timestampTZ",
+            "nullable": true
+          }
+        ],
+        "rows": [
+          [
+            {
+              "kind": "text",
+              "value": "80000000"
+            },
+            {
+              "kind": "text",
+              "value": "8000000000000000"
+            },
+            {
+              "kind": "text",
+              "value": "1970-01-01T05:44:59.999999+05:45"
+            }
+          ],
+          [
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            },
+            {
+              "kind": "null"
+            }
+          ]
+        ]
+      }
+    }
+  ]
+}

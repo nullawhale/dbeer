@@ -9,12 +9,12 @@ import (
 )
 
 func (s *Session) SupportsDuckDBStorageInfo() bool {
-	return s.conn.Ptr != nil && !s.managedWrites && s.SupportsDuckDBFreshSample()
+	return s.conn.Ptr != nil && s.SupportsDuckDBFreshSample() && (!s.managedWrites || s.SupportsDuckDBCheckpoint())
 }
 
 func (s *Session) readStorageInfo(ctx context.Context, c protocol.Command) (protocol.Response, error) {
 	if !s.SupportsDuckDBStorageInfo() || !c.ValidDuckDBStorageInfo() {
-		return s.failure(ctx, c, "capability", "DuckDB storage inspection requires the original read-only table session.", false), nil
+		return s.failure(ctx, c, "capability", "DuckDB storage inspection requires the original idle table session.", false), nil
 	}
 	request := c.Catalog
 	relation, err := s.lookupCatalogRelation(ctx, *request)
@@ -28,10 +28,8 @@ func (s *Session) readStorageInfo(ctx context.Context, c protocol.Command) (prot
 		column_id::VARCHAR AS "columnId", column_path AS "columnPath", segment_id::VARCHAR AS segment,
 		segment_type AS "segmentType", start::VARCHAR AS "rowOffset", count::VARCHAR AS "entryCount",
 		compression, has_updates::VARCHAR AS "hasUpdates", persistent::VARCHAR AS persistent
-		FROM (SELECT row_group_id, column_name, column_id, column_path, segment_id, segment_type, start, count,
-		             compression, has_updates, persistent
-		      FROM system.main.pragma_storage_info(`+name+`) LIMIT ?)
-		ORDER BY row_group_id, column_id, column_path COLLATE "binary", segment_id`, int64(protocol.DuckDBStorageInfoLimit+1))
+		FROM system.main.pragma_storage_info(`+name+`)
+		ORDER BY row_group_id, column_id, column_path COLLATE "binary", segment_id LIMIT ?`, int64(protocol.DuckDBStorageInfoLimit+1))
 	if err != nil {
 		return protocol.Response{}, err
 	}

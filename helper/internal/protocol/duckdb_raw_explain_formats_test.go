@@ -15,9 +15,10 @@ func TestDuckDBRawExplainFormatsSharedScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixture struct {
-		Version    int
-		Capability string
-		Cases      []struct {
+		Version              int
+		Capability           string
+		AdditionalCapability string
+		Cases                []struct {
 			Assessment json.RawMessage
 			Run        json.RawMessage
 			Preview    ExplainPreview
@@ -25,7 +26,8 @@ func TestDuckDBRawExplainFormatsSharedScope(t *testing.T) {
 		}
 	}
 	if err := json.Unmarshal(data, &fixture); err != nil || fixture.Version != 1 ||
-		fixture.Capability != DuckDBRawExplainFormatsCapability || len(fixture.Cases) != 2 {
+		fixture.Capability != DuckDBRawExplainFormatsCapability ||
+		fixture.AdditionalCapability != DuckDBAdditionalRawExplainFormatsCapability || len(fixture.Cases) != 3 {
 		t.Fatal("invalid DuckDB raw format fixture", err)
 	}
 	for _, example := range fixture.Cases {
@@ -49,7 +51,7 @@ func TestDuckDBRawExplainFormatsSharedScope(t *testing.T) {
 		}
 		witness := []byte(`"duckDBFormat": "` + request.DuckDBFormat + `"`)
 		for _, value := range []string{
-			`null`, `false`, `""`, `"json"`, `"html"`, `"mermaid"`, `"web"`, `"Graphviz"`,
+			`null`, `false`, `""`, `"json"`, `"web"`, `"Graphviz"`, `"HTML"`,
 			`"` + request.DuckDBFormat + `","options":{"mysql":{"format":"tree"}}`,
 			`"` + request.DuckDBFormat + `","planKind":"custom"`, `"` + request.DuckDBFormat + `","duckDBWorkingCopy":true`,
 			`"` + request.DuckDBFormat + `","writeIntent":{"disposition":"currentSession","expectedTransactionStatus":"idle"}`,

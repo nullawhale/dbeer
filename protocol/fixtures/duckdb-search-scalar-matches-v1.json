@@ -1,0 +1,106 @@
+{
+  "version": 6,
+  "capability": "duckdbSearchScalarMatchesV1",
+  "search": {
+    "type": "connect",
+    "requestId": "search",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/find-match.duckdb"
+      },
+      "sessionPurpose": "valueSearch",
+      "duckdbSearchMatches": true,
+      "duckdbSearchScalarMatches": true
+    }
+  },
+  "reopen": {
+    "type": "connect",
+    "requestId": "reopen",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/find-match.duckdb"
+      },
+      "duckdbSearchMatchOpen": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "browse": {
+    "type": "catalog",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "decimal_keys",
+      "objectKind": "table",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "id",
+          "operator": "eq",
+          "value": "12345678901234567890123456789.0123456"
+        }
+      }
+    }
+  },
+  "observation": {
+    "type": "query.result",
+    "requestId": "select",
+    "sessionId": "source",
+    "queryId": "selected",
+    "transactionStatus": "idle",
+    "columns": [
+      {
+        "index": 0,
+        "name": "id",
+        "engine": "duckdb",
+        "nativeType": "DECIMAL(38,9)"
+      }
+    ],
+    "rows": [
+      [
+        "12345678901234567890123456789.012345600"
+      ]
+    ],
+    "nativeValues": [
+      [
+        {
+          "kind": "decimal",
+          "value": "12345678901234567890123456789.012345600",
+          "engine": "duckdb",
+          "nativeType": "DECIMAL(38,9)"
+        }
+      ]
+    ],
+    "commandTag": "SELECT",
+    "durationMs": 0,
+    "rowCount": 1,
+    "displayedRowCount": 1,
+    "truncated": false,
+    "duckdbSearchMatch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

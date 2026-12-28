@@ -119,5 +119,380 @@
       ],
       "originals": "allColumns"
     }
+  },
+  "scalarKeysCapability": "duckdbDataComparisonScalarKeysV1",
+  "scalarKeysDescribe": {
+    "type": "data.describe",
+    "requestId": "read-scalar-keys",
+    "dataComparison": {
+      "source": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/left.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        }
+      },
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/right.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        }
+      },
+      "duckDBScalarKeys": true
+    }
+  },
+  "scalarKeysStart": {
+    "type": "data.start",
+    "requestId": "compare-scalar-keys",
+    "dataComparison": {
+      "source": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/left.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        },
+        "descriptorDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "filters": [],
+        "readLimit": 100
+      },
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/right.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        },
+        "descriptorDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "filters": [],
+        "readLimit": 200
+      },
+      "columns": [
+        {
+          "source": "batch",
+          "target": "batch",
+          "key": true
+        },
+        {
+          "source": "label",
+          "target": "label",
+          "key": true
+        },
+        {
+          "source": "amount",
+          "target": "amount",
+          "key": false
+        },
+        {
+          "source": "flag",
+          "target": "flag",
+          "key": false
+        },
+        {
+          "source": "payload",
+          "target": "payload",
+          "key": false
+        },
+        {
+          "source": "wide",
+          "target": "wide",
+          "key": false
+        }
+      ],
+      "originals": "allColumns",
+      "duckDBScalarKeys": true
+    }
+  },
+  "scalarKeysDescriptors": {
+    "source": {
+      "formatVersion": 1,
+      "engine": "duckdb",
+      "table": {
+        "schema": "main",
+        "name": "evidence"
+      },
+      "columns": [
+        {
+          "index": 0,
+          "name": "amount",
+          "nativeType": "DECIMAL(38,20)",
+          "typeLabel": "DECIMAL(38,20)",
+          "primaryKey": 0,
+          "numeric": true,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null
+        },
+        {
+          "index": 1,
+          "name": "label",
+          "nativeType": "VARCHAR",
+          "typeLabel": "VARCHAR",
+          "primaryKey": 2,
+          "numeric": false,
+          "generated": false,
+          "identity": false,
+          "nullable": false,
+          "definition": null
+        },
+        {
+          "index": 2,
+          "name": "batch",
+          "nativeType": "INTEGER",
+          "typeLabel": "INTEGER",
+          "primaryKey": 1,
+          "numeric": true,
+          "generated": false,
+          "identity": false,
+          "nullable": false,
+          "definition": null
+        },
+        {
+          "index": 3,
+          "name": "flag",
+          "nativeType": "BOOLEAN",
+          "typeLabel": "BOOLEAN",
+          "primaryKey": 0,
+          "numeric": false,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null
+        },
+        {
+          "index": 4,
+          "name": "payload",
+          "nativeType": "BLOB",
+          "typeLabel": "BLOB",
+          "primaryKey": 0,
+          "numeric": false,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null,
+          "encoding": "base64"
+        },
+        {
+          "index": 5,
+          "name": "wide",
+          "nativeType": "BIGINT",
+          "typeLabel": "BIGINT",
+          "primaryKey": 0,
+          "numeric": true,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null
+        }
+      ],
+      "definition": "0303030303030303030303030303030303030303030303030303030303030303",
+      "digest": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "target": {
+      "formatVersion": 1,
+      "engine": "duckdb",
+      "table": {
+        "schema": "main",
+        "name": "evidence"
+      },
+      "columns": [
+        {
+          "index": 0,
+          "name": "label",
+          "nativeType": "VARCHAR",
+          "typeLabel": "VARCHAR",
+          "primaryKey": 2,
+          "numeric": false,
+          "generated": false,
+          "identity": false,
+          "nullable": false,
+          "definition": null
+        },
+        {
+          "index": 1,
+          "name": "payload",
+          "nativeType": "BLOB",
+          "typeLabel": "BLOB",
+          "primaryKey": 0,
+          "numeric": false,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null,
+          "encoding": "base64"
+        },
+        {
+          "index": 2,
+          "name": "batch",
+          "nativeType": "INTEGER",
+          "typeLabel": "INTEGER",
+          "primaryKey": 1,
+          "numeric": true,
+          "generated": false,
+          "identity": false,
+          "nullable": false,
+          "definition": null
+        },
+        {
+          "index": 3,
+          "name": "wide",
+          "nativeType": "BIGINT",
+          "typeLabel": "BIGINT",
+          "primaryKey": 0,
+          "numeric": true,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null
+        },
+        {
+          "index": 4,
+          "name": "amount",
+          "nativeType": "DECIMAL(38,20)",
+          "typeLabel": "DECIMAL(38,20)",
+          "primaryKey": 0,
+          "numeric": true,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null
+        },
+        {
+          "index": 5,
+          "name": "flag",
+          "nativeType": "BOOLEAN",
+          "typeLabel": "BOOLEAN",
+          "primaryKey": 0,
+          "numeric": false,
+          "generated": false,
+          "identity": false,
+          "nullable": true,
+          "definition": null
+        }
+      ],
+      "definition": "0303030303030303030303030303030303030303030303030303030303030303",
+      "digest": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  },
+  "scalarKeysSummary": {
+    "formatVersion": 1,
+    "comparison": {
+      "leftRows": 2,
+      "rightRows": 2,
+      "equalRows": 1,
+      "addedRows": 0,
+      "deletedRows": 0,
+      "changedRows": 1,
+      "ambiguousRows": 0,
+      "uncertainRows": 0,
+      "reportRows": 1,
+      "complete": true,
+      "fullEquality": false,
+      "schemaDifferences": [],
+      "schemaDifferenceCount": 0,
+      "schemaDifferencesTruncated": false,
+      "warnings": []
+    },
+    "source": {
+      "startedAt": "2026-11-22T06:21:01Z",
+      "finishedAt": "2026-11-22T06:21:02Z",
+      "consistency": "repeatableRead",
+      "rendering": "duckdbNativeScalarV1",
+      "storedRows": 2,
+      "observedAtLeast": 2,
+      "readLimit": 100,
+      "partialReasons": [],
+      "fullOriginals": true,
+      "descriptorDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "captureDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+      "table": {
+        "schema": "main",
+        "name": "evidence"
+      },
+      "engine": "duckdb",
+      "excludedColumns": 0
+    },
+    "target": {
+      "startedAt": "2026-11-22T06:21:01Z",
+      "finishedAt": "2026-11-22T06:21:02Z",
+      "consistency": "repeatableRead",
+      "rendering": "duckdbNativeScalarV1",
+      "storedRows": 2,
+      "observedAtLeast": 2,
+      "readLimit": 200,
+      "partialReasons": [],
+      "fullOriginals": true,
+      "descriptorDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "captureDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+      "table": {
+        "schema": "main",
+        "name": "evidence"
+      },
+      "engine": "duckdb",
+      "excludedColumns": 0
+    },
+    "mappedColumns": 6,
+    "keyColumns": 2,
+    "modelDigest": "6666666666666666666666666666666666666666666666666666666666666666"
   }
 }

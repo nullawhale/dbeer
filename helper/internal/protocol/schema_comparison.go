@@ -14,6 +14,8 @@ const SchemaComparisonCapability = "schemaComparisonV1"
 const SchemaBundleCapability = "schemaBundleV1"
 const SchemaBundleSourceCapability = "schemaBundleSourceV1"
 const SchemaMariaDBDatabaseOptionsCapability = "schemaMariaDBDatabaseOptionsV1"
+const DuckDBSchemaEditedBundleCapability = "duckdbSchemaEditedBundleV1"
+const DuckDBSchemaObjectsCapability = "duckdbSchemaObjectsV1"
 
 type SchemaSide struct {
 	Connection Connection           `json:"connection,omitempty"`
@@ -44,6 +46,7 @@ func (s SchemaSide) MarshalJSON() ([]byte, error) {
 }
 
 type SchemaComparisonRequest struct {
+	DuckDBObjects          bool                    `json:"duckDBObjects,omitempty"`
 	Bundle                 *schemabundle.Source    `json:"bundle,omitempty"`
 	Schemas                []string                `json:"schemas,omitempty"`
 	Source                 *SchemaSide             `json:"source,omitempty"`
@@ -64,6 +67,24 @@ func (r SchemaComparisonRequest) MariaDBDatabaseOptionsValid(kind string) bool {
 }
 
 func (r SchemaComparisonRequest) DuckDBScopeValid(kind string) bool {
+	if r.DuckDBObjects {
+		if r.Source == nil || r.Source.Engine() != "duckdb" {
+			return false
+		}
+		if kind == "schema.bundle.start" {
+			if len(r.Schemas) != 1 || r.Schemas[0] != "main" {
+				return false
+			}
+		} else if kind != "schema.start" || r.Mappings == nil || len(r.Mappings.Schemas) != 1 ||
+			r.Mappings.Schemas[0] != (schemacompare.NamePair{Source: "main", Target: "main"}) || len(r.Mappings.Types)+len(r.Mappings.Tables) != 0 {
+			return false
+		}
+	}
+	for _, side := range []*SchemaSide{r.Source, r.Target} {
+		if side != nil && side.Bundle != nil && side.Bundle.DuckDBObjects != r.DuckDBObjects {
+			return false
+		}
+	}
 	if (r.Source == nil || r.Source.Engine() != "duckdb") && (r.Target == nil || r.Target.Engine() != "duckdb") {
 		return true
 	}
@@ -78,8 +99,10 @@ func (r SchemaComparisonRequest) DuckDBScopeValid(kind string) bool {
 	if kind == "schema.bundle.start" {
 		return r.Target == nil && ordinary(r.Source)
 	}
-	bundle := r.Source != nil && r.Source.Bundle != nil && r.Source.Bundle.Engine == "duckdb" && r.Source.Valid() && !r.Source.Bundle.AllowSQLChanges
-	return kind == "schema.start" && (ordinary(r.Source) || bundle) && ordinary(r.Target)
+	bundle := func(side *SchemaSide) bool {
+		return side != nil && side.Bundle != nil && side.Bundle.Engine == "duckdb" && side.Valid() && (!side.Bundle.AllowSQLChanges || r.DuckDBObjects)
+	}
+	return kind == "schema.start" && (ordinary(r.Source) || bundle(r.Source)) && (ordinary(r.Target) || r.DuckDBObjects && bundle(r.Target))
 }
 
 type SchemaComparisonResponse struct {
@@ -111,9 +134,11 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 		needed = []string{"bundle"}
 	case "schema.bundle.start":
 		needed = []string{"source", "schemas"}
+		allowed["duckDBObjects"] = true
 		allowed["mariaDBDatabaseOptions"] = true
 	case "schema.start":
 		needed = []string{"source", "target", "mappings"}
+		allowed["duckDBObjects"] = true
 		allowed["mariaDBDatabaseOptions"] = true
 	case "schema.status", "schema.cancel", "schema.close", "schema.bundle.status", "schema.bundle.cancel", "schema.bundle.close", "schema.import.status", "schema.import.cancel", "schema.import.close":
 	case "schema.plan":
@@ -153,7 +178,7 @@ func parseSchemaComparison(raw json.RawMessage, kind string) (SchemaComparisonRe
 	if d.Decode(&r) != nil {
 		return r, false
 	}
-	if f["mariaDBDatabaseOptions"] != nil && !r.MariaDBDatabaseOptions {
+	if f["mariaDBDatabaseOptions"] != nil && !r.MariaDBDatabaseOptions || f["duckDBObjects"] != nil && !r.DuckDBObjects {
 		return r, false
 	}
 	if kind == "schema.import.start" {

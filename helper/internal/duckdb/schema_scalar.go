@@ -9,7 +9,7 @@ import (
 
 // The catalog type name omits column collation. Native CREATE text retains
 // explicit collations, including those inherited by CREATE TABLE AS SELECT.
-func duckDBPlainScalarDefinition(ddl string) bool {
+func duckDBPlainScalarDefinition(ddl string, excluded ...string) bool {
 	if len(ddl) > 256<<10 || !utf8.ValidString(ddl) || strings.ContainsRune(ddl, 0) ||
 		!strings.HasPrefix(ddl, "CREATE TABLE ") || !strings.HasSuffix(ddl, ");") {
 		return false
@@ -34,8 +34,14 @@ func duckDBPlainScalarDefinition(ddl string) bool {
 			for i < len(ddl) && schemaDDLWordByte(ddl[i]) {
 				i++
 			}
-			if strings.EqualFold(ddl[start:i], "COLLATE") {
+			word := ddl[start:i]
+			if strings.EqualFold(word, "COLLATE") {
 				return false
+			}
+			for _, keyword := range excluded {
+				if strings.EqualFold(word, keyword) {
+					return false
+				}
 			}
 		} else {
 			if strings.HasPrefix(ddl[i:], "--") || strings.HasPrefix(ddl[i:], "/*") {

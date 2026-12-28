@@ -173,7 +173,7 @@ struct SchemaComparisonView: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
         panel.prompt = modified ? "Import Modified SQL" : "Inspect Bundle"
-        panel.message = modified ? "Select a DBeer schema bundle. Supported SQL edits and added or removed object files are validated before comparison." : "Select an exported DBeer schema bundle folder."
+        panel.message = modified ? "Select a DBeer schema bundle. DuckDB accepts edits to existing SQL files in a complete version 3 bundle. Keep the generated layout and original keys. SQL is validated offline." : "Select an exported DBeer schema bundle folder."
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             Task { await model.inspectBundle(at: url, target: target, allowSQLChanges: modified) }

@@ -96,7 +96,7 @@
     "indexes": [],
     "dependencyProof": false,
     "limitations": [
-      "Append one nullable BIGINT column with no default to a plain two-column table."
+      "Append one nullable scalar column with no default to a plain two-column BIGINT table."
     ],
     "duckDBColumnAppendTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111"
   },
@@ -113,7 +113,7 @@
       "ALTER TABLE \"native append\".\"main\".\"witness\" ADD COLUMN \"future\"\"value\" BIGINT;"
     ],
     "risks": [
-      "Existing rows receive NULL in the new column. Apply verifies the original table and exact values. BIGINT Grid editing is unavailable after the append."
+      "Existing rows receive NULL in the new column. Apply verifies the original table and exact values."
     ],
     "destructive": false
   },
@@ -169,7 +169,7 @@
       "indexes": [],
       "dependencyProof": false,
       "limitations": [
-        "Append one nullable BIGINT column with no default to a plain two-column table."
+        "Append one nullable scalar column with no default to a plain two-column BIGINT table."
       ],
       "duckDBColumnAppendTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111"
     }

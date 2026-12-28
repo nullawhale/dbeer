@@ -4,9 +4,12 @@ package duckdb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"dbeer/helper/internal/protocol"
@@ -123,6 +126,121 @@ func TestDuckDBReviewedStructureCreateRetainsObservedOriginalAndBoundsDrift(t *t
 	_, witness, err := peer.catalogQuery(ctx, "SELECT id,n FROM main.witness ORDER BY id")
 	if err != nil || !reflect.DeepEqual(witness, [][]any{{int64(-9223372036854775808), nil}, {int64(9223372036854775807), int64(7)}}) {
 		t.Fatal("CREATE changed existing exact BIGINT values or NULL", err)
+	}
+}
+
+func TestDuckDBReviewedStructureCreateTypedExactShape(t *testing.T) {
+	actor, peer := reviewedCreateOwners(t)
+	ctx := t.Context()
+	var store tableedit.Store
+	target := tableedit.Target{Schema: "main", Table: `typed "table`, Create: true}
+	loaded, err := store.Load(ctx, actor, target)
+	if err != nil || loaded.Baseline == nil {
+		t.Fatal("the dedicated owner could not review the absent table", err)
+	}
+	nullable := func(name, kind string) tableedit.Column {
+		return tableedit.Column{Name: name, Type: tableedit.DataType{Kind: kind}, Nullable: true, Default: tableedit.Default{Kind: "none"}}
+	}
+	decimal := nullable("exact", "numeric")
+	decimal.Type.Precision, decimal.Type.Scale = 38, 38
+	primary := nullable("key", "bigint")
+	primary.Nullable = false
+	draft := tableedit.Draft{Columns: []tableedit.Column{nullable("flag", "boolean"), primary, nullable(`quo"te`, "text"), decimal,
+		nullable("bits", "blob"), nullable("small", "integer"), nullable("wide", "bigint")},
+		Keys: []tableedit.KeyEdit{{Action: "add", Kind: "primary", Name: "PRIMARY", Columns: []string{"key"}}}}
+	invalid := draft
+	invalid.Columns = append([]tableedit.Column(nil), draft.Columns...)
+	invalid.Columns[6].Name = "KEY"
+	if _, err := store.Preview(actor, loaded.Baseline.ID, invalid); !errors.Is(err, tableedit.ErrUnsupported) {
+		t.Fatal("ASCII duplicate of an exact primary identifier was admitted", err)
+	}
+	invalid.Columns[6].Name = draft.Columns[6].Name
+	invalid.Columns[3].Type.Precision = 39
+	if _, err := store.Preview(actor, loaded.Baseline.ID, invalid); !errors.Is(err, tableedit.ErrUnsupported) {
+		t.Fatal("unsupported native DECIMAL precision was admitted", err)
+	}
+	if _, err := peer.StructurePrepare(ctx, *loaded.Baseline, draft); !errors.Is(err, tableedit.ErrUnsupported) {
+		t.Fatal("ordinary owner could render a typed CREATE plan", err)
+	}
+	preview, err := store.Preview(actor, loaded.Baseline.ID, draft)
+	wantSQL := `CREATE TABLE "reviewed structure"."main"."typed ""table" ("flag" BOOLEAN, "key" BIGINT NOT NULL, "quo""te" VARCHAR, "exact" DECIMAL(38,38), "bits" BLOB, "small" INTEGER, "wide" BIGINT, PRIMARY KEY ("key"));`
+	if err != nil || preview.Plan == nil || !reflect.DeepEqual(preview.Plan.SQL, []string{wantSQL}) ||
+		!reflect.DeepEqual(preview.Plan.Risks, []string{duckDBTypedCreateRisk}) {
+		t.Fatal("typed CREATE did not produce the exact quoted immutable plan", err)
+	}
+	apply := tableedit.Apply{PlanID: preview.Plan.ID, Digest: preview.Plan.Digest, ExecutionID: "typed"}
+	reply, err := store.Apply(ctx, actor, apply)
+	if err != nil || reply.Outcome == nil || reply.Outcome.State != "applied" || reply.Outcome.Observed == nil {
+		t.Fatalf("typed CREATE did not retain its committed observation: %+v / %v", reply.Outcome, err)
+	}
+	wantTypes := []string{"BOOLEAN", "BIGINT", "VARCHAR", "DECIMAL(38,38)", "BLOB", "INTEGER", "BIGINT"}
+	observation := reply.Outcome.Observed
+	for i, column := range draft.Columns {
+		want := tableedit.ObservedColumn{Name: column.Name, NativeType: wantTypes[i], Nullable: column.Nullable}
+		if !reflect.DeepEqual(observation.Columns[i], want) {
+			t.Fatalf("unmatched typed observation at column %d: %+v", i, observation.Columns[i])
+		}
+	}
+	identity, err := peer.observeDuckDBCreateIdentity(ctx, *loaded.Baseline, draft)
+	if err != nil || identity != observation.NativeTargetID || !reflect.DeepEqual(observation.Keys[0].Columns, []string{"key"}) {
+		t.Fatal("independent native owner did not observe the exact empty table and key", err)
+	}
+}
+
+func TestDuckDBReviewedStructureCreateScalarAndCompositeKeys(t *testing.T) {
+	data, err := os.ReadFile("../../../protocol/fixtures/duckdb-reviewed-structure-create-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		CompositePreview, KeyOnlyPreview json.RawMessage
+		CompositePlan, KeyOnlyPlan       tableedit.Plan
+		CompositeOutcome, KeyOnlyOutcome tableedit.Outcome
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		request json.RawMessage
+		plan    tableedit.Plan
+		outcome tableedit.Outcome
+	}{{"composite", fixture.CompositePreview, fixture.CompositePlan, fixture.CompositeOutcome},
+		{"scalar key only", fixture.KeyOnlyPreview, fixture.KeyOnlyPlan, fixture.KeyOnlyOutcome}} {
+		t.Run(tc.name, func(t *testing.T) {
+			actor, peer := reviewedCreateOwners(t)
+			ctx := t.Context()
+			command, err := protocol.ParseCommand(tc.request)
+			if err != nil || command.Structure == nil || !command.Structure.ValidDuckDBCreate(command.Type) {
+				t.Fatal("exact shared CREATE draft was not admitted", err)
+			}
+			draft := *command.Structure.Draft
+			var store tableedit.Store
+			load, err := store.Load(ctx, actor, tc.plan.Target)
+			if err != nil || load.Baseline == nil {
+				t.Fatal("could not hold the absent native target", err)
+			}
+			preview, err := store.PreviewContext(ctx, actor, load.Baseline.ID, draft)
+			expected := strings.Replace(tc.plan.SQL[0], `"chosen ""catalog"`, `"reviewed structure"`, 1)
+			if err != nil || preview.Plan == nil || !reflect.DeepEqual(preview.Plan.SQL, []string{expected}) ||
+				!reflect.DeepEqual(preview.Plan.Risks, tc.plan.Risks) || tableedit.ValidDuckDBLegacyCreateDraft(draft) {
+				t.Fatal("the native plan changed the shared SQL, key order or scope", err)
+			}
+			plan := preview.Plan
+			apply, err := store.Apply(ctx, actor, tableedit.Apply{PlanID: plan.ID, Digest: plan.Digest, ExecutionID: "typed-keys"})
+			if err != nil || apply.Outcome == nil || apply.Outcome.State != "applied" || apply.Outcome.Observed == nil {
+				t.Fatal("the reviewed key shape did not commit with a native observation", err)
+			}
+			observed := apply.Outcome.Observed
+			if tc.outcome.Observed == nil || !reflect.DeepEqual(observed.Columns, tc.outcome.Observed.Columns) ||
+				!reflect.DeepEqual(observed.Keys, tc.outcome.Observed.Keys) {
+				t.Fatal("durable observation changed exact types, nullability or declared key order")
+			}
+			identity, err := peer.observeDuckDBCreateIdentity(ctx, *load.Baseline, draft)
+			if err != nil || identity != observed.NativeTargetID {
+				t.Fatal("the independent native owner did not confirm the exact empty table", err)
+			}
+		})
 	}
 }
 

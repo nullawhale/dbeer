@@ -1,0 +1,14 @@
+{
+  "execute": {
+    "type": "execute",
+    "requestId": "bound-enum",
+    "sessionId": "sql-owner",
+    "queryId": "nested-select",
+    "sql": "SELECT struct_pack(fixed := [label, NULL]::exact_labels[2], tagged := union_value(mark := label)) AS detail, CASE WHEN label IS NULL THEN NULL ELSE map([label], [[label, NULL]]) END AS dictionary FROM items WHERE id >= :minimum ORDER BY id",
+    "resultValues": "nativeV1",
+    "parameters": [
+      {"name": "minimum", "type": "integer", "value": "1"}
+    ]
+  },
+  "labels": [null, "", "a", "a\u0000b", "hé\u0000\\x41"]
+}

@@ -3,34 +3,55 @@ import Foundation
 enum ERStructureAction: Sendable {
     case create(profileID: UUID, schema: String)
     case edit(ERTableID)
+    case appendDuckDBColumn(ERTableID)
+    case renameDuckDBColumn(ERTableID)
+    case rebuildDuckDBTable(ERTableID)
     case addForeignKey(ERTableID)
     case createForeignKey(ERRelationship)
 
     var profileID: UUID {
         switch self {
         case .create(let id, _): id
-        case .edit(let table), .addForeignKey(let table): table.profileID
+        case .edit(let table), .appendDuckDBColumn(let table), .renameDuckDBColumn(let table),
+             .rebuildDuckDBTable(let table), .addForeignKey(let table): table.profileID
         case .createForeignKey(let edge): edge.source.profileID
         }
     }
     var schema: String {
         switch self {
         case .create(_, let schema): schema
-        case .edit(let table), .addForeignKey(let table): table.schema
+        case .edit(let table), .appendDuckDBColumn(let table), .renameDuckDBColumn(let table),
+             .rebuildDuckDBTable(let table), .addForeignKey(let table): table.schema
         case .createForeignKey(let edge): edge.source.schema
         }
     }
     var table: ERTableID? {
         switch self {
         case .create: nil
-        case .edit(let table), .addForeignKey(let table): table
+        case .edit(let table), .appendDuckDBColumn(let table), .renameDuckDBColumn(let table),
+             .rebuildDuckDBTable(let table), .addForeignKey(let table): table
         case .createForeignKey(let edge): edge.source
         }
     }
     var createsTable: Bool { if case .create = self { true } else { false } }
+    func duckDBStructureEdit(engine: DatabaseEngine) -> DuckDBStructureScope? {
+        guard engine == .duckdb else { return nil }
+        return switch self {
+        case .appendDuckDBColumn: .columnAppend
+        case .renameDuckDBColumn: .columnRename
+        case .rebuildDuckDBTable, .addForeignKey, .createForeignKey: .reconstruction
+        default: nil
+        }
+    }
+
+    func initialStructureDraft(engine: DatabaseEngine) -> StructureDraft? {
+        guard engine == .duckdb, let key = initialDraft?.keys?.first else { return initialDraft }
+        return DuckDBReconstructionAdmission.foreignDraft(source: key.columns ?? [], table: key.reference?.table ?? "",
+            target: key.referenceColumns ?? [])
+    }
     var initialDraft: StructureDraft? {
         switch self {
-        case .create, .edit: nil
+        case .create, .edit, .appendDuckDBColumn, .renameDuckDBColumn, .rebuildDuckDBTable: nil
         case .addForeignKey(let table):
             .init(columns: [], keys: [.init(action: "add", kind: "foreign", name: "", columns: [],
                 reference: .init(schema: table.schema, table: "", create: false), referenceColumns: [],

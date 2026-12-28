@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	tc "dbeer/helper/internal/tablecapture"
@@ -58,5 +59,69 @@ func TestDuckDBDataComparisonWireReadOnlyScope(t *testing.T) {
 				t.Fatalf("unexpected scoped start validity: %v", parse)
 			}
 		})
+	}
+}
+
+func TestDuckDBDataComparisonScalarKeysOptIn(t *testing.T) {
+	raw, err := os.ReadFile("../../../protocol/fixtures/duckdb-data-comparison-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		ScalarKeysCapability                string
+		ScalarKeysDescribe, ScalarKeysStart json.RawMessage
+		ScalarKeysDescriptors               DataDescriptors
+		ScalarKeysSummary                   DataComparisonSummary
+	}
+	if json.Unmarshal(raw, &fixture) != nil || fixture.ScalarKeysCapability != DuckDBDataComparisonScalarKeysCapability {
+		t.Fatal("invalid scalar keys fixture capability")
+	}
+	describe, err := ParseCommand(fixture.ScalarKeysDescribe)
+	if err != nil || describe.DataComparison == nil || !describe.DataComparison.DuckDBScalarKeys || !describe.DataComparison.ValidDuckDBComparisonSides(true) {
+		t.Fatal("native scalar-key describe was not admitted", err)
+	}
+	start, err := ParseCommand(fixture.ScalarKeysStart)
+	if err != nil || start.DataComparison == nil || !start.DataComparison.DuckDBScalarKeys || !start.DataComparison.ValidDuckDBComparisonSides(false) {
+		t.Fatal("native scalar-key start was not admitted", err)
+	}
+	d, summary := fixture.ScalarKeysDescriptors, fixture.ScalarKeysSummary
+	if len(d.Source.Columns) != 6 || len(d.Target.Columns) != 6 || d.Source.Columns[2].PrimaryKey != 1 ||
+		d.Target.Columns[0].PrimaryKey != 2 || summary.KeyColumns != 2 || summary.MappedColumns != len(d.Target.Columns) ||
+		summary.Source.DescriptorDigest != d.Source.Digest || summary.Target.DescriptorDigest != d.Target.Digest ||
+		!summary.Comparison.Complete || summary.Comparison.ChangedRows != 1 {
+		t.Fatal("wire fixture did not represent ordered composite keys with exact read-only provenance")
+	}
+	for _, tc := range []struct {
+		name, frame string
+	}{
+		{"legacy missing opt-in", strings.Replace(string(fixture.ScalarKeysStart), `"duckDBScalarKeys": true`, `"duckDBScalarKeys": false`, 1)},
+		{"null", strings.Replace(string(fixture.ScalarKeysStart), `"duckDBScalarKeys": true`, `"duckDBScalarKeys": null`, 1)},
+		{"string", strings.Replace(string(fixture.ScalarKeysStart), `"duckDBScalarKeys": true`, `"duckDBScalarKeys": "true"`, 1)},
+		{"noncomparison control", `{"type":"data.status","requestId":"status","dataComparison":{"jobId":"job","duckDBScalarKeys":true}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseCommand([]byte(tc.frame)); err == nil {
+				t.Fatal("out-of-scope scalar-key flag was admitted")
+			}
+		})
+	}
+	filters := []tc.Filter{{Column: "label", Operator: "isNotNull"}}
+	start.DataComparison.Source.Filters = &filters
+	frame, err := json.Marshal(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseCommand(frame); err == nil {
+		t.Fatal("scalar-key opt-in acquired filter authority")
+	}
+	for _, side := range []*DataReadSide{describe.DataComparison.Source, describe.DataComparison.Target} {
+		side.Connection = Connection{Engine: "postgresql", Host: "localhost", Port: 5432, Database: "test", User: "test", SSLMode: "disable"}
+	}
+	frame, err = json.Marshal(describe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseCommand(frame); err == nil {
+		t.Fatal("scalar-key flag entered an unrelated engine")
 	}
 }

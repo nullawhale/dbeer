@@ -5,32 +5,66 @@ enum ExplainMode: String, Codable, Sendable { case plan, analyze
 }
 
 enum DuckDBWorkingCopyStatement: String, Codable, Sendable {
-    case insert, update, delete, insertCTE
+    case insert, update, delete, insertCTE, updateCTE, deleteCTE
 
-    var label: String { self == .insertCTE ? "INSERT CTE" : rawValue.uppercased() }
+    var isCTE: Bool { self == .insertCTE || self == .updateCTE || self == .deleteCTE }
+    var label: String { isCTE ? rawValue.dropLast(3).uppercased() + " CTE" : rawValue.uppercased() }
 }
 
 enum DuckDBRawExplainFormat: String, Codable, CaseIterable, Sendable {
-    case text, graphviz
+    case text, graphviz, html, mermaid, yaml
 
-    var label: String { self == .text ? "Text" : "DOT" }
+    var label: String {
+        switch self {
+        case .text: "Text"
+        case .graphviz: "DOT"
+        case .html: "HTML"
+        case .mermaid: "Mermaid"
+        case .yaml: "YAML"
+        }
+    }
+
+    var requiresAdditionalCapability: Bool { self != .text && self != .graphviz }
 }
 
 enum DuckDBExplainAdmission {
     static let capability = "duckdbExplainV1"
     static let rawFormatsCapability = "duckdbExplainRawFormatsV1"
+    static let additionalRawFormatsCapability = "duckdbExplainAdditionalRawFormatsV1"
     static let workingCopyCapability = "duckdbWorkingCopyExplainV1"
     static let workingCopyCTECapability = "duckdbWorkingCopyExplainCTEV1"
+    static let workingCopyDMLCapability = "duckdbWorkingCopyDMLV2"
 
-    static func canUseWorkingCopy(_ statement: DuckDBWorkingCopyStatement, capabilities: Set<String>) -> Bool {
-        capabilities.contains(workingCopyCapability) &&
-            (statement != .insertCTE || capabilities.contains(workingCopyCTECapability))
+    static func canUseRawFormat(_ format: DuckDBRawExplainFormat, capabilities: Set<String>) -> Bool {
+        capabilities.contains(rawFormatsCapability) &&
+            (!format.requiresAdditionalCapability || capabilities.contains(additionalRawFormatsCapability))
     }
 
-    static func workingCopyStatement(_ sql: String) -> DuckDBWorkingCopyStatement? {
+    static func canUseWorkingCopy(_ statement: DuckDBWorkingCopyStatement, capabilities: Set<String>,
+                                  parameters: [QueryParameterBinding]? = nil) -> Bool {
+        guard capabilities.contains(workingCopyCapability),
+              !statement.isCTE || capabilities.contains(workingCopyCTECapability) else { return false }
+        if parameters != nil || statement == .updateCTE || statement == .deleteCTE {
+            guard capabilities.contains(workingCopyDMLCapability) else { return false }
+        }
+        if let parameters {
+            guard capabilities.isSuperset(of: [DuckDBQueryParameters.queryCapability, DuckDBQueryParameters.explainCapability]),
+                  !DuckDBQueryParameters.needsScalarOwner(parameters) || capabilities.contains(DuckDBQueryParameters.scalarCapability),
+                  !parameters.contains(where: { $0.type.duckDBExtendedType != nil }) ||
+                    capabilities.contains(DuckDBQueryParameters.exactCapability) else { return false }
+        }
+        return true
+    }
+
+    static func workingCopyStatement(_ sql: String, parameters: [QueryParameterBinding]? = nil) -> DuckDBWorkingCopyStatement? {
+        if let parameters {
+            guard let masked = DuckDBQueryParameters.assessmentSQL(sql, parameters) else { return nil }
+            return workingCopyStatement(masked)
+        }
         let parsed = SQLScriptParser.parse(sql, engine: .duckdb)
         let tokens = parsed.tokens.filter { $0.kind != .comment }
-        guard let first = tokens.first, first.kind == .keyword else { return nil }
+        guard parsed.statements.count == 1, parsed.diagnostics.isEmpty,
+              let first = tokens.first, first.kind == .keyword else { return nil }
         let source = sql as NSString
         let verb = source.substring(with: first.range).lowercased()
         var prefix = source.substring(to: first.range.location)
@@ -39,9 +73,9 @@ enum DuckDBExplainAdmission {
         }
         guard prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         if verb == "with" {
-            return isWorkingCopyInsertCTE(parsed, source: source, tokens: tokens) ? .insertCTE : nil
+            return workingCopyCTE(parsed, source: source, tokens: tokens)
         }
-        guard let statement = DuckDBWorkingCopyStatement(rawValue: verb), statement != .insertCTE else { return nil }
+        guard let statement = DuckDBWorkingCopyStatement(rawValue: verb), !statement.isCTE else { return nil }
         if statement != .update {
             guard tokens.count > 1,
                   source.substring(with: tokens[1].range).uppercased() == (statement == .insert ? "INTO" : "FROM") else { return nil }
@@ -51,8 +85,8 @@ enum DuckDBExplainAdmission {
 
     // Candidate detection for the editor. The helper checks the complete
     // token grammar and the native prepared SELECT before any copy dispatch.
-    private static func isWorkingCopyInsertCTE(_ parsed: SQLParseResult, source: NSString, tokens: [SQLToken]) -> Bool {
-        guard parsed.statements.count == 1, parsed.diagnostics.isEmpty, tokens.count >= 11 else { return false }
+    private static func workingCopyCTE(_ parsed: SQLParseResult, source: NSString, tokens: [SQLToken]) -> DuckDBWorkingCopyStatement? {
+        guard tokens.count >= 11 else { return nil }
         let end = tokens.count - 4
         func word(_ index: Int) -> String? {
             let token = tokens[index]
@@ -75,28 +109,38 @@ enum DuckDBExplainAdmission {
         }
         guard let name = word(1), name.utf8.count <= 63, name != "RECURSIVE",
               name.utf8.first.map({ (65...90).contains($0) || $0 == 95 }) == true,
-              word(2) == "AS", word(3) == "INSERT", word(4) == "INTO",
+              word(2) == "AS",
               word(end) == "RETURNING", word(end + 1) == "SELECT", word(end + 2) == "FROM", word(end + 3) == name,
               gap(after: tokens[2].range, before: tokens[3].range.location) == "(",
               gap(after: tokens[end].range, before: tokens[end + 1].range.location) == "*)",
               gap(after: tokens[end + 1].range, before: tokens[end + 2].range.location) == "*",
               gap(after: tokens[end + 2].range, before: tokens[end + 3].range.location).isEmpty,
-              ["", ";"].contains(gap(after: tokens[end + 3].range, before: source.length)) else { return false }
-        let words = (5..<end).compactMap(word)
+              ["", ";"].contains(gap(after: tokens[end + 3].range, before: source.length)) else { return nil }
+        let statement: DuckDBWorkingCopyStatement
+        let words = (4..<end).compactMap(word)
+        switch word(3) {
+        case "INSERT" where word(4) == "INTO" && words.contains("VALUES"):
+            statement = .insertCTE
+        case "UPDATE" where words.contains("SET") && words.contains("WHERE") && !words.contains("FROM"):
+            statement = .updateCTE
+        case "DELETE" where word(4) == "FROM" && words.contains("WHERE") && !words.dropFirst().contains("FROM"):
+            statement = .deleteCTE
+        default: return nil
+        }
         let forbidden: Set<String> = ["WITH", "SELECT", "INSERT", "UPDATE", "DELETE", "RETURNING", "QUERY", "QUERY_TABLE"]
-        guard words.contains("VALUES"), forbidden.isDisjoint(with: words),
-              !tokens[5..<end].contains(where: {
+        guard forbidden.isDisjoint(with: words), !words.contains("USING"), !words.contains("JOIN"),
+              !tokens[4..<end].contains(where: {
                   $0.kind == .identifier && ["\"QUERY\"", "\"QUERY_TABLE\""].contains(source.substring(with: $0.range).uppercased())
-              }) else { return false }
+              }) else { return nil }
         var offset = 0
         for token in parsed.tokens {
-            guard token.range.location >= offset else { return false }
+            guard token.range.location >= offset else { return nil }
             let range = NSRange(location: offset, length: token.range.location - offset)
             let punctuation = source.substring(with: range).replacingOccurrences(of: "::", with: "")
-            if punctuation.contains("?") || punctuation.contains("$") || punctuation.contains(":") { return false }
+            if punctuation.contains("?") || punctuation.contains("$") || punctuation.contains(":") { return nil }
             offset = NSMaxRange(token.range)
         }
-        return true
+        return statement
     }
 
     static func accepts(_ request: ExplainRequest, sessionID: String) -> Bool {
@@ -162,7 +206,7 @@ struct ExplainRequest: Codable, Sendable, Equatable {
     var duckDBFormat: DuckDBRawExplainFormat? = nil
     private enum CodingKeys: String, CodingKey { case sql, mode, parameters, planKind, context, options, writeIntent, duckDBWorkingCopy, duckDBFormat }
     var workingCopyStatement: DuckDBWorkingCopyStatement? {
-        duckDBWorkingCopy == true ? DuckDBExplainAdmission.workingCopyStatement(sql) : nil
+        duckDBWorkingCopy == true ? DuckDBExplainAdmission.workingCopyStatement(sql, parameters: parameters) : nil
     }
     var valid: Bool {
         !sql.isEmpty && sql.utf8.count <= 1_048_576 && !sql.contains("\0") &&
@@ -172,7 +216,7 @@ struct ExplainRequest: Codable, Sendable, Equatable {
         (duckDBFormat == nil || duckDBWorkingCopy == nil && writeIntent == nil && options == nil && planKind == nil &&
             (context.map { $0.transactionStatus == "idle" && $0.documentId == $0.targetDocumentId } ?? true)) &&
         (duckDBWorkingCopy == nil || duckDBWorkingCopy == true && workingCopyStatement != nil &&
-            parameters == nil && planKind == nil && options == nil && writeIntent == nil &&
+            planKind == nil && options == nil && writeIntent == nil &&
             (context.map { $0.transactionStatus == "idle" && $0.documentId == $0.targetDocumentId } ?? true))
     }
     var portable: Self { var copy = self; copy.context = nil; copy.writeIntent = nil; return copy }

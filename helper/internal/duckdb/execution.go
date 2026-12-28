@@ -38,7 +38,7 @@ func (s *Session) Execute(ctx context.Context, c protocol.Command) protocol.Resp
 }
 
 func (s *Session) ExecuteWithSink(ctx context.Context, c protocol.Command, sink adapter.ResultSink) protocol.Response {
-	if c.Parameters != nil && (!s.SupportsDuckDBTypedParameters() || c.Export != nil || c.Authorization == "") {
+	if c.Parameters != nil && (!s.admitsTypedParameters(c.Parameters) || c.Export != nil || c.Authorization == "") {
 		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
 	}
 	return s.withReadOnlyTransaction(ctx, c, func() protocol.Response {
@@ -56,12 +56,17 @@ func (s *Session) executeRead(ctx context.Context, c protocol.Command, sink adap
 			c.ResultValues != protocol.NativeResultValuesFormat || sink == nil || c.Authorization == "") {
 		return s.failure(ctx, c, "policy", errRawAdmission.Error(), false)
 	}
+	if explicitSQL && s.monitorInstance != nil {
+		s.monitorInstance.activeReads.Add(1)
+		defer s.monitorInstance.activeReads.Add(-1)
+	}
 	return s.collectRead(ctx, c, sink, func(callbacks rawReadCallbacks) (rawReadReceipt, error) {
+		callbacks.nativeSQLTypes = explicitSQL && c.ResultValues == protocol.NativeResultValuesFormat &&
+			c.Export == nil && !s.managedWrites && !s.agentIdentityVerified && !s.transferSourceVerified
+		callbacks.nestedScalarTypes = callbacks.nativeSQLTypes && s.SupportsDuckDBScalarParameters()
 		if c.Parameters != nil {
 			return runRawTypedRead(ctx, s.conn, c.SQL, c.Parameters, callbacks)
 		}
-		callbacks.enumValues = explicitSQL && c.ResultValues == protocol.NativeResultValuesFormat &&
-			c.Export == nil && !s.managedWrites && !s.agentIdentityVerified && !s.transferSourceVerified
 		return runRawRead(ctx, s.conn, c.SQL, callbacks)
 	})
 }
@@ -78,7 +83,7 @@ func (s *Session) collectRead(ctx context.Context, c protocol.Command, sink adap
 	}
 
 	receipt, err := run(rawReadCallbacks{
-		Begin: result.begin,
+		Begin: func(columns []protocol.Column) error { return result.begin(ctx, columns) },
 		BeforeFetch: func(context.Context) error {
 			if !s.sameFile() {
 				return errDuckDBFileChanged
@@ -117,6 +122,11 @@ func (s *Session) collectRead(ctx context.Context, c protocol.Command, sink adap
 	if r.Truncated {
 		r.DisplayNotice = "The displayed DuckDB result reached its row or byte limit."
 	}
+	if ctx.Err() != nil {
+		failed := s.failure(ctx, c, "cancelled", errRawInterrupted.Error(), receipt.Dispatched)
+		failed.SQLCompleted = receipt.Terminal == rawTerminalEOF
+		return failed
+	}
 	if sink != nil {
 		summary := protocol.ResultSet{Columns: r.Columns, Rows: r.Rows, NativeValues: r.NativeValues, CommandTag: r.CommandTag,
 			RowCount: r.RowCount, DisplayedRowCount: r.DisplayedRowCount, Truncated: r.Truncated, DisplayNotice: r.DisplayNotice}
@@ -137,13 +147,16 @@ type duckDBResult struct {
 	displayBytes int
 }
 
-func (r *duckDBResult) begin(columns []protocol.Column) error {
+func (r *duckDBResult) begin(ctx context.Context, columns []protocol.Column) error {
 	r.response.Columns = columns
 	encoded, err := json.Marshal(columns)
 	if err != nil || len(encoded) > 1<<20 {
 		return errRawShape
 	}
 	if r.sink != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return r.sink.Begin(0, columns)
 	}
 	return nil
@@ -168,9 +181,15 @@ func (r *duckDBResult) receive(ctx context.Context, chunk rawChunk) error {
 				rendered[col] = &text
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if r.sink != nil {
 			if r.wantsNative {
 				if err := adapter.DeliverNativeRow(r.sink, 0, row); err != nil {
+					return err
+				}
+				if err := ctx.Err(); err != nil {
 					return err
 				}
 			}
@@ -181,6 +200,9 @@ func (r *duckDBResult) receive(ctx context.Context, chunk rawChunk) error {
 		if !r.response.Truncated {
 			r.retain(row, rendered)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if flush, ok := r.sink.(adapter.ResultFlushSink); ok {
 		return flush.Flush(0)

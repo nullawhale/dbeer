@@ -52,7 +52,9 @@ func (r ExplainRequest) Valid() bool {
 		r.Context.DocumentID != r.Context.TargetDocumentID) {
 		return false
 	}
-	if r.DuckDBWorkingCopy && (r.WriteIntent != nil || r.Parameters != nil || r.Options != nil || r.PlanKind != "" || r.Context == nil || r.Context.TransactionStatus != "idle") {
+	if r.DuckDBWorkingCopy && (r.WriteIntent != nil || r.Parameters != nil && len(r.Parameters) == 0 ||
+		r.Options != nil || r.PlanKind != "" || r.Context == nil || r.Context.TransactionStatus != "idle" ||
+		r.Context.DocumentID != r.Context.TargetDocumentID) {
 		return false
 	}
 	return (r.Mode == "plan" || r.Mode == "analyze") && len(r.SQL) > 0 && len(r.SQL) <= 1024*1024 && utf8.ValidString(r.SQL) && !strings.ContainsRune(r.SQL, 0) &&
@@ -247,7 +249,8 @@ func (s ExplainSupport) Valid() bool {
 	return len(s.Modes) > 0 && s.UnavailableReason == "" || len(s.Modes) == 0 && s.UnavailableReason != ""
 }
 func validDuckDBWorkingCopyStatement(statement string) bool {
-	return statement == "insert" || statement == "update" || statement == "delete" || statement == "insertCTE"
+	return statement == "insert" || statement == "update" || statement == "delete" ||
+		statement == "insertCTE" || statement == "updateCTE" || statement == "deleteCTE"
 }
 
 func (r ExplainResult) Valid() bool {

@@ -87,8 +87,12 @@ AUTO_INCREMENT primary key, online index creation and removal, independent
 column removal, and selected same-schema foreign-key repair. See
 [MariaDB scope and requirements](GUIDE.md#mariadb-partial-support).
 
-Development builds also open existing DuckDB files for read-only SQL queries.
-See the [DuckDB preview](GUIDE.md#duckdb-read-only-preview) for supported values and file requirements.
+Development builds support local DuckDB files on Apple Silicon. SQL tabs
+run reads. Enable **Allow Reviewed Changes** to edit keyed rows, review
+structure changes, compose atomic migrations or synchronize two eligible
+tables. Compare live schemas with versioned exports, move data with CSV,
+Parquet or a server connection, and restore verified backups to a new file.
+See the [DuckDB preview](GUIDE.md#duckdb-read-only-preview) for the supported scope.
 
 The packaged macOS release is **0.5.0 · build 14**. See the [guide](GUIDE.md)
 and [changelog](CHANGELOG.md) for supported workflows and their limits.
@@ -176,7 +180,14 @@ For focused checks without UI verification:
 ```sh
 ./scripts/test-go.sh
 ./scripts/test.sh --filter SQLScriptParserTests
+./scripts/test-duckdb-workspace.sh
 ```
+
+The DuckDB workspace checks create disposable databases under `build/` and
+exercise the signed helper through the native models. They cover migrations,
+table rebuilds, exact row edits and related records, indexes, SQL parameters,
+plans, catalog paging, ER, local monitoring, comparison and synchronization,
+schema bundles, Parquet imports, checkpoints and logical restore.
 
 See the [verification guide](GUIDE.md#verification) for database integration,
 explicitly requested UI checks and full-suite runs.

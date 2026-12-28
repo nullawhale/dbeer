@@ -62,6 +62,12 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     var duckdbFileIdentity: DuckDBAgentFileIdentity?
     var duckdbSchemaWatchSource: String?
     var duckdbSearchMatches: Bool?
+    var duckdbSearchScalarMatches: Bool?
+    var duckdbSearchPredicates: Bool?
+    var duckdbSearchRelations: Bool?
+    var duckdbSearchPreview: Bool?
+    var duckdbScalarParameters: Bool?
+    var duckdbLinkOwner: String?
     var duckdbSearchMatchOpen: String?
 
     init(host: String, port: Int, database: String, user: String, password: String,
@@ -89,7 +95,7 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite, duckdb, duckdbFileIdentity, duckdbSchemaWatchSource, duckdbSearchMatches, duckdbSearchMatchOpen
+        case sessionPurpose, engine, host, port, database, user, password, passwordCommand, sslMode, sslRootCert, policy, contactPoints, localDatacenter, consistency, ssh, mongodb, sqlite, duckdb, duckdbFileIdentity, duckdbSchemaWatchSource, duckdbSearchMatches, duckdbSearchScalarMatches, duckdbSearchPredicates, duckdbSearchRelations, duckdbSearchPreview, duckdbLinkOwner, duckdbSearchMatchOpen, duckdbScalarParameters
     }
 
     init(from decoder: Decoder) throws {
@@ -100,6 +106,12 @@ struct ConnectionSettings: Codable, Sendable, Equatable {
         duckdbFileIdentity = try values.decodeIfPresent(DuckDBAgentFileIdentity.self, forKey: .duckdbFileIdentity)
         duckdbSchemaWatchSource = try values.decodeIfPresent(String.self, forKey: .duckdbSchemaWatchSource)
         duckdbSearchMatches = try values.decodeIfPresent(Bool.self, forKey: .duckdbSearchMatches)
+        duckdbSearchScalarMatches = try values.decodeIfPresent(Bool.self, forKey: .duckdbSearchScalarMatches)
+        duckdbSearchPredicates = try values.decodeIfPresent(Bool.self, forKey: .duckdbSearchPredicates)
+        duckdbSearchRelations = try values.decodeIfPresent(Bool.self, forKey: .duckdbSearchRelations)
+        duckdbSearchPreview = values.contains(.duckdbSearchPreview) ? try values.decode(Bool.self, forKey: .duckdbSearchPreview) : nil
+        duckdbScalarParameters = try values.decodeIfPresent(Bool.self, forKey: .duckdbScalarParameters)
+        duckdbLinkOwner = try values.decodeIfPresent(String.self, forKey: .duckdbLinkOwner)
         duckdbSearchMatchOpen = try values.decodeIfPresent(String.self, forKey: .duckdbSearchMatchOpen)
         mongodb = try values.decodeIfPresent(MongoDBSettings.self, forKey: .mongodb)
         ssh = try values.decodeIfPresent(SSHSettings.self, forKey: .ssh)
@@ -142,12 +154,20 @@ struct CatalogRequest: Codable, Sendable, Equatable {
     var relationshipScope: SQLiteRelationshipScope? = nil
     var duckDBProfileSample: DuckDBProfileSampleRequest? = nil
     var duckDBIncomingSourceQueryId: String? = nil
+    var duckDBSearchSourceQueryId: String? = nil
+    var duckDBForeignKeyPickerSourceQueryId: String? = nil
+    var duckDBForeignKeyPickerType: String? = nil
+    var duckDBForeignKeyPickerLabel: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
         case kind, schema, object, objectKind, identity, search, page, cursor, sort, filters
         case filterExpression, typeChange, relationshipScope
         case duckDBProfileSample = "duckdbProfileSample"
         case duckDBIncomingSourceQueryId = "duckdbIncomingSourceQueryId"
+        case duckDBSearchSourceQueryId = "duckdbSearchSourceQueryId"
+        case duckDBForeignKeyPickerSourceQueryId = "duckdbForeignKeyPickerSourceQueryId"
+        case duckDBForeignKeyPickerType = "duckdbForeignKeyPickerType"
+        case duckDBForeignKeyPickerLabel = "duckdbForeignKeyPickerLabel"
     }
 }
 
@@ -201,9 +221,33 @@ extension CatalogRequest {
         }
         relationshipScope = values.contains(.relationshipScope) ? try values.decode(SQLiteRelationshipScope.self, forKey: .relationshipScope) : nil
         duckDBProfileSample = values.contains(.duckDBProfileSample) ? try values.decode(DuckDBProfileSampleRequest.self, forKey: .duckDBProfileSample) : nil
+        duckDBSearchSourceQueryId = values.contains(.duckDBSearchSourceQueryId)
+            ? try values.decode(String.self, forKey: .duckDBSearchSourceQueryId) : nil
         duckDBIncomingSourceQueryId = values.contains(.duckDBIncomingSourceQueryId)
             ? try values.decode(String.self, forKey: .duckDBIncomingSourceQueryId) : nil
-        if kind == DuckDBIncomingRelationsAdmission.kind || duckDBIncomingSourceQueryId != nil {
+        duckDBForeignKeyPickerSourceQueryId = values.contains(.duckDBForeignKeyPickerSourceQueryId)
+            ? try values.decode(String.self, forKey: .duckDBForeignKeyPickerSourceQueryId) : nil
+        duckDBForeignKeyPickerType = values.contains(.duckDBForeignKeyPickerType)
+            ? try values.decode(String.self, forKey: .duckDBForeignKeyPickerType) : nil
+        duckDBForeignKeyPickerLabel = values.contains(.duckDBForeignKeyPickerLabel)
+            ? try values.decode(Bool.self, forKey: .duckDBForeignKeyPickerLabel) : nil
+        if kind == DuckDBForeignKeyPickerAdmission.kind || duckDBForeignKeyPickerSourceQueryId != nil ||
+            duckDBForeignKeyPickerType != nil || duckDBForeignKeyPickerLabel != nil {
+            let fields = try decoder.container(keyedBy: RelationshipSelectorCodingKey.self)
+            guard Set(fields.allKeys.map(\.stringValue)).isSubset(of: ["kind", "schema", "object", "objectKind",
+                "page", "filterExpression", "duckdbForeignKeyPickerSourceQueryId", "duckdbForeignKeyPickerType", "duckdbForeignKeyPickerLabel"]),
+                  DuckDBForeignKeyPickerAdmission.admits(self) else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if kind == DuckDBSearchPreview.kind || duckDBSearchSourceQueryId != nil {
+            let fields = try decoder.container(keyedBy: RelationshipSelectorCodingKey.self)
+            guard Set(fields.allKeys.map(\.stringValue)) == ["kind", "schema", "object", "objectKind",
+                  "filterExpression", "duckdbSearchSourceQueryId"], DuckDBSearchPreview.admits(self) else {
+                throw BackendTransportError(.invalidMessage)
+            }
+        }
+        if DuckDBIncomingRelationsAdmission.includes(kind) || duckDBIncomingSourceQueryId != nil {
             let fields = try decoder.container(keyedBy: RelationshipSelectorCodingKey.self)
             guard Set(fields.allKeys.map(\.stringValue)) == ["kind", "schema", "object", "objectKind", "duckdbIncomingSourceQueryId"],
                   DuckDBIncomingRelationsAdmission.admits(self) else { throw BackendTransportError(.invalidMessage) }
@@ -217,7 +261,8 @@ extension CatalogRequest {
             guard kind == "browse", relationshipScope.matches(.init(schema: schema ?? "", name: object ?? "", kind: objectKind ?? "")) else { throw BackendTransportError(.invalidMessage) }
         }
         let settings = TableBrowseConfiguration(filterExpression: filterExpression ?? .conjunction(filters ?? []), sort: sort ?? [], relationshipScope: relationshipScope)
-        guard settings.isValid, filterExpression == nil || ((filters ?? []).isEmpty && kind == "browse") else {
+        guard settings.isValid, filterExpression == nil || ((filters ?? []).isEmpty &&
+              (kind == "browse" || kind == DuckDBForeignKeyPickerAdmission.kind || kind == DuckDBSearchPreview.kind)) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid browse settings."))
         }
     }
@@ -424,12 +469,13 @@ struct BackendCommand: Codable, Sendable, Equatable {
     var insert: InsertFormatRequest?
     var comparison: ResultComparisonRequest?
     var schemaComparison: SchemaComparisonRequest?
-    var dataComparison: DataComparisonRequest?
+    @OptionalTransportPayload var dataComparison: DataComparisonRequest? = nil
     var explain: ExplainRequest?
     var structure: StructureRequest?
     var parameters: [QueryParameterBinding]?
     var tableImport: TableImportRequest?
     var databaseTools: DatabaseToolsRequest?
+    @OptionalTransportPayload var duckdbCheckpointReview: String? = nil
     var duckdbBackup: DuckDBBackupRequest? = nil
     var duckdbLogicalBackup: DuckDBBackupRequest? = nil
     @OptionalTransportPayload var duckdbLogicalRestore: DuckDBLogicalRestoreRequest? = nil
@@ -440,6 +486,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
     @OptionalTransportPayload var tuningValidation: TuningValidationRequest? = nil
     @OptionalTransportPayload var tuningSettingObservation: TuningSettingObservationRequest? = nil
     @OptionalTransportPayload var tuningSetting: TuningSettingRequest? = nil
+    var duckdbOperationSupport: Bool? = nil
 
     static func tuningInspect(sessionId: String, request: TuningInspectRequest) -> Self {
         Self(type: "tuning.inspect", requestId: UUID().uuidString, sessionId: sessionId,
@@ -500,7 +547,8 @@ struct BackendCommand: Codable, Sendable, Equatable {
 
     static func catalog(sessionId: String, queryId: String = UUID().uuidString, request: CatalogRequest) -> Self {
         Self(type: "catalog", requestId: UUID().uuidString, sessionId: sessionId, queryId: queryId, catalog: request,
-            stream: request.kind == DuckDBStorageInfoAdmission.kind ? nil : true)
+            stream: [DuckDBStorageInfoAdmission.kind, DuckDBForeignKeyPickerAdmission.kind, DuckDBSearchPreview.kind]
+                .contains(request.kind) ? nil : true)
     }
 
     static func duckDBProfileSample(sessionId: String, queryId: String, request: CatalogRequest) -> Self {
@@ -585,7 +633,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
         case "connect": "connect.result"
         case "sqlite.create": "sqlite.create.result"
         case "duckdb.create": "duckdb.create.result"
-        case "duckdb.backup", "duckdb.logicalBackup": type + ".result"
+        case DuckDBCheckpoint.preview, DuckDBCheckpoint.apply, "duckdb.backup", "duckdb.logicalBackup": type + ".result"
         case DuckDBLogicalRestoreProtocol.review, DuckDBLogicalRestoreProtocol.apply: type + ".result"
         case "execute", "command.execute", "catalog", "changes.preview", "changes.apply": "query.result"
         case "catalog.page", "catalog.batch", "catalog.close": type + ".result"
@@ -604,7 +652,7 @@ struct BackendCommand: Codable, Sendable, Equatable {
         case "shutdown": "shutdown.ack"
         case "operation.assess": "operation.assessment"
         case "formatInserts": "insertSQL"
-        case "data.describe", "data.start", "data.status", "data.page", "data.value", "data.diff", "data.plan", "data.cancel", "data.close": type + ".result"
+        case "data.describe", "data.start", "data.status", "data.page", "data.value", "data.diff", "data.plan", "data.duckdbPreview", "data.duckdbApply", "data.cancel", "data.close": type + ".result"
         case "schema.import.start", "schema.import.status", "schema.import.cancel", "schema.import.close", "schema.bundle.start", "schema.bundle.status", "schema.bundle.export", "schema.bundle.cancel", "schema.bundle.close", "schema.start", "schema.status", "schema.page", "schema.value", "schema.diff", "schema.plan", "schema.export", "schema.cancel", "schema.close": type + ".result"
         case "compare.start", "compare.status", "compare.page", "compare.value", "compare.cancel", "compare.close": type + ".result"
         case "dbtools.preview", "dbtools.start", "dbtools.status", "dbtools.cancel", "dbtools.close": type + ".result"
@@ -725,6 +773,7 @@ struct BackendMessage: Codable, Sendable, Equatable {
     var monitor: SessionMonitorSnapshot?
     @OptionalTransportPayload var schemaObservation: SchemaObservation? = nil
     var databaseTools: DatabaseToolsReply?
+    @OptionalTransportPayload var duckdbCheckpoint: DuckDBCheckpoint? = nil
     @OptionalTransportPayload var duckdbLogicalRestoreReview: DuckDBLogicalRestoreReview? = nil
     @OptionalTransportPayload var duckdbLogicalRestoreReceipt: DuckDBLogicalRestoreReceipt? = nil
     var transfer: DataTransferReply?
@@ -877,11 +926,15 @@ struct BackendMessage: Codable, Sendable, Equatable {
         case "duckdb.create.result": return validDuckDBCreationTerminal
         case DuckDBLogicalRestoreProtocol.reviewResult, DuckDBLogicalRestoreProtocol.applyResult:
             return validDuckDBLogicalRestoreResult
+        case DuckDBCheckpoint.previewResult, DuckDBCheckpoint.applyResult:
+            return sessionId != nil && queryId != nil && duckdbCheckpoint?.valid(for: type) == true &&
+                self == BackendMessage(type: type, requestId: requestId, sessionId: sessionId, queryId: queryId,
+                                       transactionStatus: .idle, connected: true, duckdbCheckpoint: duckdbCheckpoint)
         case "duckdb.backup.result", "duckdb.logicalBackup.result":
             return sessionId != nil && queryId != nil &&
                 self == BackendMessage(type: type, requestId: requestId, sessionId: sessionId, queryId: queryId,
                                        transactionStatus: .idle, connected: true)
-        case "data.describe.result", "data.start.result", "data.status.result", "data.page.result", "data.value.result", "data.diff.result", "data.plan.result", "data.cancel.result", "data.close.result":
+        case "data.describe.result", "data.start.result", "data.status.result", "data.page.result", "data.value.result", "data.diff.result", "data.plan.result", "data.duckdbPreview.result", "data.duckdbApply.result", "data.cancel.result", "data.close.result":
             return sessionId == nil && queryId == nil && columns == nil && rows == nil && resultSets == nil && dataComparison?.valid(for: type) == true
         case "schema.import.start.result", "schema.import.status.result", "schema.import.cancel.result", "schema.import.close.result", "schema.bundle.start.result", "schema.bundle.status.result", "schema.bundle.export.result", "schema.bundle.cancel.result", "schema.bundle.close.result", "schema.start.result", "schema.status.result", "schema.page.result", "schema.value.result", "schema.diff.result", "schema.plan.result", "schema.export.result", "schema.cancel.result", "schema.close.result":
             return sessionId == nil && queryId == nil && columns == nil && rows == nil && resultSets == nil && schemaComparison?.valid(for: type) == true
@@ -916,6 +969,7 @@ struct BackendMessage: Codable, Sendable, Equatable {
     private func validateProductPayloadPlacement() throws {
         guard tableImport == nil || (type.hasPrefix("import.") || type == "error") && tableImport?.valid(for: type) == true,
               databaseTools == nil || type.hasPrefix("dbtools."),
+              !_duckdbCheckpoint.isPresent || type == DuckDBCheckpoint.previewResult || type == DuckDBCheckpoint.applyResult,
               !_duckdbLogicalRestoreReview.isPresent || type == DuckDBLogicalRestoreProtocol.reviewResult,
               !_duckdbLogicalRestoreReceipt.isPresent || type == DuckDBLogicalRestoreProtocol.applyResult,
               transfer == nil || type.hasPrefix("transfer."),

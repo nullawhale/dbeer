@@ -170,3 +170,92 @@ func TestDuckDBSearchMatchReopensOnlyTheLiveAttestedOriginal(t *testing.T) {
 		t.Fatal("ordinary Browse returned rows after the selected alias was retargeted")
 	}
 }
+
+func TestDuckDBSearchMatchScalarKeysRequireNegotiationAndExactReopen(t *testing.T) {
+	path := fixedFixture(t, `CREATE TABLE tiny_keys(payload VARCHAR, id TINYINT PRIMARY KEY);
+		INSERT INTO tiny_keys VALUES ('exact', -128);
+		CREATE TABLE small_keys(payload VARCHAR, id SMALLINT PRIMARY KEY);
+		INSERT INTO small_keys VALUES ('exact', -32768);
+		CREATE TABLE int_keys(payload VARCHAR, id INTEGER PRIMARY KEY);
+		INSERT INTO int_keys VALUES ('exact', -2147483648);
+		CREATE TABLE decimal_keys(payload VARCHAR, id DECIMAL(38,9) PRIMARY KEY);
+		INSERT INTO decimal_keys VALUES ('exact',12345678901234567890123456789.012345600),
+		    ('near',12345678901234567890123456789.012345601), ('zero',0);
+		CREATE TABLE binary_keys(payload VARCHAR, id BLOB PRIMARY KEY);
+		INSERT INTO binary_keys VALUES ('exact', system.main.from_hex('00ff')),('empty', system.main.from_hex(''));
+		CREATE TABLE text_keys(payload VARCHAR, id VARCHAR PRIMARY KEY);
+		INSERT INTO text_keys VALUES ('exact','é'),('decomposed','é'),('empty', ''),('literal', 'NULL');
+		CREATE TABLE uuid_keys(payload VARCHAR, id UUID PRIMARY KEY);
+		INSERT INTO uuid_keys VALUES ('exact','d3f0e2b9-c780-41fb-997d-a1aea7d6234c');
+		CREATE TABLE compound_keys(payload VARCHAR, id VARCHAR, PRIMARY KEY(id,payload));
+		INSERT INTO compound_keys VALUES ('exact','é');`)
+	target := connection(path)
+	target.Policy = &protocol.ExecutionPolicy{ReadOnly: true, Environment: "unspecified"}
+	openSearch := func(scalars bool) *Session {
+		t.Helper()
+		settings := target
+		settings.SessionPurpose = protocol.DuckDBValueSearchPurpose
+		settings.DuckDBSearchMatches, settings.DuckDBSearchScalarMatches = true, scalars
+		owner, err := Open(t.Context(), settings)
+		if err != nil {
+			t.Fatal("opening dedicated search", err)
+		}
+		t.Cleanup(owner.Close)
+		return owner.(*Session)
+	}
+	legacy, search := openSearch(false), openSearch(true)
+	browse := func(s *Session, table, column, operator, value string) protocol.Response {
+		t.Helper()
+		request := protocol.CatalogRequest{Kind: "browse", Schema: "main", Object: table, ObjectKind: "table",
+			FilterExpression: &protocol.CatalogFilterExpression{Kind: "condition",
+				Condition: &protocol.CatalogFilter{Column: column, Operator: operator, Value: &value}}}
+		response := s.Catalog(t.Context(), protocol.Command{Type: "catalog", RequestID: "browse", SessionID: "s", QueryID: "q",
+			Catalog: &request, ResultValues: protocol.NativeResultValuesFormat})
+		if response.Type != "query.result" || response.RowCount != 1 {
+			t.Fatalf("expected one matching row for %s: %s %s", table, response.Type, response.Category)
+		}
+		return response
+	}
+	for _, test := range []struct{ table, operand, stored, payload string }{
+		{"tiny_keys", "-128", "-128", "exact"},
+		{"small_keys", "-32768", "-32768", "exact"},
+		{"int_keys", "-2147483648", "-2147483648", "exact"},
+		{"decimal_keys", "12345678901234567890123456789.0123456", "12345678901234567890123456789.012345600", "exact"},
+		{"decimal_keys", "-0.00", "0.000000000", "zero"},
+		{"binary_keys", "AP8=", "AP8=", "exact"},
+		{"binary_keys", "", "", "empty"},
+		{"text_keys", "é", "é", "exact"},
+		{"text_keys", "e\u0301", "e\u0301", "decomposed"},
+		{"text_keys", "", "", "empty"},
+		{"text_keys", "NULL", "NULL", "literal"},
+		{"uuid_keys", "d3f0e2b9-c780-41fb-997d-a1aea7d6234c", "d3f0e2b9-c780-41fb-997d-a1aea7d6234c", "exact"},
+	} {
+		t.Run(test.table, func(t *testing.T) {
+			if browse(legacy, test.table, "id", "eq", test.operand).DuckDBSearchMatch != "" {
+				t.Fatal("legacy BIGINT-only search received an expanded receipt")
+			}
+			result := browse(search, test.table, "id", "eq", test.operand)
+			if !protocol.ValidDuckDBSearchMatchReceipt(result.DuckDBSearchMatch) || !result.ValidDuckDBSearchObservation() ||
+				*result.NativeValues[0][0].Value != test.stored {
+				t.Fatal("the exact native key was not retained")
+			}
+			settings := target
+			settings.DuckDBSearchMatchOpen = result.DuckDBSearchMatch
+			opened, err := Open(t.Context(), settings)
+			if err != nil {
+				t.Fatal("reopening the retained native match", err)
+			}
+			defer opened.Close()
+			row := browse(opened.(*Session), test.table, "id", "eq", test.operand)
+			if len(row.Columns) != 2 || row.DuckDBSearchMatch != "" || *row.Rows[0][0] != test.payload ||
+				*row.Rows[0][1] != test.stored || row.Columns[1].NativeType != result.Columns[0].NativeType {
+				t.Fatal("ordinary Browse lost the exact key, native type or payload")
+			}
+		})
+	}
+	if browse(search, "text_keys", "id", "contains", "ULL").DuckDBSearchMatch != "" ||
+		browse(search, "text_keys", "payload", "eq", "exact").DuckDBSearchMatch != "" ||
+		browse(search, "compound_keys", "id", "eq", "é").DuckDBSearchMatch != "" {
+		t.Fatal("partial key, substring or non-key match received a receipt")
+	}
+}

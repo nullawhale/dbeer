@@ -42,7 +42,7 @@ func assessOperation(engine string, operation protocol.OperationRequest) protoco
 	if operation.Type == "structure.validate" {
 		return result
 	}
-	if operation.Type == "structure.apply" || operation.Type == "structure.physical.apply" || operation.Type == "structure.migration.apply" || operation.Type == "import.apply" {
+	if operation.Type == protocol.DuckDBCheckpointApply || operation.Type == "structure.apply" || operation.Type == "structure.physical.apply" || operation.Type == "structure.migration.apply" || operation.Type == "import.apply" {
 		result.Kind = "write"
 		return result
 	}
@@ -65,9 +65,15 @@ func assessOperation(engine string, operation protocol.OperationRequest) protoco
 		sql = bound.AssessmentSQL
 	}
 	if operation.Type == "explain.run" && operation.Explain != nil {
+		bound, err := queryparams.Bind(engine, operation.Explain.SQL, operation.Explain.Parameters)
+		if err != nil {
+			result.Kind = "unknown"
+			return result
+		}
+		sql = bound.AssessmentSQL
 		if operation.Explain.DuckDBWorkingCopy {
-			statement, _, ok := safety.DuckDBWorkingCopyDML(operation.Explain.SQL)
-			if engine != "duckdb" || !ok {
+			statement, _, ok := safety.DuckDBWorkingCopyDML(sql)
+			if engine != "duckdb" || !ok || operation.Explain.Parameters != nil && len(bound.Parameters) == 0 {
 				result.Kind = "unknown"
 				return result
 			}
@@ -76,13 +82,6 @@ func assessOperation(engine string, operation protocol.OperationRequest) protoco
 			})
 			return result
 		}
-		sql = operation.Explain.SQL
-		bound, err := queryparams.Bind(engine, sql, operation.Explain.Parameters)
-		if err != nil {
-			result.Kind = "unknown"
-			return result
-		}
-		sql = bound.AssessmentSQL
 	}
 	statements := safety.Classify(engine, sql)
 	if operation.Type == "explain.run" && operation.Explain != nil && operation.Explain.Mode == "plan" {
@@ -128,7 +127,7 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			len(sessions) == 0 || !policy.ReadOnly || !duckDBExportSupported(sessions[0], *operation.Export)) {
 			return protocol.ErrorResponse(command, "capability", "DuckDB Run to File requires its ordinary read-only owner and a new destination.")
 		}
-		if hasDuckDBParameterIntent(command) && (len(sessions) == 0 || !policy.ReadOnly || !duckDBTypedParametersSupported(sessions[0])) {
+		if hasDuckDBParameterIntent(command) && (len(sessions) == 0 || !policy.ReadOnly || !duckDBParameterOwnerSupports(sessions[0], command)) {
 			return rejectedCommand(command, "capability", "Typed DuckDB values require their original ordinary read-only owner.")
 		}
 		switch operation.Type {
@@ -139,6 +138,10 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			}
 			if _, ok := duckDBExplainSupport(sessions[0]); !ok {
 				return protocol.ErrorResponse(command, "capability", "DuckDB Explain is unavailable for this owner.")
+			}
+		case "tuning.validate":
+			if !policy.ReadOnly || len(sessions) == 0 || operation.TuningValidation == nil || operation.TuningValidation.DuckDBTrial == nil {
+				return protocol.ErrorResponse(command, "capability", "DuckDB tuning trials require the original read-only Estimate owner.")
 			}
 		case "structure.migration.apply":
 			if policy.ReadOnly || !owner.structureOnly || len(sessions) == 0 ||
@@ -151,6 +154,10 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			}
 			if duckDBStructureCapability(sessions[0]) == "" {
 				return protocol.ErrorResponse(command, "capability", "The dedicated native DuckDB structure operation is unavailable.")
+			}
+		case protocol.DuckDBCheckpointApply:
+			if policy.ReadOnly || !matchesDuckDBCheckpoint(engine, operation.DuckDBCheckpointReview, sessions) {
+				return protocol.ErrorResponse(command, "conflict", "Preview this checkpoint again on the original managed DuckDB owner.")
 			}
 		case "changes.apply":
 			if policy.ReadOnly || len(sessions) == 0 {
@@ -172,6 +179,9 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 		}
 	}
 	for _, operation := range command.Operations {
+		if operation.Type == protocol.DuckDBCheckpointApply && engine != "duckdb" {
+			return protocol.ErrorResponse(command, "capability", "This checkpoint requires an ordinary managed DuckDB owner.")
+		}
 		if engine != "duckdb" && operation.Export != nil && operation.Export.Format == "parquet" {
 			return protocol.ErrorResponse(command, "capability", "This Parquet export requires an ordinary read-only DuckDB owner.")
 		}
@@ -218,8 +228,10 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			if !owner.structureOnly {
 				return protocol.ErrorResponse(command, "policy", "Open a dedicated structure session before reviewing DDL.")
 			}
-			if _, err := owner.structure.Resolve(*operation.Structure); err != nil {
+			if plan, err := owner.structure.Resolve(*operation.Structure); err != nil {
 				return protocol.ErrorResponse(command, "conflict", err.Error())
+			} else if engine == "duckdb" && operation.Type == "structure.validate" && len(plan.ValidationChecks) == 0 {
+				return rejectedCommand(command, "validation", "Review a DuckDB reconstruction with data checks before requesting validation.")
 			}
 		}
 		if operation.Type == "tuning.validate" || operation.Type == "tuning.setting" {
@@ -256,7 +268,7 @@ func (owner *owner) assess(command protocol.Command, engine string, policy proto
 			(item.Kind != "read" || (operation.Parameters != nil || operation.Export != nil) && len(item.Statements) != 1) {
 			decision = "deny"
 		}
-		if (operation.Type == "tuning.validate" || operation.Type == "tuning.setting" || operation.Type == "explain.run" && (operation.Explain.Mode == "analyze" || item.Kind != "read") || operation.Type == "structure.validate") && decision == "allow" {
+		if (operation.Type == protocol.DuckDBCheckpointApply || operation.Type == "tuning.validate" || operation.Type == "tuning.setting" || operation.Type == "explain.run" && (operation.Explain.Mode == "analyze" || item.Kind != "read") || operation.Type == "structure.validate") && decision == "allow" {
 			decision = "confirm"
 		}
 		if decision == "deny" || decision == "confirm" && assessment.Decision == "allow" {
@@ -284,7 +296,7 @@ func (owner *owner) authorize(command protocol.Command, engine string, policy pr
 	if owner.monitorOnly {
 		return command.Type == "monitor.snapshot" || command.Type == "monitor.schema"
 	}
-	if command.Type != "tuning.validate" && command.Type != "tuning.setting" && command.Type != "execute" && command.Type != "command.execute" && command.Type != "explain.run" && command.Type != "changes.apply" && command.Type != "structure.apply" && command.Type != "structure.physical.apply" && command.Type != "structure.migration.apply" && command.Type != "structure.validate" && command.Type != "import.apply" {
+	if command.Type != protocol.DuckDBCheckpointApply && command.Type != "tuning.validate" && command.Type != "tuning.setting" && command.Type != "execute" && command.Type != "command.execute" && command.Type != "explain.run" && command.Type != "changes.apply" && command.Type != "structure.apply" && command.Type != "structure.physical.apply" && command.Type != "structure.migration.apply" && command.Type != "structure.validate" && command.Type != "import.apply" {
 		return true
 	}
 	if owner.structureOnly && command.Type != "structure.apply" && command.Type != "structure.physical.apply" && command.Type != "structure.migration.apply" && command.Type != "structure.validate" || command.Type != "structure.apply" && command.Type != "structure.physical.apply" && command.Type != "structure.migration.apply" && command.Type != "structure.validate" && command.Structure != nil {
@@ -303,6 +315,13 @@ func (owner *owner) authorize(command protocol.Command, engine string, policy pr
 		}
 	}
 	operation := protocol.OperationRequest{TuningValidation: command.TuningValidation, TuningSetting: command.TuningSetting, NativeCommand: command.NativeCommand, TableImport: command.TableImport, Type: command.Type, SQL: command.SQL, Parameters: command.Parameters, Export: command.Export, Changes: command.Changes, Explain: command.Explain}
+	if command.Type == protocol.DuckDBCheckpointApply {
+		if !command.ValidDuckDBCheckpoint() || command.SessionID != owner.id || !matchesDuckDBCheckpoint(engine, command.DuckDBCheckpointReview, sessions) {
+			owner.invalidateGrant()
+			return false
+		}
+		operation.DuckDBCheckpointReview = command.DuckDBCheckpointReview
+	}
 	if command.Type == "command.execute" {
 		if command.SessionID != owner.id {
 			owner.invalidateGrant()

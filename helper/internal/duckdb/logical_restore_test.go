@@ -11,11 +11,108 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestLogicalScalarBackupAndRestoreRetainOrderedKeys(t *testing.T) {
+	root, source := logicalFixture(t, `
+		CREATE TABLE complete (label VARCHAR, part INTEGER, payload VARCHAR, amount DECIMAL(38,20), flag BOOLEAN, data BLOB, wide BIGINT,
+			PRIMARY KEY(part,label,amount,flag,data,wide));
+		INSERT INTO complete VALUES
+			('A'||system.main.chr(0)||'é',-2147483648,'','999999999999999999.12345678901234567890',true,system.main.from_hex('00ff'),-9223372036854775808),
+			('A'||system.main.chr(0)||'é',-2147483648,NULL,'999999999999999999.12345678901234567890',true,system.main.from_hex(''),9223372036854775807);
+		CREATE TABLE only_key (flag BOOLEAN PRIMARY KEY);
+		INSERT INTO only_key VALUES (false),(true);
+		CREATE TABLE ordered_empty (a DECIMAL(38,38), b BLOB, PRIMARY KEY(b,a));`)
+	before := snapshotBytes(t, source)
+	owner := open(t, source)
+	packagePath := filepath.Join(root, "verified scalar keys")
+	if unknown, err := owner.BackupDuckDBLogical(t.Context(), packagePath); unknown || err != nil {
+		t.Fatalf("extended logical export did not verify its native Parquet copy: unknown=%v err=%v", unknown, err)
+	}
+	owner.Close()
+	manifestPath := filepath.Join(packagePath, logicalRestoreManifestName)
+	manifestBytes, err := os.ReadFile(manifestPath)
+	if err != nil || bytes.Contains(manifestBytes, []byte(`"primaryKey":`)) {
+		t.Fatal("v2 used an ambiguous legacy key field", err)
+	}
+	selection, err := reviewLogicalRestore(t.Context(), packagePath)
+	if err != nil || selection.version != logicalVersion2 || len(selection.tables) != 5 ||
+		!slices.Equal(selection.tables[0].PrimaryKeyColumns, []string{"part", "label", "amount", "flag", "data", "wide"}) ||
+		!slices.Equal(selection.tables[1].PrimaryKeyColumns, []string{"id"}) ||
+		!slices.Equal(selection.tables[3].PrimaryKeyColumns, []string{"flag"}) ||
+		!slices.Equal(selection.tables[4].PrimaryKeyColumns, []string{"b", "a"}) {
+		t.Fatal("review changed the v2 package's key-only, legacy, or ordered composite facts", err)
+	}
+	schema, err := os.ReadFile(filepath.Join(packagePath, "schema.sql"))
+	if err != nil || !bytes.Contains(schema, []byte(`PRIMARY KEY ("part", "label", "amount", "flag", "data", "wide")`)) ||
+		!bytes.Contains(schema, []byte(`"flag" BOOLEAN PRIMARY KEY`)) {
+		t.Fatal("portable schema did not retain exact native key declarations", err)
+	}
+	destination := filepath.Join(root, "restored scalar keys.duckdb")
+	if err := restoreLogicalPackage(t.Context(), selection, destination); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyLogicalRestoredCatalog(t.Context(), destination, selection.tables); err != nil {
+		t.Fatal("reopened catalog failed exact typed PK verification", err)
+	}
+	restored := open(t, destination)
+	rows := mustRead(t, restored, `SELECT label, part, payload, amount, flag, data, wide FROM main.complete ORDER BY wide`)
+	if len(rows.Rows) != 2 || *rows.Rows[0][0] != "A\x00é" || *rows.Rows[0][1] != "-2147483648" || *rows.Rows[0][2] != "" ||
+		*rows.Rows[0][3] != "999999999999999999.12345678901234567890" || *rows.Rows[0][4] != "true" || *rows.Rows[0][5] != "AP8=" ||
+		*rows.Rows[0][6] != "-9223372036854775808" || rows.Rows[1][2] != nil || *rows.Rows[1][5] != "" {
+		t.Fatal("native reopened values lost NUL/UTF-8 bytes, exact decimal, BOOLEAN, BLOB, or NULL")
+	}
+	restored.Close()
+	if !bytes.Equal(before, snapshotBytes(t, source)) {
+		t.Fatal("logical scalar export altered the source database")
+	}
+	for _, scenario := range []string{"duplicate key column", "unknown key column", "legacy field with v2", "nullable key", "injected native type", "changed empty key order"} {
+		t.Run(scenario, func(t *testing.T) {
+			if err := os.WriteFile(manifestPath, manifestBytes, 0600); err != nil {
+				t.Fatal(err)
+			}
+			rewriteLogicalRestoreFixture(t, packagePath, func(manifest *logicalPublishedManifest) {
+				table := &manifest.Tables[0]
+				switch scenario {
+				case "duplicate key column":
+					table.PrimaryKeyColumns[1] = table.PrimaryKeyColumns[0]
+				case "unknown key column":
+					table.PrimaryKeyColumns[1] = "unknown"
+				case "legacy field with v2":
+					table.PrimaryKey = table.PrimaryKeyColumns[0]
+				case "nullable key":
+					table.Columns[1].Nullable = true
+				case "injected native type":
+					table.Columns[1].Type = "INTEGER DEFAULT 7"
+				case "changed empty key order":
+					slices.Reverse(manifest.Tables[4].PrimaryKeyColumns)
+				}
+			})
+			current, err := reviewLogicalRestore(t.Context(), packagePath)
+			if scenario != "changed empty key order" {
+				if !errors.Is(err, errLogicalRestorePackage) {
+					t.Fatal("invalid typed key declaration reached review", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal("the key-order tamper should be found by the original typed row proof", err)
+			}
+			refused := filepath.Join(root, "refused scalar keys.duckdb")
+			if err := restoreLogicalPackage(t.Context(), current, refused); !errors.Is(err, errLogicalProof) {
+				t.Fatal("changed key order matched even the empty table's native row proof", err)
+			}
+			if _, err := os.Lstat(refused); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("tampered typed package published a file")
+			}
+		})
+	}
+}
 
 func publishedLogicalRestoreFixture(t *testing.T) (string, string) {
 	t.Helper()

@@ -1,14 +1,33 @@
 package protocol
 
 const DuckDBCatalogMetadataCapability = "duckdbCatalogMetadataV1"
+const DuckDBERDiscoveryCapability = "duckdbERDiscoveryV1"
+const DuckDBKeyMetadataCapability = "duckdbKeyMetadataV1"
+const DuckDBRelationMetadataCapability = "duckdbRelationMetadataV1"
 
-// DuckDB pages only persistent table names and the ordered columns of a
-// selected table. Other catalog selectors retain their existing owner route.
+// Inventory, columns and search share the same top-level persistent
+// relations as the ordinary catalog. Indexes and keys require a table.
 func DuckDBCatalogMetadataSelectorValid(selector CatalogRequest) bool {
-	if !MetadataSelectorValid(selector) || selector.ObjectKind != "table" {
+	if !MetadataSelectorValid(selector) {
 		return false
 	}
-	return selector.Kind == "objects" || selector.Kind == "columns"
+	return DuckDBRelationMetadataSelector(selector) || selector.Kind == "schemas" || selector.ObjectKind == "table" &&
+		(selector.Kind == "objects" || selector.Kind == "columns" || selector.Kind == "referencingTables" ||
+			selector.Kind == "keys" || selector.Kind == "foreignKeys")
+}
+
+func DuckDBRelationMetadataSelector(selector CatalogRequest) bool {
+	switch selector.Kind {
+	case "search":
+		return true
+	case "objects":
+		return selector.ObjectKind == "view"
+	case "columns":
+		return selector.ObjectKind == "view" || selector.ObjectKind == ""
+	case "indexes":
+		return selector.ObjectKind == "table"
+	}
+	return false
 }
 
 func (c Command) ValidDuckDBCatalogMetadataCommand() bool {

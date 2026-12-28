@@ -3,11 +3,18 @@ import Foundation
 enum DuckDBSchemaWatchAdmission {
     static let purpose = "schemaWatch"
     static let capability = "duckdbSchemaWatchV1"
+    static let readOnlySourceCapability = "duckdbReadOnlySchemaWatchV1"
     static let ownerCapabilities: Set<String> = ["cancel", "schemaObservationV1", capability]
 
     static func allows(_ profile: SavedConnection) -> Bool {
-        profile.engine == .duckdb && profile.duckdb?.reviewedWrites == true && !profile.policy.readOnly &&
+        profile.engine == .duckdb && profile.duckdb?.reviewedWrites == (!profile.policy.readOnly) &&
             profile.settings(password: "").hasValidNativeFields
+    }
+
+    static func allowsReadOnlySource(_ capabilities: Set<String>) -> Bool {
+        capabilities.isSuperset(of: [readOnlySourceCapability, DuckDBCatalogAdmission.metadataCapability,
+            "catalogMetadataV1", "duckdbReadOnlyV1", "serverReadOnly"]) &&
+            capabilities.isDisjoint(with: [capability, DuckDBReviewedWriteAdmission.capability, DuckDBValueSearchAdmission.capability])
     }
 }
 

@@ -90,6 +90,7 @@ type Limits struct {
 func DefaultLimits() Limits { return Limits{10000, 100000, 64 << 20, 1 << 20} }
 
 type CaptureSpec struct {
+	DuckDBObjects          bool
 	Schemas                []string
 	Limits                 Limits
 	MariaDBDatabaseOptions bool
@@ -130,6 +131,7 @@ type CaptureContext struct {
 	EngineContext Fact[[]Option]    `json:"engineContext"`
 }
 type Inventory struct {
+	DuckDBObjects          bool                    `json:"duckDBObjects,omitempty"`
 	Schema                 string                  `json:"schema"`
 	Existence              string                  `json:"existence"`
 	Tables                 Collection[Ref]         `json:"tables"`
@@ -282,7 +284,20 @@ type Dependency struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"`
 }
+type DuckDBProjection struct {
+	Column string `json:"column"`
+	Alias  string `json:"alias,omitempty"`
+}
+
+type DuckDBView struct {
+	Source  Ref                `json:"source"`
+	All     bool               `json:"all"`
+	Columns []DuckDBProjection `json:"columns"`
+	Comment *string            `json:"comment,omitempty"`
+}
+
 type Table struct {
+	DuckDBView   *DuckDBView            `json:"duckDBView,omitempty"`
 	Ref          Ref                    `json:"ref"`
 	Kind         Fact[string]           `json:"kind"`
 	Storage      Fact[string]           `json:"storage"`
@@ -363,15 +378,16 @@ type TypeDefinition struct {
 	CollationProperties *Collection[Option]    `json:"collationProperties,omitempty"`
 }
 type Sequence struct {
-	Ref       Ref           `json:"ref"`
-	Type      Fact[TypeUse] `json:"type"`
-	Start     Fact[string]  `json:"start"`
-	Increment Fact[string]  `json:"increment"`
-	Min       Fact[string]  `json:"min"`
-	Max       Fact[string]  `json:"max"`
-	Cache     Fact[string]  `json:"cache"`
-	Cycle     Fact[bool]    `json:"cycle"`
-	Owner     Fact[Ref]     `json:"owner"`
+	DuckDBComment *string       `json:"duckDBComment,omitempty"`
+	Ref           Ref           `json:"ref"`
+	Type          Fact[TypeUse] `json:"type"`
+	Start         Fact[string]  `json:"start"`
+	Increment     Fact[string]  `json:"increment"`
+	Min           Fact[string]  `json:"min"`
+	Max           Fact[string]  `json:"max"`
+	Cache         Fact[string]  `json:"cache"`
+	Cycle         Fact[bool]    `json:"cycle"`
+	Owner         Fact[Ref]     `json:"owner"`
 }
 type Issue struct {
 	Index          int64  `json:"index"`
@@ -391,6 +407,11 @@ type Capture struct {
 	Sequences   []Sequence       `json:"sequences"`
 	Issues      []Issue          `json:"issues"`
 }
+
+func (c Capture) IncludesDuckDBObjects() bool {
+	return c.Context.Engine == "duckdb" && len(c.Inventories) == 1 && c.Inventories[0].Schema == "main" && c.Inventories[0].DuckDBObjects
+}
+
 type Sink interface {
 	Context(CaptureContext) error
 	Inventory(Inventory) error

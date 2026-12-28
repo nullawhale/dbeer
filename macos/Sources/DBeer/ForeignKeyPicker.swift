@@ -72,6 +72,11 @@ enum ForeignKeyPickerValues {
                 guard let typed = value.sqliteValue, typed.valid else {
                     throw ForeignKeyPickerFailure("Choose a referenced row with complete, non-NULL SQLite key values.")
                 }
+            } else if column.engine == .duckdb {
+                guard targetColumns[target].engine == .duckdb, targetColumns[target].nativeType == column.nativeType,
+                      DuckDBReviewedWriteAdmission.editorValue(value, column: column, nullable: false) == value else {
+                    throw ForeignKeyPickerFailure("Choose a row with an exact, non-NULL value for every part of the DuckDB key.")
+                }
             } else {
                 guard ["text", "binary"].contains(value.kind), let text = value.value,
                       text.utf8.count <= 1_024 * 1_024,
@@ -95,6 +100,17 @@ extension GridDraft {
               ForeignKeyPickerValues.sameValues(rows[row].values, expectedValues), !assignments.isEmpty,
               assignments.keys.allSatisfy({ editableColumns.contains($0) && rows[row].values.indices.contains($0) }) else {
             throw ForeignKeyPickerFailure("The source row or its editing context changed. Close the picker and choose the value again.")
+        }
+        if isDuckDB {
+            guard duckDBChangeSourceID != nil, assignments.allSatisfy({ column, value in
+                !duckDBKeyColumns.contains(column) && DuckDBReviewedWriteAdmission.editorValue(value,
+                    column: columns[column], nullable: false) == value
+            }) else { throw ForeignKeyPickerFailure("The related key cannot be stored exactly in this row.") }
+            if rows[row].assignments.isEmpty, !rows[row].isInserted,
+               pendingCount >= DuckDBReviewedWriteAdmission.maximumChanges,
+               assignments.contains(where: { rows[row].values[$0.key] != $0.value }) {
+                throw ForeignKeyPickerFailure("Apply or discard the 32 pending rows before editing another row.")
+            }
         }
         var changed = rows[row]
         for (column, value) in assignments {
@@ -126,10 +142,16 @@ final class ForeignKeyPickerModel: ObservableObject, Identifiable {
     @Published private(set) var notice: String?
     @Published var search = ""
     @Published var exactMatch = false
-    @Published var searchColumn = ""
+    @Published var searchColumn = "" {
+        didSet {
+            if engine == .duckdb, !oldValue.utf8.elementsEqual(searchColumn.utf8) { exactMatch = !searchesDuckDBLabel }
+        }
+    }
     @Published var sqliteSearchType = "text"
     @Published var displayColumns: Set<Data> = []
     private let sourceColumns: [ResultColumn]
+    private let typedDuckDBKeys: Bool
+    private let duckDBLabels: Bool
     private let isCurrent: @MainActor () -> Bool
     private let read: Read
     private let cancelRead: @MainActor () async -> Void
@@ -139,11 +161,14 @@ final class ForeignKeyPickerModel: ObservableObject, Identifiable {
     private var loadedSearch: (text: String, column: String, exact: Bool, storageType: String)?
 
     init(key: TableForeignKey, engine: DatabaseEngine, sourceColumns: [ResultColumn],
-         typedSQLiteFilters: Bool = false, isCurrent: @escaping @MainActor () -> Bool,
+         typedSQLiteFilters: Bool = false, typedDuckDBKeys: Bool = false, duckDBLabels: Bool = false,
+         isCurrent: @escaping @MainActor () -> Bool,
          read: @escaping Read, cancel: @escaping @MainActor () async -> Void,
          stage: @escaping @MainActor ([Int: ChangeValue]) throws -> Void) {
         self.key = key; self.engine = engine; self.sourceColumns = sourceColumns
         self.typedSQLiteFilters = typedSQLiteFilters
+        self.typedDuckDBKeys = typedDuckDBKeys
+        self.duckDBLabels = typedDuckDBKeys && duckDBLabels && engine == .duckdb
         self.isCurrent = isCurrent; self.read = read; cancelRead = cancel; self.stage = stage
     }
 
@@ -155,6 +180,21 @@ final class ForeignKeyPickerModel: ObservableObject, Identifiable {
 
     var searchableColumns: [[String: String]] {
         metadata.filter { Self.isText($0["nativeType"] ?? "") }
+    }
+
+    private func isDuckDBLabel(_ name: String) -> Bool {
+        duckDBLabels && !key.columns.contains { $0.target.utf8.elementsEqual(name.utf8) } &&
+            metadata.contains { field in
+                field["name"]?.utf8.elementsEqual(name.utf8) == true && field["nativeType"] == "VARCHAR" &&
+                    field["generated"] == "" && ["true", "false"].contains(field["nullable"] ?? "")
+            }
+    }
+
+    var searchesDuckDBLabel: Bool { isDuckDBLabel(searchColumn) }
+
+    var searchOptions: [String] {
+        guard engine == .duckdb else { return displayOptions }
+        return key.columns.map(\.target) + displayOptions.filter { isDuckDBLabel($0) }
     }
 
     var displayOptions: [String] { metadata.compactMap { $0["name"] } }
@@ -184,13 +224,32 @@ final class ForeignKeyPickerModel: ObservableObject, Identifiable {
                   key.columns.allSatisfy({ pair in names.contains { Data($0.utf8) == Data(pair.target.utf8) } }) else {
                 throw ForeignKeyPickerFailure("The referenced table's complete key metadata is unavailable. Check SELECT permissions and refresh the table.")
             }
+            if engine == .duckdb {
+                let sources = try ForeignKeyPickerValues.sourceIndices(key: key, columns: sourceColumns)
+                let primary = records.filter { $0["primaryKey"] != "0" }
+                guard reply.connected != false, reply.transactionStatus == .idle, records.count <= 128,
+                      !primary.isEmpty, primary.compactMap({ Int($0["primaryKey"] ?? "") }).sorted() == Array(1...primary.count),
+                      primary.allSatisfy({ $0["nullable"] == "false" && $0["generated"] == "" }),
+                      typedDuckDBKeys || (sources.count == 1 && primary.count == 1 &&
+                        sourceColumns[sources[0]].nativeType == "BIGINT" &&
+                        primary[0]["name"]?.utf8.elementsEqual(key.columns[0].target.utf8) == true),
+                      key.columns.indices.allSatisfy({ part in
+                          let target = key.columns[part].target
+                          let column = records.first { $0["name"]?.utf8.elementsEqual(target.utf8) == true }
+                          let source = sourceColumns[sources[part]]
+                          return source.engine == .duckdb && column?["nativeType"] == source.nativeType &&
+                              column?["generated"] == "" && ["true", "false"].contains(column?["nullable"] ?? "")
+                      }) else {
+                    throw ForeignKeyPickerFailure("The referenced DuckDB table needs a stored primary key and matching stored key columns.")
+                }
+            }
             metadata = records
             let descriptions = searchableColumns.compactMap { $0["name"] }.filter { name in
                 !key.columns.contains { Data($0.target.utf8) == Data(name.utf8) }
             }
             displayColumns = Set(descriptions.prefix(3).map { Data($0.utf8) })
-            searchColumn = descriptions.first ?? key.columns[0].target
-            exactMatch = descriptions.isEmpty
+            searchColumn = engine == .duckdb ? key.columns[0].target : descriptions.first ?? key.columns[0].target
+            exactMatch = engine == .duckdb || descriptions.isEmpty
             if engine == .sqlite, let selected = records.first(where: { Data(($0["name"] ?? "").utf8) == Data(searchColumn.utf8) }) {
                 let native = (selected["nativeType"] ?? "").lowercased()
                 sqliteSearchType = native.contains("int") ? "integer" : native.contains("blob") ? "blob" :
@@ -231,11 +290,16 @@ final class ForeignKeyPickerModel: ObservableObject, Identifiable {
                   engine != .sqlite || reply.sqliteValues != nil else {
                 throw ForeignKeyPickerFailure("The referenced table changed or returned an incomplete row. Close and reopen this picker.")
             }
+            if engine == .duckdb, !hasExactDuckDBKeys(reply, columns: returnedColumns, rows: returnedRows, filterColumn: query.column, expected: query.text, exact: query.exact) {
+                throw ForeignKeyPickerFailure("The referenced DuckDB table changed or returned an incomplete key.")
+            }
             var loaded: [ForeignKeyPickerRow] = []
             for (rowIndex, values) in returnedRows.enumerated() {
                 let typed = values.enumerated().map { column, value -> ChangeValue in
                     if let storage = reply.sqliteValues { return storage[rowIndex][column].changeValue }
                     if let native = reply.nativeValues?[rowIndex][column] {
+                        if engine == .duckdb, let exact = DuckDBReviewedWriteAdmission.original(native,
+                            column: returnedColumns[column], nullable: metadata[column]["nullable"] == "true") { return exact }
                         return native.flatChangeValue(for: returnedColumns[column]) ?? .init(kind: "unresolved", value: value)
                     }
                     guard let value else { return .null }
@@ -293,6 +357,38 @@ final class ForeignKeyPickerModel: ObservableObject, Identifiable {
         }.joined(separator: " · ")
     }
 
+    private func hasExactDuckDBKeys(_ reply: BackendMessage, columns: [ResultColumn], rows: [[String?]],
+                                   filterColumn: String, expected: String, exact: Bool) -> Bool {
+        let label = isDuckDBLabel(filterColumn)
+        guard reply.connected != false, reply.transactionStatus == .idle, reply.truncated != true,
+              reply.sqliteValues == nil, reply.storageTokens == nil,
+              expected.isEmpty || label || key.columns.count > 1 || rows.count <= 1,
+              columns.indices.allSatisfy({ columns[$0].nativeType == metadata[$0]["nativeType"] }) else { return false }
+        if rows.isEmpty { return true }
+        guard let native = reply.nativeValues else { return false }
+        if label && !expected.isEmpty {
+            guard let index = columns.firstIndex(where: { $0.name.utf8.elementsEqual(filterColumn.utf8) }) else { return false }
+            let needle = Data(expected.utf8)
+            for row in native.indices {
+                guard let text = DuckDBReviewedWriteAdmission.original(native[row][index], column: columns[index],
+                    nullable: metadata[index]["nullable"] == "true")?.value,
+                    rows[row][index]?.utf8.elementsEqual(text.utf8) == true else { return false }
+                let bytes = Data(text.utf8)
+                guard exact ? bytes == needle : bytes.range(of: needle) != nil else { return false }
+            }
+        }
+        return key.columns.allSatisfy { part in
+            guard let index = columns.firstIndex(where: { $0.name.utf8.elementsEqual(part.target.utf8) }) else { return false }
+            let filtered = !expected.isEmpty && part.target.utf8.elementsEqual(filterColumn.utf8)
+            return native.indices.allSatisfy { row in
+                guard let value = DuckDBReviewedWriteAdmission.original(native[row][index], column: columns[index],
+                    nullable: metadata[index]["nullable"] == "true"),
+                      value.value.map({ Data($0.utf8) }) == rows[row][index].map({ Data($0.utf8) }) else { return false }
+                return !filtered || value.value?.utf8.elementsEqual(expected.utf8) == true
+            }
+        }
+    }
+
     private func filter(text: String, column: String, exact: Bool, storageType: String) throws -> CatalogFilterExpression? {
         let typedText = engine == .sqlite && exact && typedSQLiteFilters && storageType == "text"
         guard text.utf8.count <= 4_096, typedText || !text.contains("\0") else {
@@ -303,6 +399,18 @@ final class ForeignKeyPickerModel: ObservableObject, Identifiable {
             throw ForeignKeyPickerFailure("Choose an available search column.")
         }
         let nativeType = definition["nativeType"] ?? ""
+        if engine == .duckdb {
+            if isDuckDBLabel(column) {
+                return .predicate(.init(column: column, operator: exact ? "eq" : "contains", value: text))
+            }
+            guard exact, key.columns.contains(where: { column.utf8.elementsEqual($0.target.utf8) }),
+                  typedDuckDBKeys || nativeType == "BIGINT",
+                  DuckDBForeignKeyPickerAdmission.validFilter(text, type: nativeType) else {
+                throw ForeignKeyPickerFailure(nativeType == "BIGINT" ? "Enter an exact signed 64-bit integer primary key." :
+                    "Enter an exact value for the selected DuckDB key. Binary keys use Base64.")
+            }
+            return .predicate(.init(column: column, operator: "eq", value: text))
+        }
         guard exact || Self.isText(nativeType) else {
             throw ForeignKeyPickerFailure("Use Exact Match to search this key by its native value. Binary keys use Base64.")
         }

@@ -1,0 +1,216 @@
+{
+  "version": 6,
+  "capability": "duckdbDataComparisonExtendedV1",
+  "describe": {
+    "type": "data.describe",
+    "requestId": "read-shapes",
+    "dataComparison": {
+      "source": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/left.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        }
+      },
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/right.duckdb",
+            "reviewedWrites": true
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": false
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        }
+      },
+      "duckDBScalarKeys": true,
+      "duckDBExtended": true,
+      "duckDBSync": true
+    }
+  },
+  "start": {
+    "type": "data.start",
+    "requestId": "compare",
+    "dataComparison": {
+      "source": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/left.duckdb"
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": true
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        },
+        "descriptorDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "filters": [],
+        "readLimit": 100
+      },
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "duckdb": {
+            "path": "/synthetic/right.duckdb",
+            "reviewedWrites": true
+          },
+          "policy": {
+            "environment": "development",
+            "readOnly": false
+          }
+        },
+        "table": {
+          "schema": "main",
+          "name": "evidence"
+        },
+        "descriptorDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "filters": [],
+        "readLimit": 200
+      },
+      "columns": [
+        {
+          "source": "id",
+          "target": "id",
+          "key": true
+        },
+        {
+          "source": "value",
+          "target": "value",
+          "key": false
+        }
+      ],
+      "originals": "allColumns",
+      "duckDBScalarKeys": true,
+      "duckDBExtended": true,
+      "duckDBSync": true
+    }
+  },
+  "preview": {
+    "type": "data.duckdbPreview",
+    "requestId": "Preview",
+    "dataComparison": {
+      "jobId": "sync-job",
+      "modelDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "previewResult": {
+    "type": "data.duckdbPreview.result",
+    "requestId": "Preview",
+    "dataComparison": {
+      "jobId": "sync-job",
+      "state": "completed",
+      "duckDBReview": {
+        "outcome": "preview",
+        "modelDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "reviewDigest": "1546c1e208a56d0bee15dc86c596103c951e18646e7e705e380932193c0f1774",
+        "changes": {
+          "schema": "main",
+          "table": "evidence",
+          "columns": [
+            {
+              "name": "id",
+              "engine": "duckdb",
+              "nativeType": "UHUGEINT"
+            },
+            {
+              "name": "value",
+              "engine": "duckdb",
+              "nativeType": "VARCHAR"
+            }
+          ],
+          "changes": [
+            {
+              "kind": "update",
+              "original": [
+                {
+                  "kind": "text",
+                  "value": "340282366920938463463374607431768211455"
+                },
+                {
+                  "kind": "null"
+                }
+              ],
+              "values": [
+                {
+                  "column": "value",
+                  "value": {
+                    "kind": "text",
+                    "value": "e\u0301\u0000NULL"
+                  }
+                }
+              ]
+            }
+          ],
+          "sourceServerIdentity": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      }
+    }
+  },
+  "apply": {
+    "type": "data.duckdbApply",
+    "requestId": "Apply",
+    "dataComparison": {
+      "jobId": "sync-job",
+      "modelDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "confirmed": true,
+      "reviewDigest": "1546c1e208a56d0bee15dc86c596103c951e18646e7e705e380932193c0f1774"
+    }
+  },
+  "applyResult": {
+    "type": "data.duckdbApply.result",
+    "requestId": "Apply",
+    "dataComparison": {
+      "jobId": "sync-job",
+      "state": "completed",
+      "duckDBReview": {
+        "outcome": "applied",
+        "modelDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "reviewDigest": "1546c1e208a56d0bee15dc86c596103c951e18646e7e705e380932193c0f1774",
+        "appliedCount": 1
+      }
+    }
+  }
+}

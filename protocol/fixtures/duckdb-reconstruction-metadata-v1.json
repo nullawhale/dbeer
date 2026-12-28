@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "capability": "duckdbReconstructionMetadataV1",
+  "table": "annotations",
+  "duckDBComments": {
+    "table": "Owner's table; SELECT text",
+    "columns": [
+      null,
+      "A's title",
+      null,
+      null,
+      "Derived",
+      null
+    ]
+  },
+  "draft": {
+    "authoringVersion": 4,
+    "allowDestructive": true,
+    "columns": [
+      {
+        "name": "added",
+        "type": {
+          "kind": "integer"
+        },
+        "nullable": false,
+        "default": {
+          "kind": "numeric",
+          "value": "17"
+        }
+      }
+    ],
+    "changes": [
+      {
+        "name": "label",
+        "renameTo": "new \"label",
+        "default": {
+          "kind": "text",
+          "value": "new value"
+        }
+      },
+      {
+        "name": "qty",
+        "default": {
+          "kind": "numeric",
+          "value": "9"
+        }
+      },
+      {
+        "name": "amount",
+        "default": {
+          "kind": "none"
+        }
+      }
+    ]
+  }
+}

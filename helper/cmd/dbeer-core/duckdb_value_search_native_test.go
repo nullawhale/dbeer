@@ -37,6 +37,10 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 		INSERT INTO keyed VALUES (-9223372036854775808,-9223372036854775808,'original'),(7,8,'other');
 		CREATE TABLE compound(id BIGINT, pair BIGINT, PRIMARY KEY(id,pair));
 		INSERT INTO compound VALUES (-9223372036854775808,7);
+		CREATE TABLE scalar_key(id DECIMAL(38,9) PRIMARY KEY);
+		INSERT INTO scalar_key VALUES (-9223372036854775808), (-9223372036854775808.000000001);
+		CREATE TABLE time_key(id TIMESTAMP_NS PRIMARY KEY, label VARCHAR);
+		INSERT INTO time_key VALUES ('1969-12-31 23:59:59.999999999','before'),('1970-01-01 00:00:00','after');
 		CREATE VIEW choices_view AS SELECT id FROM choices;
 		CHECKPOINT`); err != nil {
 		t.Fatal(err)
@@ -91,6 +95,8 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
 	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBValueSearchCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBSearchPredicatesCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBSearchScalarMatchesCapability) ||
 		!slices.Contains(reply.Capabilities, protocol.DuckDBFreshSampleCapability) {
 		t.Fatal("native helper did not advertise value search")
 	}
@@ -202,7 +208,7 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	if read().Type != "query.started" {
 		t.Fatal("DuckDB table inventory did not start")
 	}
-	if result := read(); result.Type != "query.result" || result.RowCount != 4 || len(result.Rows) != 4 ||
+	if result := read(); result.Type != "query.result" || result.RowCount != 6 || len(result.Rows) != 6 ||
 		slices.ContainsFunc(result.Rows, func(row []*string) bool { return len(row) != 5 || row[1] == nil || *row[1] != "table" }) {
 		t.Fatal("DuckDB search table inventory included a non-table")
 	}
@@ -252,7 +258,8 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	connection.DuckDBSearchMatches = true
 	send(protocol.Command{Type: "connect", RequestID: "search-match-owner", Connection: &connection})
 	matchOwner := read()
-	if matchOwner.Type != "connect.result" || !slices.Contains(matchOwner.Capabilities, protocol.DuckDBSearchMatchOpenCapability) {
+	if matchOwner.Type != "connect.result" || !slices.Contains(matchOwner.Capabilities, protocol.DuckDBSearchMatchOpenCapability) ||
+		slices.Contains(matchOwner.Capabilities, protocol.DuckDBSearchScalarMatchesCapability) {
 		t.Fatal("same native read-only instance did not offer reviewed re-open", matchOwner.Message)
 	}
 	findExact := func(id, table, column string) protocol.Response {
@@ -274,6 +281,7 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	if !protocol.ValidDuckDBSearchMatchReceipt(original.DuckDBSearchMatch) ||
 		findExact("not-pk", "keyed", "shadow").DuckDBSearchMatch != "" ||
 		findExact("composite", "compound", "id").DuckDBSearchMatch != "" ||
+		findExact("scalar-legacy", "scalar_key", "id").DuckDBSearchMatch != "" ||
 		findExact("keyless", "choices", "id").DuckDBSearchMatch != "" {
 		t.Fatal("exact match authority was issued outside the native singleton primary-key scope")
 	}
@@ -299,6 +307,58 @@ func TestDuckDBFramedValueSearchUsesDedicatedExactOwner(t *testing.T) {
 	send(protocol.Command{Type: "connect", RequestID: "replay", Connection: &reopen})
 	if result := read(); result.Type != "error" || result.Category != "conflict" {
 		t.Fatal("a consumed original receipt was replayed")
+	}
+	connection.DuckDBSearchScalarMatches = true
+	send(protocol.Command{Type: "connect", RequestID: "scalar-owner", Connection: &connection})
+	matchOwner = read()
+	if matchOwner.Type != "connect.result" || !slices.Contains(matchOwner.Capabilities, protocol.DuckDBSearchMatchOpenCapability) ||
+		!slices.Contains(matchOwner.Capabilities, protocol.DuckDBSearchScalarMatchesCapability) {
+		t.Fatal("the scalar search opt-in was not paired with the dedicated owner")
+	}
+	decimal := findExact("decimal-match", "scalar_key", "id")
+	if !protocol.ValidDuckDBSearchMatchReceipt(decimal.DuckDBSearchMatch) || !decimal.ValidDuckDBSearchObservation() ||
+		*decimal.NativeValues[0][0].Value != "-9223372036854775808.000000000" {
+		t.Fatal("the scalar search receipt lost the original DECIMAL scale")
+	}
+	reopen.DuckDBSearchMatchOpen = decimal.DuckDBSearchMatch
+	send(protocol.Command{Type: "connect", RequestID: "open-scalar-match", Connection: &reopen})
+	if result := read(); result.Type != "connect.result" || result.SessionID == matchOwner.SessionID ||
+		slices.Contains(result.Capabilities, protocol.DuckDBSearchScalarMatchesCapability) {
+		t.Fatal("the exact scalar key did not reopen on an independent ordinary owner")
+	}
+	connection.DuckDBSearchPredicates = true
+	send(protocol.Command{Type: "connect", RequestID: "predicates", Connection: &connection})
+	matchOwner = read()
+	if matchOwner.Type != "connect.result" || !slices.Contains(matchOwner.Capabilities, protocol.DuckDBSearchPredicatesCapability) {
+		t.Fatal("the extended predicates were not negotiated")
+	}
+	lower, upper := "1969-12-31 23:59:59.999999999", "1970-01-01 00:00:00"
+	interval := browse("clock-range", "time_key", "id", "gte", &lower)
+	interval.SessionID = matchOwner.SessionID
+	interval.Catalog.FilterExpression = &protocol.CatalogFilterExpression{Kind: "and", Children: []protocol.CatalogFilterExpression{
+		*interval.Catalog.FilterExpression, *browse("clock-end", "time_key", "id", "lte", &upper).Catalog.FilterExpression}}
+	send(interval)
+	if started, r := read(), read(); started.Type != "query.started" || r.Type != "query.result" || r.RowCount != 2 || r.DuckDBSearchMatch != "" || len(r.Columns) != 1 {
+		t.Fatal("the interval was not limited to its one projection")
+	}
+	clock := browse("clock-match", "time_key", "id", "eq", &lower)
+	clock.SessionID = matchOwner.SessionID
+	send(clock)
+	started, observation := read(), read()
+	if started.Type != "query.started" || !observation.ValidDuckDBSearchObservation() || !protocol.ValidDuckDBSearchMatchReceipt(observation.DuckDBSearchMatch) {
+		t.Fatal("missing timestamp receipt")
+	}
+	reopen.DuckDBSearchMatchOpen = observation.DuckDBSearchMatch
+	send(protocol.Command{Type: "connect", RequestID: "open-clock", Connection: &reopen})
+	joined := read()
+	if joined.Type != "connect.result" || !slices.Contains(joined.Capabilities, protocol.DuckDBSearchPredicatesCapability) ||
+		slices.Contains(joined.Capabilities, protocol.DuckDBValueSearchCapability) {
+		t.Fatal("the original key cannot be filtered on the detached owner")
+	}
+	clock.RequestID, clock.QueryID, clock.SessionID = "clock-recheck", "clock-recheck", joined.SessionID
+	send(clock)
+	if started, r := read(), read(); started.Type != "query.started" || r.Type != "query.result" || r.RowCount != 1 || len(r.Columns) != 2 || *r.Rows[0][1] != "before" {
+		t.Fatal("the bound timestamp drifted during reopen")
 	}
 	send(protocol.Command{Type: "shutdown", RequestID: "shutdown"})
 	if read().Type != "shutdown.ack" || <-ended != nil {

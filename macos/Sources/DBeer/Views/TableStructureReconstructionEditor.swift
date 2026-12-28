@@ -65,14 +65,7 @@ struct TableStructureReconstructionEditor: View {
                 }
                 if let order = model.draft.columnOrder,
                    model.reconstructionAvailable || model.mariaDBNumericReorderAvailable || model.mariaDBMixedReorderAvailable && model.draft.isMariaDBMixedReorder {
-                    ForEach(order.indices, id: \.self) { i in
-                        HStack {
-                            Text("\(i + 1). " + order[i]).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            Spacer()
-                            ControlIconButton(systemName: "arrow.up") { model.moveReconstructionColumn(at: i, by: -1) }.disabled(i == 0).accessibilityLabel("Move column up")
-                            ControlIconButton(systemName: "arrow.down") { model.moveReconstructionColumn(at: i, by: 1) }.disabled(i + 1 == order.count).accessibilityLabel("Move column down")
-                        }
-                    }
+                    TableStructureColumnOrder(columns: order, move: model.moveReconstructionColumn)
                     if !model.hasExactReconstructionOrder {
                         Text("Column order must include every loaded and appended column exactly once. Update the list after changing appended columns.").font(.caption).foregroundStyle(.orange)
                     }
@@ -106,6 +99,24 @@ struct TableStructureReconstructionEditor: View {
                     Text("Backfill and layout intent is retained. Reconnect with a helper supporting table reconstruction before Preview.").font(.caption).foregroundStyle(.orange)
                 }
             }.disabled(!enabled)
+        }
+    }
+}
+
+struct TableStructureColumnOrder: View {
+    let columns: [String]
+    let move: (Int, Int) -> Void
+
+    var body: some View {
+        ForEach(columns.indices, id: \.self) { index in
+            HStack {
+                Text("\(index + 1). " + columns[index]).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                Spacer()
+                ControlIconButton(systemName: "arrow.up") { move(index, -1) }
+                    .disabled(index == 0).accessibilityLabel("Move column up")
+                ControlIconButton(systemName: "arrow.down") { move(index, 1) }
+                    .disabled(index + 1 == columns.count).accessibilityLabel("Move column down")
+            }
         }
     }
 }

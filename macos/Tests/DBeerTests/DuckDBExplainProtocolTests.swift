@@ -20,6 +20,93 @@ struct DuckDBExplainProtocolTests {
         #expect(ExplainRanking(decoded).entries.isEmpty)
     }
 
+    @Test func flameLanesKeepDuckDBTotalsSeparateFromWallTimeAndPlannerCost() throws {
+        var support = ExplainSupport(engine: .duckdb, serverVersion: "v2.0.0", format: "json", modes: [.plan, .analyze])
+        let precise = ExplainMetric(value: "1.234e-5", unit: "ms", basis: "total")
+        var observed = ExplainNode(id: "2", children: [], operation: "TABLE_SCAN", details: [:], execution: "executed",
+            metrics: ["operatorTime": precise, "operatorRows": .init(value: "42", unit: "rows", basis: "total"),
+                      "rowsScanned": .init(value: "0", unit: "rows", basis: "total"),
+                      "estimatedCardinality": .init(value: "43", unit: "rows", basis: "total"),
+                      "loops": .init(value: "999", unit: "count", basis: "total")])
+        let root = ExplainNode(id: "1", children: ["2"], operation: "PROJECTION", details: [:],
+            execution: "executed", metrics: ["operatorTime": .init(value: "70", unit: "ms", basis: "total")])
+        var plan = ExplainResult(support: support, mode: .analyze, status: "tree", raw: "{}", complete: true,
+            roots: ["1"], nodes: [root, observed], metrics: [:], format: "json")
+        #expect(ExplainFlameBasis.selection(.inclusiveTime, for: plan) == .operatorTime)
+        #expect(ExplainFlameBasis.operatorTime.metric(observed) == precise)
+        #expect(ExplainFlameBasis.operatorRows.metric(observed)?.value == "42")
+        #expect(ExplainFlameBasis.rowsScanned.metric(observed)?.value == "0")
+        #expect(ExplainFlameBasis.estimatedCardinality.metric(observed)?.value == "43")
+        #expect(ExplainFlameBasis.exclusiveTime.metric(observed) == nil)
+        #expect(ExplainFlameBasis.inclusiveTime.metric(observed) == nil)
+        #expect(ExplainRanking(plan).entries.map(\.id) == ["2"])
+        #expect(ExplainRanking(plan).entries.first?.score == precise.decimal)
+        observed.metrics["operatorTime"]?.basis = "perInvocation"
+        #expect(ExplainFlameBasis.operatorTime.metric(observed) == nil)
+        observed.metrics["operatorTime"] = .init(value: "2", unit: "rows", basis: "total")
+        #expect(ExplainFlameBasis.operatorTime.metric(observed) == nil)
+        observed.metrics["operatorTime"] = precise
+        observed.execution = "estimated"
+        #expect(ExplainFlameBasis.operatorTime.metric(observed) == nil)
+        plan.mode = .plan
+        #expect(ExplainFlameBasis.choices(for: plan) == [.estimatedCardinality])
+        #expect(ExplainFlameBasis.selection(.operatorTime, for: plan) == .estimatedCardinality)
+        #expect(ExplainRanking(plan).entries.isEmpty)
+        support.engine = .postgresql
+        plan.support = support
+        #expect(!ExplainFlameBasis.choices(for: plan).contains(.operatorTime))
+    }
+
+    @Test func operatorRowsCompareOnlyTheSameCompleteDuckDBRead() throws {
+        let support = ExplainSupport(engine: .duckdb, serverVersion: "v2.0.0", format: "json", modes: [.plan, .analyze])
+        let root = ExplainNode(id: "1", children: ["2"], operation: "EXPLAIN_ANALYZE", details: [:], execution: "unknown", metrics: [:])
+        let filter = ExplainNode(id: "2", children: ["3"], operation: "FILTER", details: [:], execution: "executed",
+            metrics: ["estimatedCardinality": .init(value: "20", unit: "rows", basis: "total"),
+                      "operatorRows": .init(value: "5", unit: "rows", basis: "total")])
+        var scan = ExplainNode(id: "3", children: [], operation: "TABLE_SCAN", details: [:], execution: "executed",
+            metrics: ["estimatedCardinality": .init(value: "5", unit: "rows", basis: "total"),
+                      "operatorRows": .init(value: "10", unit: "rows", basis: "total"),
+                      "rowsScanned": .init(value: "18446744073709551615", unit: "rows", basis: "total")])
+        var plan = ExplainResult(support: support, mode: .analyze, status: "tree", raw: "{}", complete: true,
+            roots: ["1"], nodes: [root, filter, scan], metrics: [:], format: "json")
+        try #require(plan.valid)
+        let proof = ExplainOperatorRows(plan)
+        #expect(proof.badge(root) == nil)
+        #expect(proof.badge(filter) == "Overestimated ≈4×")
+        #expect(proof.badge(scan) == "Underestimated ≈2×")
+        #expect(proof.label(scan).contains("actual 10 rows"))
+        #expect(!proof.label(scan).contains("18446744073709551615"))
+        for op in ["LIMIT", "TOP_N", "STREAMING_LIMIT", "SEMI_JOIN", "HASH_JOIN", "UNION", "CTE", "NEW_OPERATOR"] {
+            var partial = plan
+            partial.nodes[1].operation = op
+            #expect(ExplainOperatorRows(partial).badge(scan) == nil)
+        }
+        var incomplete = plan
+        incomplete.complete = false
+        #expect(ExplainOperatorRows(incomplete).badge(scan) == nil)
+        for actual in ["-1", "2.5", "00", "1e2", "18446744073709551616"] {
+            var invalid = plan
+            invalid.nodes[2].metrics["operatorRows"]?.value = actual
+            #expect(ExplainOperatorRows(invalid).badge(invalid.nodes[2]) == nil)
+        }
+        for field in ["operatorRows", "estimatedCardinality"] {
+            var mixed = plan
+            mixed.nodes[2].metrics[field]?.basis = "perInvocation"
+            #expect(ExplainOperatorRows(mixed).badge(mixed.nodes[2]) == nil)
+        }
+        scan.metrics["operatorRows"]?.value = "0"
+        #expect(proof.badge(scan) == nil)
+        plan.nodes[2] = scan
+        #expect(ExplainOperatorRows(plan).badge(scan) == "No output from a positive estimate")
+        scan.execution = "unknown"
+        plan.nodes[2] = scan
+        #expect(ExplainOperatorRows(plan).badge(scan) == nil)
+        scan.execution = "executed"
+        scan.metrics["loops"] = .init(value: "2", unit: "count", basis: "total")
+        plan.nodes[2] = scan
+        #expect(ExplainOperatorRows(plan).badge(scan) == nil)
+    }
+
     @Test func DuckDBAllowlistRequiresPinnedJSONModes() {
         var support = ExplainSupport(engine: .duckdb, serverVersion: "v2.0.0", format: "json", modes: [.plan, .analyze])
         #expect(!validExplainSelection(support: support, options: nil, mode: .plan, format: nil))

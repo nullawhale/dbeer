@@ -135,8 +135,33 @@ func TestDuckDBPayloadConversionNativeAlterAndOldGridWriterCannotBothCommit(t *t
 	if err != nil || !sameReviewedPayload(original, after) {
 		t.Fatal("durable result differed after competing old-row write", err)
 	}
-	if post := managedFixtureBrowse(t, peer, "witness"); post.Source != nil {
-		t.Fatal("post-conversion DECIMAL table inherited BIGINT-only Grid editing")
+	expectGridAfterReviewedStructureChange(t, peer, request, "BIGINT", "DECIMAL(38,0)")
+}
+
+func expectGridAfterReviewedStructureChange(t *testing.T, peer *Session, old *protocol.ChangesRequest, nativeTypes ...string) {
+	t.Helper()
+	if stale := callReviewedChanges(t, peer, "apply", old); stale.Category != "conflict" || !stale.SQLNotExecuted || stale.OutcomeUnknown {
+		t.Fatal("an old Grid source could apply after the native table shape changed", stale.Category)
+	}
+	source := managedFixtureBrowse(t, peer, old.Table).Source
+	if (source != nil) != TypedReviewedRowsAvailable() {
+		t.Fatal("new Grid proof did not match the native typed row capability")
+	}
+	if source == nil {
+		return
+	}
+	if source.SourceServerIdentity == old.SourceServerIdentity || len(source.Columns) != len(nativeTypes) {
+		t.Fatal("the new native shape inherited the old Grid source proof")
+	}
+	for i, nativeType := range nativeTypes {
+		if source.Columns[i].NativeType != nativeType {
+			t.Fatalf("new Grid proof changed native column %d", i)
+		}
+	}
+	oldShape := *old
+	oldShape.SourceServerIdentity = source.SourceServerIdentity
+	if stale := callReviewedChanges(t, peer, "preview", &oldShape); stale.Category != "validation" || !stale.SQLNotExecuted {
+		t.Fatal("a current source identity accepted old column snapshots", stale.Category)
 	}
 }
 

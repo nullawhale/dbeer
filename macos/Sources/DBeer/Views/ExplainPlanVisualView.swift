@@ -14,6 +14,7 @@ struct ExplainPlanVisualView: View {
     private var zoom = SwiftUI.State(initialValue: 1.0)
     private var basis = SwiftUI.State(initialValue: ExplainFlameBasis.inclusiveTime)
     private var layout: ExplainPlanLayout { ExplainPlanLayout(result) }
+    private var selectedBasis: ExplainFlameBasis { ExplainFlameBasis.selection(basis.wrappedValue, for: result) }
 
     var body: some View {
         let _ = paletteRevision
@@ -29,11 +30,11 @@ struct ExplainPlanVisualView: View {
                 }
                 graph
             } else {
-                Picker("Flame metric", selection: basis.projectedValue) {
-                    ForEach(ExplainFlameBasis.allCases) { Text($0.title).tag($0) }
+                Picker("Flame metric", selection: Binding(get: { selectedBasis }, set: { basis.wrappedValue = $0 })) {
+                    ForEach(ExplainFlameBasis.choices(for: result)) { Text($0.title).tag($0) }
                 }.pickerStyle(.menu)
-                Text(basis.wrappedValue.explanation).font(.caption).appSecondaryText()
-                Text("Widths are approximate; positive values have a minimum visible width. Exact values and unavailable reasons appear on every lane.").font(.caption).appSecondaryText()
+                Text(selectedBasis.explanation).font(.caption).appSecondaryText()
+                Text("Widths are approximate. Positive values have a minimum visible width. Exact values and unavailable reasons appear on every lane.").font(.caption).appSecondaryText()
                 flame
             }
             Text("Use Tab to focus an operation and Return to select it. Arrow keys select adjacent operations. Tree view provides the full keyboard and VoiceOver list.")
@@ -47,7 +48,8 @@ struct ExplainPlanVisualView: View {
     }
 
     private var graph: some View {
-        ScrollViewReader { proxy in
+        let output = ExplainOperatorRows(result)
+        return ScrollViewReader { proxy in
             ScrollView([.horizontal, .vertical]) {
                 ZStack(alignment: .topLeading) {
                     Canvas { context, _ in
@@ -69,13 +71,13 @@ struct ExplainPlanVisualView: View {
                         Button { selection = row.id } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.node.operation).font(.callout).lineLimit(1)
-                                Text(ExplainMetricPresentation.rowBadge(row.node) ?? (row.node.execution == "notExecuted" ? "Not executed" : row.node.execution.capitalized))
+                                Text(output.badge(row.node) ?? (row.node.execution == "notExecuted" ? "Not executed" : row.node.execution.capitalized))
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(width: 200, height: 38, alignment: .leading).padding(8)
                                 .background(selection == row.id ? AppPalette.accent.opacity(0.16) : AppPalette.control, in: RoundedRectangle(cornerRadius: 6))
                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(selection == row.id ? AppPalette.accent : AppPalette.border))
                         }.buttonStyle(.plain).controlHover().id(row.id)
-                            .accessibilityLabel("\(row.node.operation), level \(row.depth + 1), \(ExplainMetricPresentation.rowComparison(row.node))")
+                            .accessibilityLabel("\(row.node.operation), level \(row.depth + 1), \(output.label(row.node))")
                             .accessibilityAddTraits(selection == row.id ? .isSelected : [])
                             .position(x: row.x + 110, y: row.y + 27)
                     }
@@ -87,7 +89,8 @@ struct ExplainPlanVisualView: View {
     }
 
     private var flame: some View {
-        let metrics = layout.rows.compactMap { basis.wrappedValue.metric($0.node) }
+        let lane = selectedBasis
+        let metrics = layout.rows.compactMap { lane.metric($0.node) }
         let maximum = metrics.compactMap { ExplainPlanLayout.magnitude($0) }.max()
         return ScrollViewReader { proxy in
             ScrollView([.horizontal, .vertical]) {
@@ -96,7 +99,7 @@ struct ExplainPlanVisualView: View {
                         Text("No reported values for this visual basis. Unavailable evidence is retained below.").font(.callout).appSecondaryText()
                     }
                     ForEach(layout.rows) { row in
-                        let metric = basis.wrappedValue.metric(row.node)
+                        let metric = lane.metric(row.node)
                         let fraction = ExplainPlanLayout.fraction(metric, maximumMagnitude: maximum)
                         Button { selection = row.id } label: {
                             VStack(alignment: .leading, spacing: 3) {
@@ -111,7 +114,7 @@ struct ExplainPlanVisualView: View {
                                 }.frame(width: 600, height: 24)
                             }.padding(5).background(selection == row.id ? AppPalette.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 4))
                         }.buttonStyle(.plain).controlHover().id(row.id)
-                            .accessibilityLabel("\(row.node.operation), level \(row.depth + 1), \(basis.wrappedValue.title), \(metric.map(ExplainMetricPresentation.label) ?? "unavailable")")
+                            .accessibilityLabel("\(row.node.operation), level \(row.depth + 1), \(lane.title), \(metric.map(ExplainMetricPresentation.label) ?? "unavailable")")
                             .accessibilityAddTraits(selection == row.id ? .isSelected : [])
                     }
                 }.padding(4)
@@ -128,10 +131,11 @@ struct ExplainPlanVisualView: View {
 
 struct ExplainAdvancedMetricsView: View {
     let node: ExplainNode
+    let output: ExplainOperatorRows
     var body: some View {
         if let advanced = node.advancedMetrics {
             Text("Execution scope: \(advanced.executionScope)").font(.callout).appSecondaryText()
-            Text(ExplainMetricPresentation.rowComparison(node)).textSelection(.enabled)
+            Text(output.label(node)).textSelection(.enabled)
             Text("Proven exclusive time: \(ExplainMetricPresentation.label(advanced.exclusiveTime))").textSelection(.enabled)
             Text("Rows are per invocation and loops are total. Each timing metric states whether it is per invocation or an inclusive total across loops. Do not multiply inclusive totals by loops or sum ancestor and descendant counters.")
                 .font(.caption).appSecondaryText()
@@ -153,7 +157,7 @@ struct ExplainAdvancedMetricsView: View {
                 }
             }
         } else {
-            Text(ExplainMetricPresentation.rowComparison(node)).font(.caption).appSecondaryText()
+            Text(output.label(node)).font(.caption).appSecondaryText()
         }
     }
     @ViewBuilder private func metricRows(_ metrics: [String: ExplainMetric]) -> some View {

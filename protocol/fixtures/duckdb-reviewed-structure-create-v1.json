@@ -173,5 +173,257 @@
       }
     ],
     "refreshError": "Inspect the current DuckDB table separately to reconcile this retained result."
+  },
+  "typedPreview": {
+    "type": "structure.preview",
+    "requestId": "preview-typed",
+    "sessionId": "reviewed-owner",
+    "queryId": "q-preview-typed",
+    "structure": {
+      "baselineId": "absent",
+      "draft": {
+        "columns": [
+          {
+            "name": "flag",
+            "type": {
+              "kind": "boolean"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "id",
+            "type": {
+              "kind": "bigint"
+            },
+            "nullable": false,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "quo\"te",
+            "type": {
+              "kind": "text"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "exact",
+            "type": {
+              "kind": "numeric",
+              "precision": 38,
+              "scale": 38
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "bits",
+            "type": {
+              "kind": "blob"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ],
+        "keys": [
+          {
+            "action": "add",
+            "kind": "primary",
+            "name": "PRIMARY",
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "typedPlan": {
+    "id": "plan-typed",
+    "baselineId": "absent",
+    "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+    "target": {
+      "schema": "main",
+      "table": "new \"table",
+      "create": true
+    },
+    "sql": [
+      "CREATE TABLE \"chosen \"\"catalog\".\"main\".\"new \"\"table\" (\"flag\" BOOLEAN, \"id\" BIGINT NOT NULL, \"quo\"\"te\" VARCHAR, \"exact\" DECIMAL(38,38), \"bits\" BLOB, PRIMARY KEY (\"id\"));"
+    ],
+    "risks": [
+      "Create a persistent table in main with an ordered scalar primary key and nullable scalar columns without defaults."
+    ],
+    "destructive": false
+  },
+  "compositePreview": {
+    "type": "structure.preview",
+    "requestId": "preview-composite",
+    "sessionId": "reviewed-owner",
+    "queryId": "q-preview-composite",
+    "structure": {
+      "baselineId": "absent",
+      "draft": {
+        "columns": [
+          {"name": "amount", "type": {"kind": "numeric", "precision": 38, "scale": 20}, "nullable": false, "default": {"kind": "none"}},
+          {"name": "label", "type": {"kind": "text"}, "nullable": true, "default": {"kind": "none"}},
+          {"name": "opaque", "type": {"kind": "blob"}, "nullable": false, "default": {"kind": "none"}},
+          {"name": "enabled", "type": {"kind": "boolean"}, "nullable": false, "default": {"kind": "none"}}
+        ],
+        "keys": [{"action": "add", "kind": "primary", "name": "PRIMARY", "columns": ["opaque", "enabled", "amount"]}]
+      }
+    }
+  },
+  "compositePlan": {
+    "id": "plan-composite",
+    "baselineId": "absent",
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target": {"schema": "main", "table": "new \"table", "create": true},
+    "sql": ["CREATE TABLE \"chosen \"\"catalog\".\"main\".\"new \"\"table\" (\"amount\" DECIMAL(38,20) NOT NULL, \"label\" VARCHAR, \"opaque\" BLOB NOT NULL, \"enabled\" BOOLEAN NOT NULL, PRIMARY KEY (\"opaque\", \"enabled\", \"amount\"));"],
+    "risks": ["Create a persistent table in main with an ordered scalar primary key and nullable scalar columns without defaults."],
+    "destructive": false
+  },
+  "compositeOutcome": {
+    "executionId": "creation-composite",
+    "planId": "plan-composite",
+    "state": "applied",
+    "steps": [{"state": "applied"}],
+    "observed": {
+      "id": "observed-composite",
+      "target": {"schema": "main", "table": "new \"table", "create": false},
+      "engine": "duckdb",
+      "duckDBCatalog": "chosen \"catalog",
+      "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "columns": [
+        {"name": "amount", "nativeType": "DECIMAL(38,20)", "nullable": false, "canModify": false},
+        {"name": "label", "nativeType": "VARCHAR", "nullable": true, "canModify": false},
+        {"name": "opaque", "nativeType": "BLOB", "nullable": false, "canModify": false},
+        {"name": "enabled", "nativeType": "BOOLEAN", "nullable": false, "canModify": false}
+      ],
+      "keys": [{"name": "PRIMARY", "kind": "primary", "columns": ["opaque", "enabled", "amount"], "supported": false}],
+      "indexes": [],
+      "dependencyProof": false,
+      "limitations": ["Create a persistent table in main with a BIGINT primary key and one nullable BIGINT value."]
+    }
+  },
+  "keyOnlyPreview": {
+    "type": "structure.preview",
+    "requestId": "preview-key-only",
+    "sessionId": "reviewed-owner",
+    "queryId": "q-preview-key-only",
+    "structure": {
+      "baselineId": "absent",
+      "draft": {
+        "columns": [
+          {"name": "only key", "type": {"kind": "text"}, "nullable": false, "default": {"kind": "none"}}
+        ],
+        "keys": [{"action": "add", "kind": "primary", "name": "PRIMARY", "columns": ["only key"]}]
+      }
+    }
+  },
+  "keyOnlyPlan": {
+    "id": "plan-key-only",
+    "baselineId": "absent",
+    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "target": {"schema": "main", "table": "new \"table", "create": true},
+    "sql": ["CREATE TABLE \"chosen \"\"catalog\".\"main\".\"new \"\"table\" (\"only key\" VARCHAR NOT NULL, PRIMARY KEY (\"only key\"));"],
+    "risks": ["Create a persistent table in main with an ordered scalar primary key and nullable scalar columns without defaults."],
+    "destructive": false
+  },
+  "keyOnlyOutcome": {
+    "executionId": "creation-key-only",
+    "planId": "plan-key-only",
+    "state": "applied",
+    "steps": [{"state": "applied"}],
+    "observed": {
+      "id": "observed-key-only",
+      "target": {"schema": "main", "table": "new \"table", "create": false},
+      "engine": "duckdb",
+      "duckDBCatalog": "chosen \"catalog",
+      "fingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "columns": [{"name": "only key", "nativeType": "VARCHAR", "nullable": false, "canModify": false}],
+      "keys": [{"name": "PRIMARY", "kind": "primary", "columns": ["only key"], "supported": false}],
+      "indexes": [],
+      "dependencyProof": false,
+      "limitations": ["Create a persistent table in main with a BIGINT primary key and one nullable BIGINT value."]
+    }
+  },
+  "typedOutcome": {
+    "executionId": "creation-typed",
+    "planId": "plan-typed",
+    "state": "applied",
+    "steps": [
+      {
+        "state": "applied"
+      }
+    ],
+    "observed": {
+      "id": "observed-typed",
+      "target": {
+        "schema": "main",
+        "table": "new \"table",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "chosen \"catalog",
+      "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+      "columns": [
+        {
+          "name": "flag",
+          "nativeType": "BOOLEAN",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "quo\"te",
+          "nativeType": "VARCHAR",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "exact",
+          "nativeType": "DECIMAL(38,38)",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "bits",
+          "nativeType": "BLOB",
+          "nullable": true,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "name": "PRIMARY",
+          "kind": "primary",
+          "columns": [
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [],
+      "dependencyProof": false,
+      "limitations": [
+        "Create a persistent table in main with a BIGINT primary key and one nullable BIGINT value."
+      ]
+    }
   }
 }

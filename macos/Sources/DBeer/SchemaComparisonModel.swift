@@ -3,17 +3,20 @@ import CryptoKit
 import Foundation
 
 protocol SchemaComparisonBackend: Sendable {
+    func supportsDuckDBPlans() async -> Bool
     func start(_ request: SchemaComparisonRequest) async throws -> SchemaComparisonResponse
     func inspect(_ request: SchemaComparisonRequest) async throws -> SchemaComparisonResponse
     func request(_ operation: String, _ request: SchemaComparisonRequest) async throws -> SchemaComparisonResponse
     func shutdown() async
 }
 extension SchemaComparisonBackend {
+    func supportsDuckDBPlans() async -> Bool { false }
     func inspect(_ request: SchemaComparisonRequest) async throws -> SchemaComparisonResponse {
         throw BackendRequestError.invalidCommand
     }
 }
 actor SchemaComparisonHelperBackend: SchemaComparisonBackend {
+    func supportsDuckDBPlans() async -> Bool { await client.supportsDuckDBSchemaPlans() }
     private let client: BackendClient
     private let owner: UUID
     init(owner: UUID = UUID(), client: BackendClient = BackendClient()) { self.owner = owner; self.client = client }
@@ -58,6 +61,7 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
     @Published private(set) var targetImportError: String?
     private var activeSourceBundle: SchemaImportedSource?
     private var activeTargetBundle: SchemaImportedSource?
+    private var duckDBPlanBinding: DuckDBSchemaPlanBinding?
     private struct Inspection {
         var token: UUID
         var service: any SchemaComparisonBackend
@@ -90,6 +94,7 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
     private var planGeneration = UUID()
     private let openPlan: @MainActor (String, SavedConnection) -> Bool
     private let validatePlanTarget: @MainActor (SavedConnection) -> Bool
+    private let prepareTable: (@MainActor (DuckDBComparedTable) -> Bool)?
     private let resolve: @MainActor (SavedConnection, UUID) async throws -> ConnectionSettings
     private let factory: @MainActor (UUID) -> any SchemaComparisonBackend
     private let current: @MainActor ([SavedConnection]) -> Bool
@@ -110,6 +115,7 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
          factory: (@MainActor () -> any SchemaComparisonBackend)? = nil,
          openPlan: @escaping @MainActor (String, SavedConnection) -> Bool = { _, _ in false },
          validatePlanTarget: @escaping @MainActor (SavedConnection) -> Bool = { _ in true },
+         prepareTable: (@MainActor (DuckDBComparedTable) -> Bool)? = nil,
          resolveOwned: (@MainActor (SavedConnection, UUID) async throws -> ConnectionSettings)? = nil,
          ownedFactory: (@MainActor (UUID) -> any SchemaComparisonBackend)? = nil,
          current: @escaping @MainActor ([SavedConnection]) -> Bool = { _ in true },
@@ -120,6 +126,7 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
         self.resolve = resolveOwned ?? { profile, _ in try await resolve(profile) }
         self.factory = ownedFactory ?? { owner in factory?() ?? SchemaComparisonHelperBackend(owner: owner) }
         self.openPlan = openPlan; self.validatePlanTarget = validatePlanTarget
+        self.prepareTable = prepareTable
         self.current = current; self.startAllowed = startAllowed
     }
     var boundProfileIDs: Set<UUID> { Set([sourceProfile, targetProfile].compactMap { $0?.id }) }
@@ -133,7 +140,11 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
     var canStart: Bool {
         guard !hasStarted, !isInspecting, startAllowed(), mappings.valid,
               let sourceEngine, sourceEngine == targetEngine else { return false }
-        if sourceEngine == .duckdb, targetMode == .bundle { return false }
+        if sourceEngine == .duckdb, targetMode == .bundle || sourceMode == .bundle && sourceBundle?.source.duckDBObjects == true {
+            guard targetMode != .bundle || targetBundle?.source.duckDBObjects == true,
+                  sourceMode != .bundle || sourceBundle?.source.duckDBObjects == true,
+                  mappings == SchemaMappings(schemas: [.init(source: "main", target: "main")]) else { return false }
+        }
         let selected = [sourceMode == .connection ? profiles.first { $0.id == sourceID } : nil,
                         targetMode == .connection ? profiles.first { $0.id == targetID } : nil].compactMap { $0 }
         guard current(selected) else { return false }
@@ -181,9 +192,19 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
             try requireCurrent(token)
             let request = SchemaComparisonRequest(source: sourceSide, target: targetSide, mappings: mapping)
             guard request.valid(for: "schema.start") else { throw BackendRequestError.invalidCommand }
+            var binding: DuckDBSchemaPlanBinding?
+            if engine == .duckdb, let target, let destination = targetSide.connection, target.matches(destination),
+               source.map({ profile in sourceSide.connection.map(profile.matches) == true }) ?? (sourceFile != nil) {
+                binding = DuckDBSchemaPlanBinding(source: source, bundle: sourceFile, target: target)
+            }
             let reply = try await service.start(request)
             try requireCurrent(token)
             guard reply.valid(for: "schema.start.result") else { throw BackendTransportError(.invalidMessage) }
+            if let binding, await service.supportsDuckDBPlans() {
+                try requireCurrent(token)
+                duckDBPlanBinding = binding
+            }
+            try requireCurrent(token)
             jobID = reply.jobId; phase = reply.state
             poll = Task { [weak self] in
                 while !Task.isCancelled {
@@ -303,7 +324,7 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
         cancelReviews(); isLoading = false
         await cancelInspection(target: false); await cancelInspection(target: true)
         if let backend { if let jobID { _ = try? await backend.request("close", .init(jobId: jobID)) }; await backend.shutdown() }
-        backend = nil; page = nil; valueText = nil
+        backend = nil; page = nil; valueText = nil; duckDBPlanBinding = nil
     }
     private func cancelReviews() {
         SSHConnectionReview.cancel(ownerID: attempt)
@@ -312,7 +333,24 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
         }
     }
     func reset() async { await close(); hasStarted = false; summary = nil; error = nil; offsets = [0]; exportComplete = false; sourceProfile = nil; targetProfile = nil; activeSourceBundle = nil; activeTargetBundle = nil }
-    var canGeneratePlan: Bool { phase == .completed && current([sourceProfile, targetProfile].compactMap { $0 }) && summary != nil && !isGeneratingPlan && comparisonEngine.map { [.postgresql, .mysql, .mariadb, .sqlite].contains($0) } == true }
+    var canGeneratePlan: Bool {
+        guard phase == .completed, !isGeneratingPlan, let summary, let engine = comparisonEngine,
+              current([sourceProfile, targetProfile].compactMap { $0 }) else { return false }
+        if engine == .duckdb { return duckDBPlanBinding != nil && summary.admitsDuckDBPlan && duckDBPlanSelectionMatches }
+        return [.postgresql, .mysql, .mariadb, .sqlite].contains(engine)
+    }
+
+    private var duckDBPlanSelectionMatches: Bool {
+        guard targetMode == .connection, targetID == targetProfile?.id, mappings == summary?.mappings else { return false }
+        if let sourceProfile { return sourceMode == .connection && sourceID == sourceProfile.id }
+        return sourceMode == .bundle && activeSourceBundle != nil && sourceBundle == activeSourceBundle
+    }
+
+    private var planInputsCurrent: Bool {
+        guard comparisonEngine == .duckdb else { return true }
+        guard duckDBPlanSelectionMatches, let duckDBPlanBinding else { return false }
+        return duckDBPlanBinding == DuckDBSchemaPlanBinding(source: sourceProfile, bundle: activeSourceBundle, target: targetProfile)
+    }
     func dismissPlan() { planGeneration = UUID(); planDraft?.invalidate(); planDraft = nil; isGeneratingPlan = false }
     func generatePlan() async {
         guard canGeneratePlan, let backend, let jobID, let summary else { return }
@@ -320,8 +358,10 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
         let token = generation; let requestToken = planGeneration
         defer { if planGeneration == requestToken { isGeneratingPlan = false } }
         do {
+            guard planInputsCurrent else { throw SchemaBundleFailure.changed }
             let reply = try await backend.request("plan", .init(jobId: jobID, modelDigest: summary.modelDigest))
             guard !Task.isCancelled, generation == token, planGeneration == requestToken, phase == .completed, current([sourceProfile, targetProfile].compactMap { $0 }) else { return }
+            guard planInputsCurrent else { throw SchemaBundleFailure.changed }
             guard reply.jobId == jobID, reply.valid(for: "schema.plan.result"), let plan = reply.plan,
                   plan.modelDigest == summary.modelDigest, plan.engine == summary.engine else { throw BackendTransportError(.invalidMessage) }
             let sourceEndpoint: SynchronizationPlanEndpoint
@@ -335,12 +375,24 @@ final class SchemaComparisonModel: ObservableObject, Identifiable {
             planDraft = SynchronizationPlanDraft(plan: plan, source: sourceEndpoint, target: targetEndpoint, current: { [weak self] in
                 guard let self else { return false }
                 return self.generation == token && self.planGeneration == requestToken && self.phase == .completed &&
-                    self.current([self.sourceProfile, self.targetProfile].compactMap { $0 })
-            }, validateTarget: { [weak self] target in self?.validatePlanTarget(target) == true }, open: { [weak self] sql, target in
+                    self.current([self.sourceProfile, self.targetProfile].compactMap { $0 }) && self.planInputsCurrent
+            }, validateTarget: { [weak self] target in self?.validatePlanTarget(target) == true }, prepareTable: { [weak self] selection in
+                guard let self, self.generation == token, self.planGeneration == requestToken, self.phase == .completed,
+                      self.summary?.modelDigest == plan.modelDigest, self.duckDBPlanSelectionMatches,
+                      let target = self.targetProfile, let binding = self.duckDBPlanBinding,
+                      let handoff = DuckDBComparedTable(plan: plan, selection: selection, source: self.sourceProfile,
+                          bundle: self.activeSourceBundle, target: target, binding: binding) else { return false }
+                return self.prepareTable?(handoff) == true
+            }, open: { [weak self] sql, target in
                 guard let self, self.generation == token, self.planGeneration == requestToken, self.phase == .completed,
                       self.summary?.modelDigest == plan.modelDigest else { return false }
                 return self.openPlan(sql, target)
             })
+        } catch SchemaBundleFailure.changed {
+            if generation == token, planGeneration == requestToken {
+                error = "The source or target changed. Run a fresh comparison before generating a plan."
+                duckDBPlanBinding = nil
+            }
         } catch { if generation == token, planGeneration == requestToken { self.error = "The SQL plan could not be generated. A compatible helper and complete supported metadata are required." } }
     }
     func loadPage(collection: String, offset: Int64 = 0) async {

@@ -185,12 +185,20 @@ final class WorkspaceModel: ObservableObject {
         return "\(user)@\(host):\(port)/\(database)"
     }
 
+    var canCheckpointDuckDB: Bool {
+        guard !stopping, !isExecuting, sessionId != nil, connectionState == .connected, case .ready = state,
+              engine == .duckdb, !policy.readOnly, duckdb?.reviewedWrites == true, transactionStatus == .idle,
+              permitsOperation(DuckDBCheckpoint.capability, legacyAllowed: capabilities.contains(DuckDBCheckpoint.capability)),
+              capabilities.contains(DuckDBReviewedWriteAdmission.capability) else { return false }
+        return true
+    }
+
     var canBackUpDuckDB: Bool { canBackUpDuckDB(.file) }
 
     func canBackUpDuckDB(_ kind: DuckDBBackupKind) -> Bool {
         guard !stopping, !isExecuting, sessionId != nil, connectionState == .connected,
               engine == .duckdb, policy.readOnly, duckdb?.reviewedWrites != true, transactionStatus == .idle,
-              capabilities.contains(kind.capability),
+              permitsOperation(kind.capability, legacyAllowed: capabilities.contains(kind.capability)),
               case .ready = state else { return false }
         return true
     }
@@ -199,10 +207,22 @@ final class WorkspaceModel: ObservableObject {
         engine == .duckdb && supportsGridEditing && capabilities.contains(DuckDBReviewedWriteAdmission.rowsCapability)
     }
 
+    var supportsDuckDBReviewedTableRows: Bool {
+        supportsDuckDBReviewedScalarRows && DuckDBReviewedWriteAdmission.supportsTableRows(capabilities)
+    }
+
+    var supportsDuckDBReviewedScalarRows: Bool {
+        supportsDuckDBReviewedTypedRows && DuckDBReviewedWriteAdmission.supportsScalarRows(capabilities)
+    }
+
+    var supportsDuckDBReviewedTypedRows: Bool {
+        supportsDuckDBReviewedRows && DuckDBReviewedWriteAdmission.supportsTypedRows(capabilities)
+    }
+
     var supportsGridEditing: Bool {
         if engine == .duckdb {
             return duckdb?.reviewedWrites == true && !policy.readOnly &&
-                capabilities.contains(DuckDBReviewedWriteAdmission.capability)
+                permitsOperation("gridEditing", legacyAllowed: capabilities.contains(DuckDBReviewedWriteAdmission.capability))
         }
         return permitsOperation("gridEditing", legacyAllowed: capabilities.contains("gridEditing"))
     }
@@ -244,7 +264,7 @@ final class WorkspaceModel: ObservableObject {
         await openConnection(savedProfileId: nil)
     }
 
-    private func openConnection(savedProfileId: UUID?, duckDBSearchMatch: String? = nil) async {
+    private func openConnection(savedProfileId: UUID?, duckDBSearchMatch: String? = nil, duckDBLinkOwner: String? = nil) async {
         let attempt = connectionAttempt
         guard canConnect else { return }
         guard let portNumber = Int(port), engine.usesLocalDatabaseFile || (1...65535).contains(portNumber) &&
@@ -261,6 +281,7 @@ final class WorkspaceModel: ObservableObject {
             sslRootCert: sslRootCert.isEmpty ? nil : sslRootCert, engine: engine, policy: policy,
             contactPoints: contactPoints, localDatacenter: localDatacenter, consistency: consistency, ssh: ssh, passwordCommand: passwordCommand, mongodb: mongodb, sqlite: sqlite, duckdb: duckdb)
         settings.duckdbSearchMatchOpen = duckDBSearchMatch
+        settings.duckdbLinkOwner = duckDBLinkOwner
         guard settings.hasValidNativeFields else {
             errorMessage = "Enter valid connection settings for the selected database engine."
             return
@@ -276,13 +297,21 @@ final class WorkspaceModel: ObservableObject {
             else { client = try await startHelper() }
             guard !stopping else { return }
             try await SSHConnectionReview.prepare(settings, client: client)
+            var request = BackendCommand.connect(settings)
+            if DuckDBOperationSupport.eligible(settings), await client.supportsDuckDBOperations() {
+                request.duckdbOperationSupport = true
+            }
+            if settings.policy.readOnly, DuckDBOperationSupport.eligible(settings),
+               await client.supportsDuckDBScalarParameters() {
+                request.connection?.duckdbScalarParameters = true
+            }
             try Task.checkCancellation()
             guard !stopping, connectionAttempt == attempt else { throw CancellationError() }
             if let savedProfileId, let profile = savedConnections.first(where: { $0.id == savedProfileId }), !profile.matches(settings) {
                 throw CancellationError()
             }
             connectionProgress = settings.ssh == nil ? "Connecting to database…" : "Opening SSH tunnel and database connection…"
-            let reply = try await client.request(.connect(settings))
+            let reply = try await client.request(request)
             if stopping || connectionAttempt != attempt || Task.isCancelled {
                 if let openedSession = reply.sessionId {
                     _ = try? await client.request(.disconnect(sessionId: openedSession))
@@ -387,11 +416,13 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func connectSavedConnection(_ id: UUID, sshSnapshot: SSHSettings? = nil, duckDBSearchMatch: String? = nil) async {
+    func connectSavedConnection(_ id: UUID, sshSnapshot: SSHSettings? = nil, duckDBSearchMatch: String? = nil,
+                                duckDBLinkOwner: String? = nil) async {
         guard canConnect else { return }
         await waitForConnectionMutation()
         guard canConnect,
-              let profile = savedConnections.first(where: { $0.id == id }) else { return }
+              let profile = savedConnections.first(where: { $0.id == id }),
+              duckDBLinkOwner == nil || DuckDBSchemaComparisonAdmission.ordinary(profile.settings(password: "")) else { return }
         await selectConnection(id)
         guard canConnect, selectedConnectionId == id else { return }
         let attempt = UUID()
@@ -421,7 +452,7 @@ final class WorkspaceModel: ObservableObject {
             guard !stopping, connectionAttempt == attempt, connectionState == .disconnected, selectedConnectionId == id else { return }
             applyConnection(settings)
             connectionPreparationId = nil
-            await openConnection(savedProfileId: id, duckDBSearchMatch: duckDBSearchMatch)
+            await openConnection(savedProfileId: id, duckDBSearchMatch: duckDBSearchMatch, duckDBLinkOwner: duckDBLinkOwner)
         } catch is CancellationError { return }
         catch { reportConnectionsError(ConnectionLibraryError.credentialRead.localizedDescription, profileID: id) }
     }
@@ -630,13 +661,20 @@ final class WorkspaceModel: ObservableObject {
     func run(sql commandSQL: String? = nil, catalog: CatalogRequest? = nil, export: ExportRequest? = nil,
              authorization: String? = nil, explain: ExplainRequest? = nil,
              parameters: [QueryParameterBinding]? = nil, tuning: BackendCommand? = nil, collectedExplain: Bool = false, ownedQueryID: String? = nil, captureAdmission: ExplainCollectorAdmission? = nil,
-             backup: DuckDBBackupRequest? = nil, backupKind: DuckDBBackupKind = .file) async -> QueryCompletion? {
-        guard (backup == nil ? canRun : canBackUpDuckDB(backupKind)), let sessionId, let helper else { return nil }
+             backup: DuckDBBackupRequest? = nil, backupKind: DuckDBBackupKind = .file,
+             checkpoint: DuckDBCheckpointAction? = nil) async -> QueryCompletion? {
+        guard let sessionId, let helper else { return nil }
+        if checkpoint != nil {
+            guard canCheckpointDuckDB, commandSQL == nil, catalog == nil, export == nil, explain == nil,
+                  parameters == nil, tuning == nil, backup == nil, captureAdmission == nil, !collectedExplain else { return nil }
+        } else if !(backup == nil ? canRun : canBackUpDuckDB(backupKind)) { return nil }
         if tuning == nil && !collectedExplain { tuningOperationEpoch = UUID() }
         let queryId = tuning?.queryId ?? ownedQueryID ?? UUID().uuidString
         let generation = helperGeneration
         var command: BackendCommand
-        if let tuning {
+        if let checkpoint {
+            command = checkpoint.command(session: sessionId, query: queryId, authorization: authorization)
+        } else if let tuning {
             guard tuning.type.hasPrefix("tuning."), tuning.sessionId == sessionId, tuning.queryId == queryId else { return nil }
             command = tuning
         } else if let explain { command = .explain(sessionId: sessionId, queryId: queryId, request: explain) }
@@ -648,7 +686,7 @@ final class WorkspaceModel: ObservableObject {
         command.parameters = parameters
         let previousResult = result
         clearQueryFeedback()
-        if explain != nil || tuning != nil || backup != nil { result = previousResult }
+        if explain != nil || tuning != nil || backup != nil || checkpoint != nil { result = previousResult }
         latestQueryId = queryId
         activeQueryId = queryId
         let startedAt = Date.now
@@ -673,7 +711,7 @@ final class WorkspaceModel: ObservableObject {
             }
             let terminal = completion(reply: reply)
             guard !stopping, helperGeneration == generation, latestQueryId == queryId else { return terminal }
-            if explain == nil && tuning == nil && backup == nil { result = reply }
+            if checkpoint == nil && explain == nil && tuning == nil && backup == nil { result = reply }
             if let keyspace = reply.currentKeyspace { currentKeyspace = keyspace }
             queryFailure = nil
             if case .ready = state { transactionStatus = reply.transactionStatus }
@@ -699,7 +737,7 @@ final class WorkspaceModel: ObservableObject {
             guard !stopping, helperGeneration == generation, latestQueryId == queryId else { return terminal }
             if let keyspace = error.reply.currentKeyspace { currentKeyspace = keyspace }
             queryErrorPosition = error.reply.errorPosition
-            if explain == nil && tuning == nil && backup == nil && error.reply.resultSets?.isEmpty == false { result = error.reply }
+            if checkpoint == nil && explain == nil && tuning == nil && backup == nil && error.reply.resultSets?.isEmpty == false { result = error.reply }
             queryDurationMs = error.reply.durationMs ?? elapsedMilliseconds()
             queryFailure = failure
             showRemoteFailure(error)
@@ -726,7 +764,15 @@ final class WorkspaceModel: ObservableObject {
         guard policy.readOnly, DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: capabilities) else {
             throw BackendTransportError(.notReady)
         }
-        return try await sendDuckDBOwnedCatalog(command, kinds: [DuckDBIncomingRelationsAdmission.kind, "columns"])
+        return try await sendDuckDBOwnedCatalog(command, kinds: [DuckDBIncomingRelationsAdmission.kind, DuckDBIncomingRelationsAdmission.exactKind, "columns"])
+    }
+
+    func sendDuckDBForeignKeyCatalog(_ command: BackendCommand) async throws -> BackendMessage {
+        guard !policy.readOnly, duckdb?.reviewedWrites == true,
+              DuckDBReviewedWriteAdmission.supportsForeignKeyPicker(capabilities) else {
+            throw BackendTransportError(.notReady)
+        }
+        return try await sendDuckDBOwnedCatalog(command, kinds: ["foreignKeys", "columns", DuckDBForeignKeyPickerAdmission.kind])
     }
 
     private func sendDuckDBOwnedCatalog(_ command: BackendCommand, kinds: Set<String>) async throws -> BackendMessage {

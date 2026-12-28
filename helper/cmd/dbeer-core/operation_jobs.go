@@ -35,6 +35,7 @@ type operationJobs struct {
 
 func newOperationJobs(open adapter.OpenFunc, tunnels *sshtunnel.Manager) (*operationJobs, error) {
 	transfers, err := datatransfer.New(open, datatransfer.Options{Root: os.Getenv("DBEER_TRANSFER_ROOT"),
+		ReadParquet:      readParquetTransfer,
 		OpenDuckDBSource: duckdb.OpenTransferSource, OpenDuckDBTarget: duckdb.OpenTransferTarget})
 	if err != nil {
 		return nil, err

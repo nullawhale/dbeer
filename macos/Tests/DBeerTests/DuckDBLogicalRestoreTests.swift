@@ -16,6 +16,7 @@ struct DuckDBLogicalRestoreTests {
             let workerArgument: String
             let commands: [BackendCommand]
             let replies: [BackendMessage]
+            let extendedReview: BackendMessage
         }
         let path = repository.appendingPathComponent("protocol/fixtures/duckdb-logical-restore-v1.json")
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: path))
@@ -23,6 +24,13 @@ struct DuckDBLogicalRestoreTests {
         #expect(fixture.workerArgument == DuckDBLogicalRestoreProtocol.workerArgument)
         #expect(fixture.commands.map(\.type) == ["hello", DuckDBLogicalRestoreProtocol.review, DuckDBLogicalRestoreProtocol.apply, "shutdown"])
         try fixture.replies.forEach { try $0.validate() }
+        try fixture.extendedReview.validate()
+        var extended = try #require(fixture.extendedReview.duckdbLogicalRestoreReview)
+        #expect(extended.objects == .init(sequences: 1, enumTypes: 1, views: 1, defaults: 3, generated: 1))
+        extended.objects = .init(sequences: 1, enumTypes: 1, views: 1, defaults: 16, generated: 1)
+        #expect(!extended.valid)
+        extended.objects = .init(sequences: 1, enumTypes: 1, views: 17, defaults: 3, generated: 1)
+        #expect(!extended.valid)
 
         let commands = fixture.commands
         let replies = fixture.replies
@@ -178,6 +186,193 @@ struct DuckDBLogicalRestoreTests {
         }
         await reopened.shutdown()
         await workspace.shutdown()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_LOGICAL_SCALAR_KEYS"] == "1"))
+    func normalWorkspaceRoundTripsLogicalBackupWithAllSixScalarKeyTypes() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let source = URL(fileURLWithPath: try #require(environment["DBEER_TEST_DUCKDB_SCALAR_DATA_SOURCE"]))
+        let executable = URL(fileURLWithPath: try #require(environment["DBEER_TEST_HELPER"]))
+        let directory = repository.appendingPathComponent("build/duckdb-logical-scalar-keys/" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let defaultName = "DBeer.DuckDBLogicalScalarKeys." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: defaultName))
+        defer { defaults.removePersistentDomain(forName: defaultName); try? FileManager.default.removeItem(at: directory) }
+
+        let package = directory.appendingPathComponent("scalar backup")
+        let restored = directory.appendingPathComponent("scalar restored.duckdb")
+        let original = try Data(contentsOf: source)
+        let owner = WorkspaceModel(helperFactory: { BackendClient(executableURL: executable) },
+            connectionStore: MemoryConnectionLibraryStore(), credentialStore: MemoryConnectionCredentialStore())
+        let workspace = makeWorkspace(directory: directory, defaults: defaults, executable: executable)
+        do {
+            await owner.start(startupConnection: .success(connection(source.path)))
+            try #require(owner.canBackUpDuckDB(.logical), Comment(rawValue: owner.errorMessage ?? "Logical backup unavailable"))
+            let session = try #require(owner.sessionId)
+            let backup = DuckDBBackupModel(source: "Scalar keys", destination: package.path, runtime: owner, kind: .logical) {
+                owner.sessionId == session
+            }
+            await backup.start()
+            try #require(backup.status == .saved, Comment(rawValue: String(describing: backup.status)))
+            await owner.shutdown()
+
+            let manifestFile = package.appendingPathComponent("manifest.json")
+            let manifestBytes = try Data(contentsOf: manifestFile)
+            let manifest = try #require(JSONSerialization.jsonObject(with: manifestBytes) as? [String: Any])
+            #expect(manifest["formatVersion"] as? Int == 2)
+            let tables = try #require(manifest["tables"] as? [[String: Any]])
+            let table = try #require(tables.first)
+            #expect(tables.count == 1 && table["name"] as? String == "samples" && table["rowCount"] as? Int == 2)
+            #expect(table["primaryKey"] == nil)
+            #expect(table["primaryKeyColumns"] as? [String] == ["shard", "flag", "token", "price", "code", "stamp"])
+
+            await workspace.start()
+            workspace.showDuckDBLogicalRestore(choosePackage: { package }, executableURL: executable)
+            let model = try #require(workspace.duckDBLogicalRestore)
+            await model.review()
+            guard case .reviewed(let review) = model.status else {
+                Issue.record("Scalar-key package review failed: \(model.status)")
+                await workspace.shutdown()
+                return
+            }
+            #expect(review.tables == [.init(name: "samples", rowCount: 2)])
+            await workspace.saveDuckDBLogicalRestore(model, chooseDestination: { restored })
+            try #require(model.status == .saved(restored.path), Comment(rawValue: String(describing: model.status)))
+            #expect(workspace.library.savedConnections.isEmpty && workspace.library.connectionState != .connected)
+            await model.close()
+            workspace.dismissDuckDBLogicalRestore()
+
+            try #require(await workspace.library.saveConnection(name: "Restored scalar keys", settings: connection(restored.path)))
+            let profile = try #require(workspace.library.savedConnections.first)
+            let node = CatalogNode(profileID: profile.id, name: "samples", kind: .object, schema: "main",
+                object: "samples", objectKind: "table")
+            await workspace.connectProfile(profile.id)
+            let document = try #require(await workspace.openData(node))
+            let columns = document.tableColumns
+            #expect(columns.compactMap { $0["name"] } == ["code", "payload", "shard", "flag", "token", "price", "stamp"])
+            #expect(columns.compactMap { $0["nativeType"] } == ["VARCHAR", "VARCHAR", "INTEGER", "BOOLEAN", "BLOB", "DECIMAL(38,20)", "BIGINT"])
+            #expect(columns.compactMap { $0["primaryKey"] } == ["5", "0", "1", "2", "3", "4", "6"])
+            #expect(columns.compactMap { $0["nullable"] } == ["false", "true", "false", "false", "false", "false", "false"])
+            let native = try #require(document.tableResult?.nativeValues, Comment(rawValue: document.localError ?? "Missing restored native rows"))
+            let values = native.map { row in row.map { $0.value } }
+            #expect(values == [
+                ["a\0z", "before", "-2147483648", "true", "AID/", "123456789012345678.12345678901234567890", "-9223372036854775808"],
+                ["b", "same", "7", "false", "", "0.00000000000000000000", "0"]
+            ])
+            #expect(native.first?.map(\.kind) == ["text", "text", "integer", "boolean", "binary", "decimal", "integer"])
+            #expect(try Data(contentsOf: source) == original && Data(contentsOf: manifestFile) == manifestBytes)
+            #expect(!FileManager.default.fileExists(atPath: restored.path + ".wal"))
+        } catch {
+            await owner.shutdown()
+            await workspace.shutdown()
+            throw error
+        }
+        await workspace.shutdown()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_LOGICAL_FK"] != nil))
+    func logicalBackupKeepsReviewSortedAndRestoresRelationships() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let source = try #require(environment["DBEER_TEST_DUCKDB_LOGICAL_FK"])
+        let executable = URL(fileURLWithPath: try #require(environment["DBEER_TEST_HELPER"]))
+        let directory = repository.appendingPathComponent("build/duckdb-logical-relationships/" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let package = directory.appendingPathComponent("related")
+        let destination = directory.appendingPathComponent("restored.duckdb")
+        let client = WorkspaceModel(helperFactory: { BackendClient(executableURL: executable) },
+            connectionStore: MemoryConnectionLibraryStore(), credentialStore: MemoryConnectionCredentialStore())
+        let restored = WorkspaceModel(helperFactory: { BackendClient(executableURL: executable) },
+            connectionStore: MemoryConnectionLibraryStore(), credentialStore: MemoryConnectionCredentialStore())
+        let model = DuckDBLogicalRestoreModel(package: package, executableURL: executable)
+        do {
+            await client.start(startupConnection: .success(connection(source)))
+            let backup = DuckDBBackupModel(source: "Relationships", destination: package.path, runtime: client, kind: .logical) { true }
+            await backup.start()
+            try #require(backup.status == .saved, Comment(rawValue: String(describing: backup.status)))
+            await client.shutdown()
+            let data = try Data(contentsOf: package.appendingPathComponent("manifest.json"))
+            let manifest = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(manifest["formatVersion"] as? Int == 3)
+            await model.review()
+            if case .reviewed(let review) = model.status {
+                #expect(review.tables == [.init(name: "child", rowCount: 2), .init(name: "events", rowCount: 3),
+                                          .init(name: "parent", rowCount: 2)])
+            }
+            try #require(model.canApply)
+            await model.apply(to: destination)
+            try #require(model.status == .saved(destination.path), Comment(rawValue: String(describing: model.status)))
+            await restored.start(startupConnection: .success(connection(destination.path)))
+            let completion = await restored.run(sql: """
+                SELECT c.id, p.id FROM child c LEFT JOIN parent p ON c.name = p.label AND c.n = p.num ORDER BY c.id
+                """)
+            #expect(completion?.reply?.rows == [["7", "9"], ["8", nil]])
+            let foreign = await restored.run(catalog: .init(kind: "foreignKeys", schema: "main", object: "child", objectKind: "table"))
+            let mapping = try #require(foreign?.reply?.catalogRecords)
+            #expect(mapping.map { $0["targetTable"] } == ["parent", "parent"])
+            #expect(mapping.map { $0["sourceColumn"] } == ["n", "name"])
+            #expect(mapping.map { $0["targetColumn"] } == ["num", "label"])
+            let keys = await restored.run(catalog: .init(kind: "keys", schema: "main", object: "parent", objectKind: "table"))
+            #expect(keys?.reply?.catalogRecords.contains { $0["kind"] == "unique" } == true)
+            let indexes = await restored.run(catalog: .init(kind: "indexes", schema: "main", object: "events", objectKind: "table"))
+            let index = try #require(indexes?.reply?.catalogRecords.first)
+            #expect(index["name"] == "by_day" && index["comment"] == "Day and amount")
+            let events = await restored.run(sql: "SELECT day, amount, label FROM events ORDER BY day NULLS LAST")
+            let duplicate: [String?] = ["2024-02-29", "18446744073709551615", ""]
+            #expect(events?.reply?.rows == [duplicate, duplicate, [nil, nil, nil]])
+        } catch {
+            await client.shutdown()
+            await model.close()
+            await restored.shutdown()
+            throw error
+        }
+        await model.close()
+        await restored.shutdown()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_LOGICAL_EXTENDED"] != nil))
+    func logicalBackupRestoresTypedObjectsInANewFile() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let source = try #require(environment["DBEER_TEST_DUCKDB_LOGICAL_EXTENDED"])
+        let executable = URL(fileURLWithPath: try #require(environment["DBEER_TEST_HELPER"]))
+        let directory = repository.appendingPathComponent("build/duckdb-logical-objects/" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let package = directory.appendingPathComponent("objects")
+        let destination = directory.appendingPathComponent("restored.duckdb")
+        let client = WorkspaceModel(helperFactory: { BackendClient(executableURL: executable) },
+            connectionStore: MemoryConnectionLibraryStore(), credentialStore: MemoryConnectionCredentialStore())
+        let restored = WorkspaceModel(helperFactory: { BackendClient(executableURL: executable) },
+            connectionStore: MemoryConnectionLibraryStore(), credentialStore: MemoryConnectionCredentialStore())
+        let model = DuckDBLogicalRestoreModel(package: package, executableURL: executable)
+        do {
+            await client.start(startupConnection: .success(connection(source)))
+            let backup = DuckDBBackupModel(source: "Orders", destination: package.path, runtime: client, kind: .logical) { true }
+            await backup.start()
+            try #require(backup.status == .saved, Comment(rawValue: String(describing: backup.status)))
+            await client.shutdown()
+            let data = try Data(contentsOf: package.appendingPathComponent("manifest.json"))
+            let manifest = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(manifest["formatVersion"] as? Int == 4)
+            await model.review()
+            try #require(model.canApply)
+            if case .reviewed(let review) = model.status {
+                #expect(review.tables == [.init(name: "facts", rowCount: 2)])
+                #expect(review.objects == .init(sequences: 1, enumTypes: 1, views: 1, defaults: 3, generated: 1))
+            }
+            await model.apply(to: destination)
+            try #require(model.status == .saved(destination.path), Comment(rawValue: String(describing: model.status)))
+            await restored.start(startupConnection: .success(connection(destination.path)))
+            let orders = await restored.run(sql: "SELECT id, CAST(state AS VARCHAR), amount FROM orders ORDER BY id")
+            #expect(orders?.reply?.rows == [["5", "ready", "10"], ["7", "ready", "14"]])
+        } catch {
+            await client.shutdown()
+            await model.close()
+            await restored.shutdown()
+            throw error
+        }
+        await model.close()
+        await restored.shutdown()
     }
 
     private func connection(_ path: String) -> ConnectionSettings {

@@ -103,6 +103,10 @@ enum ExplainMetricPresentation {
         guard node.advancedMetrics?.rowComparison == "comparable",
               let estimate = node.metrics["estimatedRows"]?.decimal,
               let actual = node.metrics["actualRows"]?.decimal else { return nil }
+        return discrepancy(estimate, actual)
+    }
+
+    static func discrepancy(_ estimate: Decimal, _ actual: Decimal) -> String? {
         if estimate == actual { return "Estimate matched" }
         if estimate == 0 { return "Zero estimate; actual rows reported" }
         if actual == 0 { return "No actual rows; positive estimate" }
@@ -115,29 +119,160 @@ enum ExplainMetricPresentation {
     }
 }
 
+/// DuckDB combines output from worker threads in one operator total. Only
+/// follow known, fully draining paths. A LIMIT, a join or a repeated input can
+/// make a perfectly accurate cardinality estimate look like a large miss.
+struct ExplainOperatorRows {
+    private struct Observation {
+        let node: ExplainNode
+        let label: String
+        let badge: String?
+    }
+
+    private var fallback: String?
+    private var entries = [String: Observation]()
+
+    init(_ result: ExplainResult) {
+        guard result.support.engine == .duckdb else { return }
+        guard result.mode == .analyze else {
+            fallback = "Run Analyze to collect operator output."
+            return
+        }
+        fallback = "The plan does not establish a complete read of this operator."
+        guard result.status == "tree", result.complete, result.roots.count == 1, let root = result.roots.first,
+              result.duckDBWorkingCopy == nil, result.dml == nil, (result.format ?? result.support.format) == "json",
+              result.valid else { return }
+
+        var nodes = [String: ExplainNode]()
+        for node in result.nodes {
+            guard nodes.updateValue(node, forKey: node.id) == nil else { return }
+        }
+        var current: String? = root
+        var visited = Set<String>()
+        while let id = current, let node = nodes[id], visited.insert(id).inserted {
+            let operation = node.operation
+            if ["LIMIT", "STREAMING_LIMIT", "TOP_N", "LIMIT_PERCENT"].contains(operation) {
+                fallback = "A limit can stop early, so the operator may have produced only part of its output."
+                break
+            }
+            guard node.children.count <= 1, node.advancedMetrics == nil, node.metrics["loops"] == nil else {
+                fallback = "Multiple inputs or repeated work make the operator scope uncertain."
+                break
+            }
+            if operation == "EXPLAIN_ANALYZE" && id == root {
+                current = node.children.first
+                continue
+            }
+            let scan = operation == "TABLE_SCAN"
+            guard (scan && node.children.isEmpty) ||
+                    (!node.children.isEmpty && ["PROJECTION", "FILTER", "ORDER_BY", "UNGROUPED_AGGREGATE",
+                        "HASH_GROUP_BY", "PERFECT_HASH_GROUP_BY"].contains(operation)) else { break }
+            let observed = Self.observe(node)
+            entries[id] = observed
+            current = node.children.first
+        }
+    }
+
+    private static func count(_ node: ExplainNode, _ key: String) -> UInt64? {
+        guard let metric = node.metrics[key], metric.valid, metric.unit == "rows", metric.basis == "total",
+              let value = metric.value, let count = UInt64(value), value == String(count) else { return nil }
+        return count
+    }
+
+    private static func observe(_ node: ExplainNode) -> Observation {
+        guard node.execution == "executed" else {
+            return .init(node: node, label: "DuckDB did not confirm execution of this operator.", badge: nil)
+        }
+        guard let estimate = count(node, "estimatedCardinality"), let actual = count(node, "operatorRows") else {
+            return .init(node: node, label: "DuckDB did not report both the estimate and total operator output.", badge: nil)
+        }
+        let badge: String?
+        if estimate == 0 && actual > 0 { badge = "Positive output from a zero estimate" }
+        else if actual == 0 && estimate > 0 { badge = "No output from a positive estimate" }
+        else { badge = ExplainMetricPresentation.discrepancy(Decimal(estimate), Decimal(actual)) }
+        let label = "Total operator output · estimated \(estimate) rows, actual \(actual) rows"
+        return .init(node: node, label: label + (badge.map { " · \($0)" } ?? ""), badge: badge)
+    }
+
+    func label(_ node: ExplainNode) -> String {
+        guard let fallback else { return ExplainMetricPresentation.rowComparison(node) }
+        guard let entry = entries[node.id], entry.node == node else { return fallback }
+        return entry.label
+    }
+
+    func badge(_ node: ExplainNode) -> String? {
+        guard fallback != nil else { return ExplainMetricPresentation.rowBadge(node) }
+        guard let entry = entries[node.id], entry.node == node else { return nil }
+        return entry.badge
+    }
+}
+
 enum ExplainFlameBasis: String, CaseIterable, Identifiable {
     case inclusiveTime, estimatedCost, exclusiveTime
+    case operatorTime, operatorRows, rowsScanned, estimatedCardinality
+
     var id: String { rawValue }
     var title: String {
-        switch self { case .inclusiveTime: "Inclusive time"; case .estimatedCost: "Estimated cost"; case .exclusiveTime: "Proven exclusive time" }
+        switch self {
+        case .inclusiveTime: "Inclusive time"
+        case .estimatedCost: "Estimated cost"
+        case .exclusiveTime: "Proven exclusive time"
+        case .operatorTime: "Operator time across threads"
+        case .operatorRows: "Operator output rows"
+        case .rowsScanned: "Rows scanned"
+        case .estimatedCardinality: "Estimated cardinality"
+        }
     }
+
     var explanation: String {
         switch self {
-        case .inclusiveTime: "Independent inclusive lanes · each metric states per-invocation or total-across-loops timing. Parent and child values overlap; this is not a timeline or a partition."
-        case .estimatedCost: "Independent inclusive lanes · planner cost units. Parent and child costs overlap; costs are not elapsed time."
+        case .inclusiveTime: "Independent inclusive lanes · each metric states per-invocation or total-across-loops timing. Parent and child values overlap. This is not a timeline or a partition."
+        case .estimatedCost: "Independent inclusive lanes · planner cost units. Parent and child costs overlap. Costs are not elapsed time."
         case .exclusiveTime: "Independent lanes · exclusive ms per invocation, only where the helper proves a serial leaf. Unknown, parallel and inclusive-only values stay unavailable."
+        case .operatorTime: "DuckDB sums operator work across threads. Concurrent work can exceed the elapsed time. Each lane uses the reported total in milliseconds."
+        case .operatorRows: "DuckDB reports each operator’s output separately. Downstream operators can process the same rows again."
+        case .rowsScanned: "DuckDB reports the rows scanned by each operator. A missing counter stays unavailable."
+        case .estimatedCardinality: "Each lane shows DuckDB’s estimate of the number of rows this operator will produce."
         }
     }
+
+    static func choices(for result: ExplainResult) -> [Self] {
+        guard result.support.engine == .duckdb else { return [.inclusiveTime, .estimatedCost, .exclusiveTime] }
+        return result.mode == .analyze ? [.operatorTime, .operatorRows, .rowsScanned, .estimatedCardinality] : [.estimatedCardinality]
+    }
+
+    static func selection(_ preferred: Self, for result: ExplainResult) -> Self {
+        let options = choices(for: result)
+        if options.contains(preferred) { return preferred }
+        return options.first { basis in result.nodes.contains { basis.metric($0)?.value != nil } } ?? options[0]
+    }
+
     func metric(_ node: ExplainNode) -> ExplainMetric? {
         let metric: ExplainMetric?
+        let unit: String
+        let scope: String
         switch self {
-        case .inclusiveTime: metric = node.metrics["totalTime"]
-        case .estimatedCost: metric = node.metrics["totalCost"]
-        case .exclusiveTime: metric = node.advancedMetrics?.exclusiveTime
+        case .inclusiveTime:
+            metric = node.metrics["totalTime"]
+            unit = "ms"
+            scope = "perInvocation"
+        case .estimatedCost:
+            metric = node.metrics["totalCost"]
+            unit = "cost"
+            scope = "inclusive"
+        case .exclusiveTime:
+            metric = node.advancedMetrics?.exclusiveTime
+            unit = "ms"
+            scope = "exclusivePerInvocation"
+        case .operatorTime, .operatorRows, .rowsScanned, .estimatedCardinality:
+            guard self == .estimatedCardinality || node.execution == "executed" || node.execution == "unknown" else { return nil }
+            metric = node.metrics[rawValue]
+            unit = self == .operatorTime ? "ms" : "rows"
+            scope = "total"
         }
-        guard let metric else { return nil }
-        let expected = self == .estimatedCost ? ("cost", "inclusive") : self == .exclusiveTime ? ("ms", "exclusivePerInvocation") : ("ms", "perInvocation")
-        return metric.unit == expected.0 && (metric.basis == expected.1 || self == .inclusiveTime && metric.basis == "inclusiveTotal") && metric.valid ? metric : nil
+        guard let metric, metric.valid, metric.unit == unit,
+              metric.basis == scope || self == .inclusiveTime && metric.basis == "inclusiveTotal" else { return nil }
+        return metric
     }
 }
 

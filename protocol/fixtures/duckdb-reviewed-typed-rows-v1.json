@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "capability": "duckdbReviewedTypedRowsV1",
+  "preview": {
+    "type": "changes.preview",
+    "requestId": "typed-review",
+    "sessionId": "typed-owner",
+    "queryId": "typed-preview",
+    "changes": {
+      "schema": "main",
+      "table": "typed rows",
+      "sourceServerIdentity": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "columns": [
+        {"name": "id", "engine": "duckdb", "nativeType": "BIGINT"},
+        {"name": "qty", "engine": "duckdb", "nativeType": "INTEGER"},
+        {"name": "flag", "engine": "duckdb", "nativeType": "BOOLEAN"},
+        {"name": "note", "engine": "duckdb", "nativeType": "VARCHAR"},
+        {"name": "blob", "engine": "duckdb", "nativeType": "BLOB"},
+        {"name": "amount", "engine": "duckdb", "nativeType": "DECIMAL(38,20)"}
+      ],
+      "changes": [
+        {
+          "kind": "update",
+          "original": [
+            {"kind": "text", "value": "1"},
+            {"kind": "text", "value": "-2147483648"},
+            {"kind": "text", "value": "true"},
+            {"kind": "text", "value": "before\u0000é"},
+            {"kind": "binary", "value": ""},
+            {"kind": "text", "value": "999999999999999999.12345678901234567890"}
+          ],
+          "values": [
+            {"column": "flag", "value": {"kind": "null"}},
+            {"column": "note", "value": {"kind": "text", "value": ""}},
+            {"column": "blob", "value": {"kind": "binary", "value": "AP8="}},
+            {"column": "amount", "value": {"kind": "text", "value": "-999999999999999999.99999999999999999999"}}
+          ]
+        }
+      ]
+    }
+  }
+}

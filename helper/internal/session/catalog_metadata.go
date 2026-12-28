@@ -12,6 +12,11 @@ func isCatalogMetadata(kind string) bool {
 	return kind == "catalog.page" || kind == "catalog.batch" || kind == "catalog.close"
 }
 
+func duckDBRelationMetadataAvailable(physical adapter.Session) bool {
+	indexes, ok := physical.(interface{ SupportsDuckDBIndexCatalog() bool })
+	return ok && indexes.SupportsDuckDBIndexCatalog()
+}
+
 func (owner *owner) runCatalogMetadata(ctx context.Context, physical adapter.Session, command protocol.Command) protocol.Response {
 	reader, ok := physical.(adapter.CatalogMetadataReader)
 	if !ok {

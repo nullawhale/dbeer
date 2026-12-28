@@ -29,8 +29,17 @@ enum LogicalRelationshipJOIN {
             guard sources.count == 1, targets.count == 1, let a = sources.first, let b = targets.first,
                   source.columns.filter({ Data($0.utf8) == Data(pair.source.utf8) }).count == 1,
                   target.columns.filter({ Data($0.utf8) == Data(pair.target.utf8) }).count == 1,
-                  Data(a.nativeType.utf8) == Data(pair.sourceType.utf8), Data(b.nativeType.utf8) == Data(pair.targetType.utf8),
-                  let left = a.comparison, let right = b.comparison, left.isValid, right.isValid else {
+                  Data(a.nativeType.utf8) == Data(pair.sourceType.utf8), Data(b.nativeType.utf8) == Data(pair.targetType.utf8) else {
+                return "Mapped columns or exact comparison metadata are missing or changed. Refresh and validate the mapping again."
+            }
+            if profile.engine == .duckdb {
+                guard source.kind == "table", target.kind == "table", DuckDBERJoin.supports(a.nativeType),
+                      a.nativeType.utf8.elementsEqual(b.nativeType.utf8) else {
+                    return "DuckDB JOIN completion requires identical supported scalar declarations. Text keys use binary equality."
+                }
+                continue
+            }
+            guard let left = a.comparison, let right = b.comparison, left.isValid, right.isValid else {
                 return "Mapped columns or exact comparison metadata are missing or changed. Refresh and validate the mapping again."
             }
             // SQLite target = +source removes source affinity while retaining
@@ -77,10 +86,19 @@ enum LogicalRelationshipJOIN {
 extension ApplicationWorkspace {
     func logicalCompletionContext(_ context: SQLCompletionContext, profile: SavedConnection?, capabilities: Set<String>, connected: Bool) -> SQLCompletionContext {
         LogicalRelationshipJOIN.merge(context, relationships: logicalRelationships.relationships, profile: profile,
-            enabled: connected && capabilities.contains(CatalogColumnTypeEntry.capability))
+            enabled: connected && capabilities.contains(profile?.engine == .duckdb ?
+                DuckDBCatalogAdmission.completionCapability : CatalogColumnTypeEntry.capability))
     }
     func logicalRelationshipJOINNotice(_ link: LogicalRelationship) -> String {
         guard !link.isCrossProfile else { return "JOIN unavailable: cross-profile mappings navigate independent tabs." }
+        if link.source.engine == .duckdb {
+            guard link.columns.allSatisfy({ DuckDBERJoin.supports($0.sourceType) }) else {
+                return "DuckDB JOIN SQL requires matching supported scalar declarations. Text keys use binary equality."
+            }
+            return canDraftDuckDBLink(link) ?
+                "Open JOIN SQL verifies both tables on this read-only DuckDB profile and opens a draft for review." :
+                "Connect the original read-only DuckDB profile and validate the link to draft JOIN SQL."
+        }
         guard let service = services[link.source.profileID], service.connectionState == .connected,
               service.capabilities.contains(CatalogColumnTypeEntry.capability) else {
             return "JOIN completion requires an explicitly connected profile and current exact comparison metadata."

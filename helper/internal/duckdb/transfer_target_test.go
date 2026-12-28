@@ -3,6 +3,7 @@
 package duckdb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -14,6 +15,29 @@ import (
 	dt "dbeer/helper/internal/datatransfer"
 	"dbeer/helper/internal/protocol"
 )
+
+func TestDuckDBTransferTargetRefusesWALBeforeOpening(t *testing.T) {
+	for _, suffix := range []string{backupWAL, backupCheckpoint} {
+		path := backupFixture(t, true)
+		if suffix != backupWAL {
+			if err := os.Rename(path+backupWAL, path+suffix); err != nil {
+				t.Fatal(err)
+			}
+		}
+		main, journal := snapshotBytes(t, path), snapshotBytes(t, path+suffix)
+		settings := connection(path)
+		settings.DuckDB.ReviewedWrites = true
+		settings.Policy = &protocol.ExecutionPolicy{Environment: "development"}
+		for _, readOnly := range []bool{true, false} {
+			if owner, err := OpenTransferTarget(t.Context(), settings, readOnly); !errors.Is(err, dt.ErrChanged) || owner != nil {
+				t.Fatal("transfer opened a file with pending recovery")
+			}
+			if !bytes.Equal(main, snapshotBytes(t, path)) || !bytes.Equal(journal, snapshotBytes(t, path+suffix)) {
+				t.Fatal("refusal changed the database or journal")
+			}
+		}
+	}
+}
 
 func TestDuckDBTransferTargetExactAndRetainsUnknown(t *testing.T) {
 	ctx := t.Context()
@@ -33,14 +57,15 @@ func TestDuckDBTransferTargetExactAndRetainsUnknown(t *testing.T) {
 		{Name: "amount", SourceIndex: 1, Type: "decimal", Precision: 38, Scale: 9, Nullable: true},
 		{Name: "text", SourceIndex: 2, Type: "text", Nullable: true},
 		{Name: "bytes", SourceIndex: 3, Type: "binary", Nullable: true},
+		{Name: "active", SourceIndex: 4, Type: "boolean", Nullable: true},
 	}
 	cell := func(kind, value string) protocol.CellValue { return protocol.CellValue{Kind: kind, Value: &value} }
 	null := protocol.CellValue{Kind: "null"}
 	rows := [][]protocol.CellValue{
-		{cell("text", "-9223372036854775808"), cell("text", "12345678901234567890123456789.012345678"), cell("text", "é"), cell("binary", "AP8=")},
-		{cell("text", "0"), null, cell("text", ""), cell("binary", "")},
-		{cell("text", "9223372036854775807"), cell("text", "-1.12"), null, null},
-		{cell("text", "0"), null, cell("text", ""), cell("binary", "")},
+		{cell("text", "-9223372036854775808"), cell("text", "12345678901234567890123456789.012345678"), cell("text", "é"), cell("binary", "AP8="), cell("text", "1")},
+		{cell("text", "0"), null, cell("text", ""), cell("binary", ""), cell("text", "f")},
+		{cell("text", "9223372036854775807"), cell("text", "-1.12"), null, null, null},
+		{cell("text", "0"), null, cell("text", ""), cell("binary", ""), cell("text", "0")},
 	}
 	input := func() dt.RowReader {
 		i := 0
@@ -83,6 +108,13 @@ func TestDuckDBTransferTargetExactAndRetainsUnknown(t *testing.T) {
 		t.Fatal("preview changed the selected target", err)
 	}
 	writer := openWriter()
+	for _, invalid := range []string{"", "NULL", "2", "yes"} {
+		rows[0][4] = cell("text", invalid)
+		if _, err := writer.TransferApply(ctx, "main", name, identity, columns, input(), nil); !errors.Is(err, dt.ErrInvalid) {
+			t.Fatal("invalid boolean spelling reached the native write", err)
+		}
+	}
+	rows[0][4] = cell("text", "1")
 	out, err := writer.TransferApply(ctx, "main", name, identity, columns, input(), nil)
 	writer.Close()
 	if err != nil || !out.TableCreated || out.OutcomeUnknown || out.Rows != 4 {
@@ -102,8 +134,8 @@ func TestDuckDBTransferTargetExactAndRetainsUnknown(t *testing.T) {
 	}
 	defer reader.Close()
 	for _, table := range []string{name, "lost acknowledgement"} {
-		_, counts, err := reader.(*Session).catalogQuery(ctx, "SELECT count(*) FROM main."+quoteCatalogIdentifier(table))
-		if err != nil || !reflect.DeepEqual(counts, [][]any{{int64(4)}}) {
+		_, counts, err := reader.(*Session).catalogQuery(ctx, "SELECT count(*), count(active), count(*) FILTER (WHERE active) FROM main."+quoteCatalogIdentifier(table))
+		if err != nil || !reflect.DeepEqual(counts, [][]any{{int64(4), int64(3), int64(1)}}) {
 			t.Fatal("native reopen disagreed with the original transaction", err)
 		}
 	}

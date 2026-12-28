@@ -36,6 +36,12 @@ actor DataComparisonHelperBackend: DataComparisonBackend {
             }
             guard trusted else { throw BackendTransportError(.invalidMessage) }
         }
+        var request = request
+        if request.usesDuckDB, operation == "describe" || operation == "start",
+           await client.supportsDuckDBDataComparisonScalarKeys() {
+            request.duckDBScalarKeys = true
+            if await client.supportsDuckDBDataComparisonExtended() { request.duckDBExtended = true }
+        }
         return try await self.request(operation, request)
     }
     func request(_ operation: String, _ request: DataComparisonRequest) async throws -> DataComparisonResponse {
@@ -59,6 +65,12 @@ final class DataComparisonModel: ObservableObject, Identifiable {
     struct Mapping: Identifiable { var source: String; var target: String?; var key = false; var id: String { source } }
     let id = UUID()
     let profiles: [SavedConnection]
+    let targetProfiles: [SavedConnection]
+    private let confirmDuckDBSync: (@MainActor (SavedConnection, String) async -> Bool)?
+    private let changedDuckDB: @MainActor (SavedConnection) -> Void
+    private var syncTask: Task<Void, Never>?
+    @Published private(set) var isSynchronizingDuckDB = false
+    @Published private(set) var duckDBSyncOutcome: String?
     @Published var sourceID: UUID?
     @Published var targetID: UUID?
     @Published var sourceTable = DataComparisonTable(schema: "public", name: "")
@@ -116,23 +128,36 @@ final class DataComparisonModel: ObservableObject, Identifiable {
     init(profiles: [SavedConnection], resolve: @escaping @MainActor (SavedConnection, UUID) async throws -> ConnectionSettings,
          factory: @escaping @MainActor () -> any DataComparisonBackend = { DataComparisonHelperBackend() },
          openPlan: @escaping @MainActor (String, SavedConnection) -> Bool = { _, _ in false },
-         validatePlanTarget: @escaping @MainActor (SavedConnection) -> Bool = { _ in true }) {
+         validatePlanTarget: @escaping @MainActor (SavedConnection) -> Bool = { _ in true },
+         confirmDuckDBSync: (@MainActor (SavedConnection, String) async -> Bool)? = nil,
+         changedDuckDB: @escaping @MainActor (SavedConnection) -> Void = { _ in }) {
         self.profiles = profiles.filter { profile in
             profile.engine != .mongodb && (profile.engine != .duckdb ||
                 DuckDBSchemaComparisonAdmission.ordinary(profile.settings(password: "")))
+        }
+        self.confirmDuckDBSync = confirmDuckDBSync
+        self.changedDuckDB = changedDuckDB
+        targetProfiles = self.profiles + profiles.filter {
+            confirmDuckDBSync != nil && DuckDBTransferTargetAdmission.allows($0.settings(password: ""))
         }
         self.resolve = resolve; self.factory = factory; self.openPlan = openPlan; self.validatePlanTarget = validatePlanTarget
     }
     var isWorking: Bool { phase.isWorking }
     var comparingDuckDB: Bool {
         profiles.first { $0.id == sourceID }?.engine == .duckdb &&
-            profiles.first { $0.id == targetID }?.engine == .duckdb
+            targetProfiles.first { $0.id == targetID }?.engine == .duckdb
+    }
+    var managedDuckDBTarget: Bool {
+        guard let source = profiles.first(where: { $0.id == sourceID }),
+              let target = targetProfiles.first(where: { $0.id == targetID }) else { return false }
+        return confirmDuckDBSync != nil &&
+            DuckDBDataComparisonAdmission.managedTarget(source.settings(password: ""), target.settings(password: ""))
     }
     var canDescribe: Bool {
         guard !isWorking, !isStopping, backend == nil, summary == nil, sourceTable.valid, targetTable.valid,
-              let source = profiles.first(where: { $0.id == sourceID }), let target = profiles.first(where: { $0.id == targetID }),
+              let source = profiles.first(where: { $0.id == sourceID }), let target = targetProfiles.first(where: { $0.id == targetID }),
               source.engine == target.engine else { return false }
-        return source.engine != .duckdb ||
+        return source.engine != .duckdb || managedDuckDBTarget ||
             DuckDBDataComparisonAdmission.ordinary(source.settings(password: ""), target.settings(password: ""))
     }
     private var binding: Data? {
@@ -141,16 +166,25 @@ final class DataComparisonModel: ObservableObject, Identifiable {
         return try? encoder.encode(Binding(source: sourceID, target: targetID, sourceTable: sourceTable, targetTable: targetTable))
     }
     var metadataMatches: Bool { descriptors != nil && loadedBinding == binding }
-    var requestedMappings: [DataComparisonMapping] { mappings.compactMap { row in row.target.map { .init(source: row.source, target: $0, key: row.key) } } }
+    var requestedMappings: [DataComparisonMapping] {
+        let values: [DataComparisonMapping] = mappings.compactMap { row in
+            row.target.map { .init(source: row.source, target: $0, key: row.key) }
+        }
+        guard let source = descriptors?.source, source.engine == .duckdb else { return values }
+        let position = Dictionary(uniqueKeysWithValues: source.columns.map { (Data($0.name.utf8), $0.primaryKey) })
+        var ordered = values.filter(\.key).sorted {
+            position[Data($0.source.utf8), default: Int.max] < position[Data($1.source.utf8), default: Int.max]
+        }.makeIterator()
+        // Keep non-key display slots while sending key components in native declaration order.
+        return values.map { $0.key ? ordered.next() ?? $0 : $0 }
+    }
     var canCompare: Bool {
         guard canDescribe, metadataMatches, let descriptors, (1...100_000).contains(sourceLimit), (1...100_000).contains(targetLimit),
               sourceFilters.count <= 32, targetFilters.count <= 32, sourceFilters.allSatisfy(\.valid), targetFilters.allSatisfy(\.valid) else { return false }
         let values = requestedMappings
         if descriptors.source.engine == .duckdb {
-            let keys = values.filter(\.key)
-            guard sourceFilters.isEmpty, targetFilters.isEmpty, keys.count == 1, let key = keys.first,
-                  descriptors.source.columns.contains(where: { $0.primaryKey == 1 && $0.name.utf8.elementsEqual(key.source.utf8) }),
-                  descriptors.target.columns.contains(where: { $0.primaryKey == 1 && $0.name.utf8.elementsEqual(key.target.utf8) }) else { return false }
+            guard sourceFilters.isEmpty, targetFilters.isEmpty,
+                  DuckDBDataComparisonAdmission.mappings(values, descriptors: descriptors) else { return false }
         }
         return !values.isEmpty && (1...32).contains(values.filter(\.key).count) &&
             Set(values.map { Data($0.target.utf8) }).count == values.count &&
@@ -160,9 +194,19 @@ final class DataComparisonModel: ObservableObject, Identifiable {
     func readMetadata() async { guard canDescribe else { return }; await begin(describe: true) }
     func compare() async { guard canCompare else { return }; await begin(describe: false) }
     private func begin(describe: Bool) async {
-        guard let source = profiles.first(where: { $0.id == sourceID }), let target = profiles.first(where: { $0.id == targetID }) else { return }
+        guard let source = profiles.first(where: { $0.id == sourceID }), let target = targetProfiles.first(where: { $0.id == targetID }) else { return }
         let tableA = sourceTable, tableB = targetTable, identity = binding
         let descriptor = descriptors, columns = requestedMappings, full = originals
+        let requiresScalarKeys = !describe && descriptor.map { pair in
+            pair.source.engine == .duckdb &&
+                (!DuckDBDataComparisonAdmission.descriptor(pair.source) || !DuckDBDataComparisonAdmission.descriptor(pair.target))
+        } == true
+        let managed = managedDuckDBTarget
+        let needsExtended = managed || (!describe && descriptor.map { pair in
+            pair.source.engine == .duckdb &&
+                (!DuckDBDataComparisonAdmission.descriptor(pair.source, scalarKeys: true) ||
+                 !DuckDBDataComparisonAdmission.descriptor(pair.target, scalarKeys: true))
+        } == true)
         let filtersA = sourceFilters, filtersB = targetFilters, limitA = sourceLimit, limitB = targetLimit
         generation = UUID(); let token = generation
         poll?.cancel(); clearOutput(); phase = .pending; operation = describe ? "describe" : "start"
@@ -173,10 +217,15 @@ final class DataComparisonModel: ObservableObject, Identifiable {
         let preparing = Task { @MainActor in
             let a = try await resolve(source, token); try Task.checkCancellation()
             let b = try await resolve(target, token); try Task.checkCancellation()
+            if source.engine == .duckdb, !source.matches(a) || !target.matches(b) {
+                throw BackendRequestError.invalidCommand
+            }
             let request = DataComparisonRequest(source: .init(connection: a, table: tableA, descriptorDigest: describe ? nil : descriptor?.source.digest,
                 filters: describe ? nil : filtersA, readLimit: describe ? nil : limitA), target: .init(connection: b, table: tableB,
                 descriptorDigest: describe ? nil : descriptor?.target.digest, filters: describe ? nil : filtersB, readLimit: describe ? nil : limitB),
-                columns: describe ? nil : columns, originals: describe ? nil : full)
+                columns: describe ? nil : columns, originals: describe ? nil : full,
+                duckDBScalarKeys: requiresScalarKeys || needsExtended ? true : nil,
+                duckDBExtended: needsExtended ? true : nil, duckDBSync: managed ? true : nil)
             guard request.valid(for: describe ? "data.describe" : "data.start") else { throw BackendRequestError.invalidCommand }
             return try await service.begin(describe ? "describe" : "start", request)
         }
@@ -200,8 +249,10 @@ final class DataComparisonModel: ObservableObject, Identifiable {
                                       value.source.engine == source.engine else { throw BackendTransportError(.invalidMessage) }
                                 self.descriptors = value; self.loadedBinding = identity
                                 self.mappings = value.source.columns.map { column in
-                                    if value.source.engine == .duckdb && column.primaryKey == 1 {
-                                        return Mapping(source: column.name, target: value.target.columns.first { $0.primaryKey == 1 }?.name, key: true)
+                                    if value.source.engine == .duckdb && column.primaryKey > 0 {
+                                        return Mapping(source: column.name, target: value.target.columns.first {
+                                            $0.primaryKey == column.primaryKey && $0.nativeType == column.nativeType
+                                        }?.name, key: true)
                                     }
                                     return Mapping(source: column.name, target: value.target.columns.first {
                                         ($0.primaryKey == 0 || value.source.engine != .duckdb) && $0.name.utf8.elementsEqual(column.name.utf8)
@@ -216,7 +267,8 @@ final class DataComparisonModel: ObservableObject, Identifiable {
                                       value.target.descriptorDigest == descriptor?.target.digest, value.source.readLimit == limitA, value.target.readLimit == limitB,
                                       self.sameTable(value.source.table, tableA), self.sameTable(value.target.table, tableB),
                                       value.source.fullOriginals == (full == "allColumns"), value.target.fullOriginals == (full == "allColumns"),
-                                      value.mappedColumns == columns.count, value.source.engine == source.engine else { throw BackendTransportError(.invalidMessage) }
+                                      value.mappedColumns == columns.count, value.keyColumns == columns.filter(\.key).count,
+                                      value.source.engine == source.engine else { throw BackendTransportError(.invalidMessage) }
                                 self.summary = value; self.phase = .completed; await self.loadPage(offset: 0)
                             }
                             return
@@ -258,6 +310,7 @@ final class DataComparisonModel: ObservableObject, Identifiable {
         deadline.cancel(); await service.shutdown()
     }
     func stop() async {
+        if let syncTask { await syncTask.value }
         if let stopTask { await stopTask.value; return }
         let task = Task { await performStop() }
         stopTask = task
@@ -275,7 +328,75 @@ final class DataComparisonModel: ObservableObject, Identifiable {
     }
     func close() async { await stop(); clearOutput(); phase = .closed }
     func reset() async { await close(); operation = ""; phase = .closed }
-    private func clearOutput() { dismissPlan(); clearDiff(); summary = nil; page = nil; selectedRow = nil; selectedValue = nil; valueChunk = nil; error = nil; pageOffsets = [0]; cellOffsets = [0]; valueOffsets = [0] }
+    private func clearOutput() { duckDBSyncOutcome = nil; dismissPlan(); clearDiff(); summary = nil; page = nil; selectedRow = nil; selectedValue = nil; valueChunk = nil; error = nil; pageOffsets = [0]; cellOffsets = [0]; valueOffsets = [0] }
+    var canSynchronizeDuckDB: Bool {
+        guard phase == .completed, !isStopping, !isSynchronizingDuckDB, duckDBSyncOutcome == nil,
+              managedDuckDBTarget, metadataMatches, let summary, let descriptors,
+              let sourceProfile, let targetProfile, validatePlanTarget(sourceProfile), validatePlanTarget(targetProfile),
+              capturedMappings == requestedMappings, capturedSourceFilters.isEmpty, capturedTargetFilters.isEmpty else { return false }
+        return DuckDBDataReview.eligible(summary, descriptors, capturedMappings)
+    }
+
+    func synchronizeDuckDB() async {
+        guard canSynchronizeDuckDB, syncTask == nil else { return }
+        isSynchronizingDuckDB = true
+        let task = Task { await self.reviewDuckDBChanges() }
+        syncTask = task
+        await task.value
+        syncTask = nil
+        isSynchronizingDuckDB = false
+    }
+
+    private func reviewDuckDBChanges() async {
+        guard let backend, let jobID, let summary, let descriptors, let sourceProfile, let targetProfile,
+              let confirmDuckDBSync else { return }
+        let token = generation, reviewToken = planGeneration
+        func current() -> Bool {
+            !Task.isCancelled && generation == token && planGeneration == reviewToken &&
+                self.summary?.modelDigest == summary.modelDigest && metadataMatches &&
+                managedDuckDBTarget && validatePlanTarget(sourceProfile) && validatePlanTarget(targetProfile)
+        }
+        guard current() else { return }
+        error = nil
+        var sent = false
+        do {
+            let response = try await backend.request("duckdbPreview", .init(jobId: jobID, modelDigest: summary.modelDigest))
+            guard current(), response.jobId == jobID, response.valid(for: "data.duckdbPreview.result"),
+                  let review = response.duckDBReview, review.matches(summary, descriptors.target),
+                  let text = review.previewText(source: sourceProfile, summary: summary) else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            guard await confirmDuckDBSync(targetProfile, text) else { return }
+            guard current() else {
+                error = "A connection or comparison changed. Compare the tables again before applying changes."
+                return
+            }
+            sent = true
+            let result = try await backend.request("duckdbApply", .init(jobId: jobID, modelDigest: summary.modelDigest,
+                reviewDigest: review.reviewDigest, confirmed: true))
+            guard result.jobId == jobID, result.valid(for: "data.duckdbApply.result"), let receipt = result.duckDBReview,
+                  receipt.modelDigest == summary.modelDigest, receipt.reviewDigest == review.reviewDigest,
+                  receipt.outcome != "applied" || receipt.appliedCount == review.changes?.changes.count else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            duckDBSyncOutcome = receipt.outcome
+            if receipt.outcome != "conflict" { changedDuckDB(targetProfile) }
+        } catch {
+            if sent {
+                duckDBSyncOutcome = "unknown"
+                changedDuckDB(targetProfile)
+            } else {
+                self.error = "Unable to preview these changes. Check both files and compare again. The target needs a plain primary key table without indexes or a pending write-ahead log."
+            }
+        }
+        if duckDBSyncOutcome != nil { loadedBinding = nil }
+        if duckDBSyncOutcome == "unknown" {
+            error = "The write outcome is unknown. Inspect the target in a new comparison before making more changes."
+        } else if duckDBSyncOutcome == "conflict" {
+            error = "The changes were not applied. Check both files and compare again."
+        }
+    }
+
     var canGeneratePlan: Bool { phase == .completed && summary != nil && !isGeneratingPlan && targetProfile.map { [.postgresql, .mysql, .mariadb, .sqlite].contains($0.engine) } == true }
     func dismissPlan() { planGeneration = UUID(); planDraft?.invalidate(); planDraft = nil; isGeneratingPlan = false }
     func generatePlan() async {

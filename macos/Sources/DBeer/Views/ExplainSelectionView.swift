@@ -16,10 +16,25 @@ struct ExplainSelectionView: View {
     }
 
     private var target: ExplainBatchTarget? { draft.targets.first { $0.id == targetID.wrappedValue } }
+    private var duckDBTarget: Bool { target?.profile.engine == .duckdb }
+    private var chosen: Set<Int> {
+        guard duckDBTarget else { return selected.wrappedValue }
+        return selected.wrappedValue.intersection(draft.statements.filter { $0.action == .plan }.map(\.id))
+    }
+
+    private func actionTitle(_ statement: ExplainBatchStatement) -> String {
+        if statement.action == .plan {
+            return draft.mode.title(engine: target?.profile.engine ?? draft.sourceProfileBinding.profile.engine)
+        }
+        return duckDBTarget ? "Unavailable for DuckDB Explain" : "Execute setup command"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("\(draft.mode.title(engine: target?.profile.engine ?? draft.sourceProfileBinding.profile.engine)) · Choose Statements").font(.title2)
-            Text("Statements run in original document order. Each operation receives a separate review. Setup commands run only when you select them.")
+            Text(duckDBTarget ?
+                 "Choose read queries. DuckDB reviews each selected query separately in document order on the selected connection." :
+                 "Statements run in original document order. Each operation receives a separate review. Setup commands run only when you select them.")
                 .font(.callout).appSecondaryText()
             Picker("Target SQL session", selection: targetID.projectedValue) {
                 ForEach(draft.targets) { target in Text(target.title).tag(target.id) }
@@ -41,18 +56,21 @@ struct ExplainSelectionView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(draft.statements) { statement in
-                        Toggle(isOn: Binding(get: { selected.wrappedValue.contains(statement.id) }, set: {
+                        Toggle(isOn: Binding(get: { chosen.contains(statement.id) }, set: {
                             if $0 { selected.wrappedValue.insert(statement.id) } else { selected.wrappedValue.remove(statement.id) }
                         })) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("Line \(statement.line) · \(statement.action == .plan ? draft.mode.title(engine: target?.profile.engine ?? draft.sourceProfileBinding.profile.engine) : "Execute setup command")").font(.callout)
+                                Text("Line \(statement.line) · \(actionTitle(statement))").font(.callout)
                                 Text(statement.sql).font(.system(.caption, design: .monospaced)).lineLimit(3).textSelection(.enabled)
                             }
-                        }.toggleStyle(.checkbox).controlHover()
+                        }.toggleStyle(.checkbox).controlHover().disabled(duckDBTarget && statement.action != .plan)
                     }
                 }.padding(4)
             }.frame(minHeight: 120, maxHeight: 380)
-            if target?.profile.engine.hasEngineDiagnostics == true {
+            if duckDBTarget {
+                Text("Each query receives its own named bindings. Analyze asks for confirmation before running each read.")
+                    .font(.caption).appSecondaryText()
+            } else if target?.profile.engine.hasEngineDiagnostics == true {
                 Text(target?.profile.engine == .cassandra ?
                     "Trace Read executes the selected read after separate confirmation. Only its first server page is requested; trace events are a bounded, eventually recorded observation. Estimated plans, parameters and setup commands are unavailable." :
                     "Query Planner collects planning evidence. Execution Statistics executes the selected read after separate confirmation. Parameters and setup commands are unavailable.")
@@ -66,8 +84,8 @@ struct ExplainSelectionView: View {
                 Spacer()
                 Button("Continue") {
                     let kind = target?.profile.engine == .postgresql ? ExplainPlanKind(rawValue: planChoice.wrappedValue) : nil
-                    completion(selected.wrappedValue, targetID.wrappedValue, kind)
-                }.controlHover().keyboardShortcut(.defaultAction).disabled(selected.wrappedValue.isEmpty || target == nil)
+                    completion(chosen, targetID.wrappedValue, kind)
+                }.controlHover().keyboardShortcut(.defaultAction).disabled(chosen.isEmpty || target == nil)
             }
         }.padding(20).frame(width: 680)
             .background(AppPalette.background).tint(AppPalette.accent).focusEffectDisabled()

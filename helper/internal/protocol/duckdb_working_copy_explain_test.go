@@ -87,3 +87,41 @@ func TestDuckDBWorkingCopyInsertCTEWireSharesExactAuthorizationShape(t *testing.
 		t.Fatal("the working-copy CTE approval does not match exact execution")
 	}
 }
+
+func TestDuckDBWorkingCopyBoundFixtureRequiresSameDocumentAndTypedValues(t *testing.T) {
+	data, err := os.ReadFile("../../../protocol/fixtures/duckdb-working-copy-dml-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Version    int
+		Capability string
+		Assessment json.RawMessage
+		Run        json.RawMessage
+		Preview    ExplainPreview
+		Result     ExplainResult
+	}
+	if json.Unmarshal(data, &fixture) != nil || fixture.Version != 2 || fixture.Capability != DuckDBWorkingCopyDMLCapability || !fixture.Result.Valid() ||
+		fixture.Result.DuckDBWorkingCopy != "updateCTE" || fixture.Preview.DuckDBWorkingCopy != "updateCTE" {
+		t.Fatal("bad bound copy fixture")
+	}
+	review, err := ParseCommand(fixture.Assessment)
+	if err != nil || len(review.Operations) != 1 {
+		t.Fatal("invalid bound working-copy review")
+	}
+	run, err := ParseCommand(fixture.Run)
+	if err != nil || run.Explain == nil || !run.Explain.DuckDBWorkingCopy || !reflect.DeepEqual(review.Operations[0].Explain, run.Explain) ||
+		len(run.Explain.Parameters) != 2 || bytes.Contains([]byte(fixture.Preview.SQL), []byte(*run.Explain.Parameters[1].Value)) {
+		t.Fatal("working-copy request lost original parameters or leaked a value into the preview")
+	}
+	for from, replacement := range map[string]string{
+		`"targetDocumentId": "doc"`: `"targetDocumentId": "another"`,
+		`"value": "2"`:              `"value": "-1"`,
+		`"type": "ubigint"`:         `"type": "UBIGINT"`,
+		`"duckDBWorkingCopy": true`: `"duckDBWorkingCopy": true, "duckDBFormat":"text"`,
+	} {
+		if _, err := ParseCommand(bytes.Replace(fixture.Run, []byte(from), []byte(replacement), 1)); err == nil {
+			t.Fatal("unsupported bound working-copy request acquired authority")
+		}
+	}
+}

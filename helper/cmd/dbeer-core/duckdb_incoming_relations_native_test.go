@@ -77,7 +77,8 @@ func TestDuckDBFramedIncomingRelationsRequiresOriginalReadonlyBrowse(t *testing.
 			}
 		}
 	}
-	if hello, _ := execute(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version}); !slices.Contains(hello.Capabilities, protocol.DuckDBIncomingRelationsCapability) ||
+	hello, _ := execute(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
+	if !slices.Contains(hello.Capabilities, protocol.DuckDBIncomingRelationsCapability) ||
 		!slices.Contains(hello.Capabilities, protocol.DuckDBStorageInfoCapability) {
 		t.Fatal("hello omitted read-only catalog scopes")
 	}
@@ -147,6 +148,57 @@ func TestDuckDBFramedIncomingRelationsRequiresOriginalReadonlyBrowse(t *testing.
 	child.Catalog.Filters = []protocol.CatalogFilter{{Column: "ref", Operator: "eq", Value: &value}}
 	if reply, started := execute(child); !started || reply.Type != "query.result" || len(reply.Rows) != 1 || *reply.Rows[0][0] != "10" {
 		t.Fatal("original owner did not execute the exact bound child filter")
+	}
+	const childBrowse = "managed-child-browse"
+	pick := func(id, session string) (protocol.Response, bool) {
+		req := catalog(id, session, protocol.DuckDBForeignKeyPickerCatalogKind, "parent")
+		req.ResultValues = protocol.NativeResultValuesFormat
+		req.Catalog.DuckDBForeignKeyPickerSourceQueryID = childBrowse
+		req.Catalog.FilterExpression = &protocol.CatalogFilterExpression{Kind: "condition",
+			Condition: &protocol.CatalogFilter{Column: "k", Operator: "eq", Value: &value}}
+		return execute(req)
+	}
+	if reply, started := pick("picker-readonly", owner.SessionID); started || reply.Category != "capability" {
+		t.Fatal("read-only owner admitted the managed picker", reply.Type, reply.Category)
+	}
+	if slices.Contains(hello.Capabilities, protocol.DuckDBReviewedForeignKeyCapability) {
+		for _, current := range []protocol.Response{owner, peer, search} {
+			if reply, _ := execute(protocol.Command{Type: "disconnect", RequestID: "disconnect-" + current.RequestID,
+				SessionID: current.SessionID}); reply.Type != "disconnect.ack" {
+				t.Fatal("could not close read-only owner before opening managed fixture", reply.Type, reply.Category)
+			}
+		}
+		managed := func(id, purpose string) protocol.Response {
+			t.Helper()
+			reply, _ := execute(protocol.Command{Type: "connect", RequestID: id, Connection: &protocol.Connection{
+				Engine: "duckdb", SSLMode: "disable", SessionPurpose: purpose,
+				DuckDB: &protocol.DuckDBSettings{Path: path, ReviewedWrites: true},
+				Policy: &protocol.ExecutionPolicy{Environment: "development"},
+			}})
+			if reply.Type != "connect.result" {
+				t.Fatal("could not open managed fixture owner", reply.Type, reply.Category)
+			}
+			return reply
+		}
+		source := managed("managed-picker-owner", "")
+		dedicated := managed("managed-structure-owner", "structure")
+		borrower := managed("managed-borrower", "")
+		load := catalog(childBrowse, source.SessionID, "browse", "child")
+		load.ResultValues = protocol.NativeResultValuesFormat
+		if reply, started := execute(load); !started || reply.Type != "query.result" || reply.Source == nil {
+			t.Fatal("managed child Browse did not issue exact edit provenance", reply.Type, reply.Category)
+		}
+		if reply, started := pick("picker-dedicated", dedicated.SessionID); started || reply.Category != "capability" {
+			t.Fatal("dedicated structure owner admitted the picker", reply.Type, reply.Category)
+		}
+		if reply, started := pick("picker-borrowed", borrower.SessionID); !started || reply.Category != "conflict" {
+			t.Fatal("another managed session borrowed the child Browse", reply.Type, reply.Category)
+		}
+		if reply, started := pick("picker-original", source.SessionID); !started || reply.Type != "query.result" ||
+			reply.SessionID != source.SessionID || reply.TransactionStatus != "idle" || reply.Source != nil ||
+			len(reply.Rows) != 1 || len(reply.Rows[0]) != 1 || reply.Rows[0][0] == nil || *reply.Rows[0][0] != value {
+			t.Fatal("original managed owner did not retain the exact framed picker result", reply.Type, reply.Category)
+		}
 	}
 	if reply, _ := execute(protocol.Command{Type: "shutdown", RequestID: "shutdown"}); reply.Type != "shutdown.ack" {
 		t.Fatal("framed helper did not close")

@@ -14,6 +14,9 @@ struct DuckDBStructureCreateTests {
             var plan: StructurePlan
             var outcome: StructureOutcome
             var unknown: StructureOutcome
+            var typedPreview: BackendCommand
+            var typedPlan: StructurePlan
+            var typedOutcome: StructureOutcome
         }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -30,6 +33,19 @@ struct DuckDBStructureCreateTests {
         var wrongSQL = fixture.plan
         wrongSQL.sql[0] = wrongSQL.sql[0].replacingOccurrences(of: "PRIMARY KEY", with: "UNIQUE")
         #expect(!DuckDBStructureCreateAdmission.matchesPlan(wrongSQL, draft, fixture.baseline))
+
+        let typed = try #require(fixture.typedPreview.structure?.draft)
+        let typedObserved = try #require(fixture.typedOutcome.observed)
+        #expect(!DuckDBStructureCreateAdmission.validDraft(typed))
+        #expect(DuckDBStructureCreateAdmission.validDraft(typed, supportsTypedCreate: true))
+        #expect(fixture.typedPlan.valid && DuckDBStructureCreateAdmission.matchesPlan(fixture.typedPlan, typed, fixture.baseline))
+        #expect(fixture.typedOutcome.valid && DuckDBStructureCreateAdmission.observes(typedObserved, target: fixture.typedPlan.target, draft: typed))
+        var substitutedType = typedObserved
+        substitutedType.columns[0].nativeType = "INTEGER"
+        #expect(!DuckDBStructureCreateAdmission.observes(substitutedType, target: fixture.typedPlan.target, draft: typed))
+        var truncated = typedObserved
+        truncated.columns.removeLast()
+        #expect(!DuckDBStructureCreateAdmission.observes(truncated, target: fixture.typedPlan.target, draft: typed))
     }
 
     @Test(arguments: ["observed", "unknown", "committed-unobserved", "wrong-observation"])
@@ -93,6 +109,11 @@ struct DuckDBStructureCreateTests {
         }
         _ = try await client.request(command("load", .init(target: .init(schema: "main", table: "chosen", create: true))))
         let draft = DuckDBStructureCreateAdmission.draft(primary: "id", value: "value")
+        var unsupported = draft
+        unsupported.columns[1].type = .init(kind: "boolean")
+        await #expect(throws: BackendRequestError.invalidCommand) {
+            try await client.request(command("preview", .init(baselineId: "baseline", draft: unsupported)))
+        }
         _ = try await client.request(command("preview", .init(baselineId: "baseline", draft: draft)))
         let apply = StructureApply(planId: "plan", digest: String(repeating: "b", count: 64), executionId: "original")
         let unauthorized = command("apply", .init(apply: apply), authorization: "unreviewed")
@@ -200,6 +221,16 @@ struct DuckDBStructureCreateTests {
             await workspace.closeTableStructure()
             try await verifyReviewedERCreate(workspace, diagram: diagram, graph: graph, original: selected)
             #expect(decisions == 3)
+            let renamed = try await verifyReviewedERRename(workspace, diagram: diagram, graph: graph, table: selected)
+            #expect(decisions == 4)
+            try await verifyReviewedERAppend(workspace, diagram: diagram, graph: graph, table: selected, valueColumn: renamed)
+            #expect(decisions == 5)
+            if ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_RECONSTRUCTION"] == "1" {
+                try await verifyReviewedERRebuild(workspace, diagram: diagram, graph: graph, table: selected, valueColumn: renamed)
+                #expect(decisions == 6)
+                try await verifyReviewedERForeignKey(workspace, diagram: diagram, graph: graph, table: selected)
+                #expect(decisions == 9)
+            }
         } catch {
             await workspace.closeTableStructure()
             await workspace.shutdown()
@@ -214,6 +245,7 @@ struct DuckDBStructureCreateTests {
         let action = ERStructureAction.create(profileID: profile, schema: "main")
         #expect(workspace.erStructureUnavailableReason(diagram, action: .create(profileID: profile, schema: "temp")) != nil)
         #expect(workspace.erStructureUnavailableReason(diagram, action: .edit(original)) != nil)
+        #expect(workspace.erStructureUnavailableReason(diagram, action: .appendDuckDBColumn(original))?.contains("Build this card") == true)
         #expect(workspace.erStructureUnavailableReason(diagram, action: .addForeignKey(original)) != nil)
         let invocation = try workspace.prepareERStructure(diagram, action: action)
         await workspace.openERStructure(diagram, action: action)
@@ -222,10 +254,20 @@ struct DuckDBStructureCreateTests {
         editor.table = "diagram table"
         await editor.load()
         _ = try #require(editor.baseline, Comment(rawValue: editor.error ?? "Diagram Create load failed"))
-        editor.draft = DuckDBStructureCreateAdmission.draft(primary: "diagram id", value: "measure")
+        try #require(editor.typedDuckDBCreateAvailable)
+        editor.setDuckDBCreateColumnName("diagram id", at: 0)
+        editor.setDuckDBCreateColumnName("measure", at: 1)
+        editor.setDuckDBCreateColumnType(.init(kind: "numeric", precision: 38, scale: 38), at: 1)
+        editor.addDuckDBCreateColumn()
+        editor.setDuckDBCreateColumnName(#"display"name"#, at: 2)
+        editor.setDuckDBCreateColumnType(.init(kind: "text"), at: 2)
+        editor.addDuckDBCreateColumn()
+        #expect(!editor.canPreview)
+        editor.removeDuckDBCreateColumn(at: 3)
         await editor.preparePreview()
         let plan = try #require(editor.preview, Comment(rawValue: editor.error ?? "Diagram Create preview failed"))
-        #expect(plan.sql == [#"CREATE TABLE "local example"."main"."diagram table" ("diagram id" BIGINT NOT NULL, "measure" BIGINT, PRIMARY KEY ("diagram id"));"#])
+        #expect(plan.sql == [#"CREATE TABLE "local example"."main"."diagram table" ("diagram id" BIGINT NOT NULL, "measure" DECIMAL(38,38), "display""name" VARCHAR, PRIMARY KEY ("diagram id"));"#])
+        #expect(plan.risks == [DuckDBStructureCreateAdmission.typedLimitation])
 
         let pending = ERTableID(profileID: profile, schema: "main", name: "diagram table")
         let unobserved = StructureOutcome(executionId: "unobserved", planId: plan.id, state: "applied",
@@ -237,16 +279,183 @@ struct DuckDBStructureCreateTests {
         await editor.apply()
         let receipt = try #require(editor.outcome, Comment(rawValue: editor.error ?? "Diagram Create apply failed"))
         #expect(receipt.state == "applied" && receipt.observed?.target.table == pending.name)
+        #expect(receipt.observed?.columns.map(\.nativeType) == ["BIGINT", "DECIMAL(38,38)", "VARCHAR"])
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while graph.metadata[pending]?.columnState.isAvailable != true, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(graph.stored.tables.contains(original) && graph.stored.tables.contains(pending))
-        #expect(graph.metadata[pending]?.columns.map(\.name) == ["diagram id", "measure"])
+        #expect(graph.metadata[pending]?.columns.map(\.name) == ["diagram id", "measure", #"display"name"#])
         #expect(workspace.erDiagramContext(graph, profileID: profile) == invocation.context)
         await editor.checkExecutionStatus()
         #expect(editor.outcome == receipt)
         await workspace.closeTableStructure()
+    }
+
+    private func verifyReviewedERRename(_ workspace: ApplicationWorkspace, diagram: SQLDocument,
+                                        graph: ERDiagramModel, table: ERTableID) async throws -> String {
+        let readyDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while graph.sourceState(table.profileID).loading, ContinuousClock.now < readyDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(graph.metadata[table]?.columns.map(\.name) == ["id", "value"])
+        let action = ERStructureAction.renameDuckDBColumn(table)
+        let context = try workspace.prepareERStructure(diagram, action: action).context
+        await workspace.openERStructure(diagram, action: action)
+        let editor = try #require(workspace.structureEditor)
+        let baseline = try #require(editor.baseline, Comment(rawValue: editor.error ?? "Diagram Rename load failed"))
+        #expect(editor.isDuckDBColumnRename && editor.duckDBRenameColumn == "value")
+        let name = #"val"ue"#
+        editor.setDuckDBRenamedColumnName(name)
+        await editor.preparePreview()
+        let plan = try #require(editor.preview, Comment(rawValue: editor.error ?? "Diagram Rename preview failed"))
+        #expect(plan.sql == [#"ALTER TABLE "local example"."main"."chosen" RENAME COLUMN "value" TO "val""ue";"#])
+        await editor.apply()
+        let receipt = try #require(editor.outcome, Comment(rawValue: editor.error ?? "Diagram Rename apply failed"))
+        #expect(receipt.state == "applied" && receipt.observed?.duckDBColumnRenameTableIdentity == baseline.duckDBColumnRenameTableIdentity)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while (graph.metadata[table]?.columns.map(\.name) != ["id", name] || graph.sourceState(table.profileID).loading),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(graph.metadata[table]?.columns.map(\.name) == ["id", name])
+        #expect(workspace.erDiagramContext(graph, profileID: table.profileID) == context)
+        await workspace.closeTableStructure()
+        return name
+    }
+
+    private func verifyReviewedERAppend(_ workspace: ApplicationWorkspace, diagram: SQLDocument,
+                                        graph: ERDiagramModel, table: ERTableID, valueColumn: String) async throws {
+        try #require(graph.metadata[table]?.columns.map(\.name) == ["id", valueColumn])
+        let action = ERStructureAction.appendDuckDBColumn(table)
+        let invocation = try workspace.prepareERStructure(diagram, action: action)
+        let point = ERPoint(x: 321, y: 189)
+        graph.move(table, to: point)
+        graph.toggleCollapse(table)
+        let cards = graph.stored.tables
+        await workspace.openERStructure(diagram, action: action)
+        let editor = try #require(workspace.structureEditor)
+        let baseline = try #require(editor.baseline, Comment(rawValue: editor.error ?? "Diagram Append load failed"))
+        #expect(editor.isDuckDBColumnAppend && baseline.target.table == table.name)
+        editor.setDuckDBAppendedColumnName(#"diagram"note"#)
+        await editor.preparePreview()
+        let plan = try #require(editor.preview, Comment(rawValue: editor.error ?? "Diagram Append preview failed"))
+        #expect(plan.sql == [#"ALTER TABLE "local example"."main"."chosen" ADD COLUMN "diagram""note" BIGINT;"#])
+        await editor.apply()
+        let receipt = try #require(editor.outcome, Comment(rawValue: editor.error ?? "Diagram Append apply failed"))
+        #expect(receipt.state == "applied" && receipt.observed?.duckDBColumnAppendTableIdentity == baseline.duckDBColumnAppendTableIdentity)
+        let columns = ["id", valueColumn, #"diagram"note"#]
+        let refreshDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while (graph.metadata[table]?.columns.map(\.name) != columns || graph.sourceState(table.profileID).loading),
+              ContinuousClock.now < refreshDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(graph.metadata[table]?.columnState == .available && graph.metadata[table]?.columns.map(\.name) == columns)
+        #expect(graph.stored.tables == cards && graph.stored.collapsed.contains(table))
+        #expect(graph.stored.placements.first { $0.table == table }?.point == point)
+        #expect(workspace.erDiagramContext(graph, profileID: table.profileID) == invocation.context)
+        await editor.checkExecutionStatus()
+        #expect(editor.outcome == receipt)
+        await workspace.closeTableStructure()
+        #expect(workspace.erStructureUnavailableReason(diagram, action: action)?.contains("one nullable BIGINT column") == true)
+
+        let unobserved = StructureOutcome(executionId: "unobserved-append", planId: plan.id, state: "applied",
+            steps: [.init(state: "applied")], refreshError: "The native comparison was unavailable.")
+        await workspace.refreshERStructureResult(invocation, review: .init(outcome: unobserved, plan: plan, draft: editor.draft))
+        #expect(graph.metadata[table]?.columnState.isAvailable == false && graph.metadata[table]?.columns.map(\.name) == columns)
+        #expect(graph.sourceState(table.profileID).notice?.contains("Build explicitly") == true)
+    }
+
+    private func verifyReviewedERRebuild(_ workspace: ApplicationWorkspace, diagram: SQLDocument,
+                                        graph: ERDiagramModel, table: ERTableID, valueColumn: String) async throws {
+        await workspace.buildERDiagram(diagram, profileID: table.profileID)
+        let action = ERStructureAction.rebuildDuckDBTable(table)
+        let invocation = try workspace.prepareERStructure(diagram, action: action)
+        let layout = graph.stored.placements
+        await workspace.openERStructure(diagram, action: action)
+        let editor = try #require(workspace.structureEditor)
+        let baseline = try #require(editor.baseline, Comment(rawValue: editor.error ?? "Diagram Rebuild load failed"))
+        let original = try #require(baseline.duckDBReconstructionTableIdentity)
+        let newOrder = [#"diagram"note"#, "id", valueColumn]
+        editor.draft = DuckDBReconstructionAdmission.draft(columnOrder: newOrder)
+        await editor.preparePreview()
+        _ = try #require(editor.preview, Comment(rawValue: editor.error ?? "Diagram Rebuild preview failed"))
+        await editor.apply()
+        let outcome = try #require(editor.outcome, Comment(rawValue: editor.error ?? "Diagram Rebuild apply failed"))
+        let observed = try #require(outcome.observed)
+        #expect(outcome.state == "applied" && observed.columns.map(\.name) == newOrder)
+        #expect(observed.duckDBReconstructionTableIdentity != original)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while (graph.metadata[table]?.columns.map(\.name) != newOrder || graph.sourceState(table.profileID).loading),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(graph.metadata[table]?.columnState == .available && graph.metadata[table]?.columns.map(\.name) == newOrder)
+        #expect(graph.stored.placements == layout)
+        #expect(workspace.erDiagramContext(graph, profileID: table.profileID) == invocation.context)
+        await workspace.closeTableStructure()
+    }
+
+    private func verifyReviewedERForeignKey(_ workspace: ApplicationWorkspace, diagram: SQLDocument,
+                                            graph: ERDiagramModel, table: ERTableID) async throws {
+        let action = ERStructureAction.addForeignKey(table)
+        let originalContext = try workspace.prepareERStructure(diagram, action: action).context
+        await workspace.openERStructure(diagram, action: action)
+        let editor = try #require(workspace.structureEditor)
+        _ = try #require(editor.baseline, Comment(rawValue: editor.error ?? "Foreign key load failed"))
+        #expect(editor.draft.keys?.first?.kind == "foreign" && !editor.canPreview)
+        let parent = "diagram table"
+        let column = #"diagram"note"#
+        editor.draft = DuckDBReconstructionAdmission.foreignDraft(source: [column], table: parent, target: ["diagram id"])
+        await editor.preparePreview()
+        let plan = try #require(editor.preview, Comment(rawValue: editor.error ?? "Foreign key preview failed"))
+        #expect(plan.destructive == true && plan.sql.count == 1)
+        #expect(plan.sql.first?.contains(#"FOREIGN KEY ("diagram""note") REFERENCES "diagram table" ("diagram id")"#) == true)
+        await editor.apply()
+        let outcome = try #require(editor.outcome, Comment(rawValue: editor.error ?? "Foreign key apply failed"))
+        #expect(outcome.state == "applied" && outcome.observed?.keys?.last?.reference?.table == parent)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while (graph.metadata[table]?.foreignKeys.first?.target.name != parent || graph.sourceState(table.profileID).loading),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(graph.metadata[table]?.foreignKeys.first?.columns.map(\.source) == [column])
+        #expect(workspace.erDiagramContext(graph, profileID: table.profileID) == originalContext)
+        await workspace.closeTableStructure()
+        for change in ["replace", "drop"] {
+            let action = ERStructureAction.rebuildDuckDBTable(table)
+            _ = try workspace.prepareERStructure(diagram, action: action)
+            await workspace.openERStructure(diagram, action: action)
+            let currentEditor = workspace.structureEditor
+            let edit = try #require(currentEditor, Comment(rawValue: graph.notice ?? "Rebuild editor did not open"))
+            let current = try #require(edit.duckDBExistingForeignKey, Comment(rawValue: edit.error ?? "Missing original mapping"))
+            #expect(current.reference?.table == parent && current.columns == [change == "replace" ? column : "id"])
+            #expect(!edit.canPreview)
+            edit.setDuckDBForeignKeyChange(change)
+            if change == "replace" {
+                #expect(!edit.canPreview)
+                edit.draft.keys?[0].columns = ["id"]
+            }
+            try #require(edit.canPreview)
+            await edit.preparePreview()
+            let preview = try #require(edit.preview, Comment(rawValue: edit.error ?? "Missing change preview"))
+            #expect(preview.destructive == true && preview.sql.count == 1)
+            #expect(preview.sql[0].contains("FOREIGN KEY") == (change == "replace"))
+            await edit.apply()
+            let receipt = try #require(edit.outcome, Comment(rawValue: edit.error ?? "No receipt"))
+            let observed = try #require(receipt.observed, Comment(rawValue: receipt.refreshError ?? "No observation"))
+            #expect(receipt.state == "applied" && observed.keys?.count == (change == "replace" ? 2 : 1))
+            await edit.checkExecutionStatus()
+            #expect(edit.outcome == receipt)
+            await workspace.closeTableStructure()
+            let changeDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+            let expected: [String] = change == "replace" ? ["id"] : []
+            while (graph.metadata[table]?.foreignKeys.flatMap({ $0.columns.map(\.source) }) != expected || graph.sourceState(table.profileID).loading),
+                  ContinuousClock.now < changeDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(graph.metadata[table]?.foreignKeys.flatMap { $0.columns.map(\.source) } == expected)
+        }
     }
 
     private func settings(_ path: String, managed: Bool) -> ConnectionSettings {

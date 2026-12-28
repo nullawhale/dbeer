@@ -1,0 +1,19 @@
+{
+  "capability": "duckdbLogicalLinkV1",
+  "connect": {
+    "type": "connect",
+    "requestId": "target-tab",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {"environment": "development", "readOnly": true},
+      "duckdb": {"path": "/tmp/target.duckdb"},
+      "duckdbLinkOwner": "connected-target"
+    }
+  }
+}

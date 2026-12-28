@@ -45,10 +45,11 @@ type rawReadReceipt struct {
 }
 
 type rawReadCallbacks struct {
-	enumValues   bool
-	Begin        func([]protocol.Column) error
-	BeforeFetch  func(context.Context) error
-	ReceiveChunk func(rawChunk) error
+	nativeSQLTypes    bool
+	nestedScalarTypes bool
+	Begin             func([]protocol.Column) error
+	BeforeFetch       func(context.Context) error
+	ReceiveChunk      func(rawChunk) error
 }
 
 // The chunk is valid only for the synchronous ReceiveChunk callback. Row
@@ -108,28 +109,27 @@ func interruptRawRead(ctx context.Context, conn db.Connection) func() {
 	return func() { close(done); <-joined }
 }
 
-func rawColumns(stmt db.PreparedStatement, enums *rawEnumConverter) ([]protocol.Column, []*rawShape, error) {
+func rawColumns(ctx context.Context, stmt db.PreparedStatement, reader *rawSQLTypeReader) ([]protocol.Column, []*rawShape, error) {
 	count := db.PreparedStatementColumnCount(stmt)
 	if count == 0 || count > 4096 {
 		return nil, nil, errRawShape
 	}
 	columns := make([]protocol.Column, count)
 	shapes := make([]*rawShape, count)
-	var bytes, enumColumns int
+	if reader != nil {
+		reader.enumFields, reader.geometryFields = 0, 0
+	}
+	var bytes int
 	for i := range columns {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		name := db.PreparedStatementColumnName(stmt, db.IdxT(i))
 		if !utf8.ValidString(name) || len(name) > 65536 || strings.ContainsRune(name, 0) {
 			return nil, nil, errRawShape
 		}
 		typ := db.PreparedStatementColumnLogicalType(stmt, db.IdxT(i))
-		if enums != nil && typ.Ptr != nil && db.GetTypeId(typ) == db.TypeEnum {
-			enumColumns++
-			if enumColumns > rawEnumMaxColumns {
-				db.DestroyLogicalType(&typ)
-				return nil, nil, errRawLimit
-			}
-		}
-		shape, err := enums.describe(typ)
+		shape, err := describeRawSQLType(typ, 0, reader)
 		db.DestroyLogicalType(&typ)
 		if err != nil {
 			return nil, nil, err
@@ -144,18 +144,27 @@ func rawColumns(stmt db.PreparedStatement, enums *rawEnumConverter) ([]protocol.
 	return columns, shapes, nil
 }
 
-func checkRawResult(result *db.Result, columns []protocol.Column, shapes []*rawShape, enums *rawEnumConverter) error {
+func checkRawResult(ctx context.Context, result *db.Result, columns []protocol.Column, shapes []*rawShape, reader *rawSQLTypeReader) error {
 	if db.ColumnCount(result) != db.IdxT(len(columns)) || db.ResultReturnType(*result) != db.ResultTypeQueryResult {
 		return errRawShape
 	}
+	if reader != nil {
+		reader.enumFields, reader.geometryFields = 0, 0
+	}
 	for i, column := range columns {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if db.ColumnName(result, db.IdxT(i)) != column.Name {
 			return errRawShape
 		}
 		typ := db.ColumnLogicalType(result, db.IdxT(i))
-		current, err := enums.describe(typ)
+		current, err := describeRawSQLType(typ, 0, reader)
 		db.DestroyLogicalType(&typ)
-		if err != nil || !reflect.DeepEqual(current, shapes[i]) {
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(current, shapes[i]) {
 			return errRawShape
 		}
 	}
@@ -240,12 +249,12 @@ func runRawBoundSelect(ctx context.Context, conn db.Connection, sql string, call
 	if db.PreparedStatementType(stmt) != db.StatementTypeSelect || !bind(stmt) {
 		return receipt, errRawAdmission
 	}
-	var enums *rawEnumConverter
-	if callbacks.enumValues {
-		enums = &rawEnumConverter{ctx: ctx}
-		defer enums.close()
+	var reader *rawSQLTypeReader
+	if callbacks.nativeSQLTypes {
+		reader = &rawSQLTypeReader{ctx: ctx, nestedScalarTypes: callbacks.nestedScalarTypes}
+		defer reader.close()
 	}
-	columns, shapes, err := rawColumns(stmt, enums)
+	columns, shapes, err := rawColumns(ctx, stmt, reader)
 	if err != nil {
 		return receipt, err
 	}
@@ -271,7 +280,10 @@ func runRawBoundSelect(ctx context.Context, conn db.Connection, sql string, call
 	if !db.ResultIsStreaming(result) {
 		return receipt, errRawUnstreamed
 	}
-	if err := checkRawResult(&result, columns, shapes, enums); err != nil {
+	if err := checkRawResult(ctx, &result, columns, shapes, reader); err != nil {
+		return receipt, err
+	}
+	if err := ctx.Err(); err != nil {
 		return receipt, err
 	}
 	if callbacks.Begin != nil {
@@ -336,6 +348,9 @@ func startRawPending(ctx context.Context, stmt db.PreparedStatement, pending *db
 func fetchRawRead(ctx context.Context, result *db.Result, columns []protocol.Column, shapes []*rawShape,
 	callbacks rawReadCallbacks, receipt rawReadReceipt) (rawReadReceipt, error) {
 	for {
+		if err := ctx.Err(); err != nil {
+			return receipt, err
+		}
 		if callbacks.BeforeFetch != nil {
 			if err := callbacks.BeforeFetch(ctx); err != nil {
 				return receipt, err
@@ -350,7 +365,11 @@ func fetchRawRead(ctx context.Context, result *db.Result, columns []protocol.Col
 				return receipt, err
 			}
 			receipt.Terminal = rawTerminalEOF
-			return receipt, nil
+			return receipt, ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			db.DestroyDataChunk(&chunk)
+			return receipt, err
 		}
 		rows, err := deliverRawChunk(chunk, columns, shapes, callbacks.ReceiveChunk)
 		if err != nil {

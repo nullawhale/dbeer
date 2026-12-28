@@ -3,7 +3,8 @@ import Foundation
 enum DuckDBPayloadWidenAdmission {
     static let capability = "duckdbPayloadWidenV1"
     static let limitation = "Widen one nullable BIGINT payload to DECIMAL(38,0) on a plain two-column table."
-    static let risk = "This rewrites the payload storage. BIGINT-only Grid editing becomes unavailable for the converted table."
+    static let risk = "This rewrites the payload storage."
+    private static let originalRisk = risk + " BIGINT-only Grid editing becomes unavailable for the converted table."
 
     static func valueColumn(_ baseline: StructureBaseline) -> String? {
         baseline.columns.first(where: \.nullable)?.name
@@ -50,7 +51,7 @@ enum DuckDBPayloadWidenAdmission {
     static func matchesPlan(_ plan: StructurePlan, _ draft: StructureDraft, _ baseline: StructureBaseline) -> Bool {
         guard validDraft(draft, for: baseline), let catalog = baseline.duckDBCatalog, let column = valueColumn(baseline),
               plan.baselineId.utf8.elementsEqual(baseline.id.utf8), plan.target == baseline.target,
-              plan.sql.count == 1, plan.risks == [risk], plan.destructive != true,
+              plan.sql.count == 1, plan.risks == [risk] || plan.risks == [originalRisk], plan.destructive != true,
               plan.resultTarget == nil, !plan.droppedTarget, plan.consequences.isEmpty, plan.validationChecks.isEmpty else { return false }
         func quote(_ name: String) -> String { "\"" + name.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
         let target = [catalog, plan.target.schema, plan.target.table].map(quote).joined(separator: ".")

@@ -12,7 +12,7 @@ struct TuningPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(model.duckDBInspectionOnly ? "Tuning · read-only Estimate inspection" : "Tuning · captured evidence and explicit experiments").font(.headline)
+                Text(model.duckDBInspectionOnly ? "Tuning · DuckDB Estimate and private copy" : "Tuning · captured evidence and explicit experiments").font(.headline)
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).controlHover()
             }
@@ -52,7 +52,7 @@ struct TuningPanelView: View {
                 }
                 if let options = model.plan.request.options { Text(options.summary).font(.caption) }
                 Text(model.duckDBInspectionOnly
-                    ? "Inspect the original Estimate and current catalog for a possible ART index."
+                    ? "Check native equality filters, row estimates and existing indexes. Only selective single-column lookups can receive an ART suggestion."
                     : "Advice uses supplied capture evidence and fresh metadata. It does not establish equivalence or predict performance gains.")
                     .font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -68,11 +68,18 @@ struct TuningPanelView: View {
                         .disabled(model.isBusy || model.inspectReason != nil).controlHover()
                 }
                 if let reason = model.inspectReason { Text(reason).font(.caption).foregroundStyle(.orange) }
-                if let inspection = model.inspection {
+                if let inspection = model.inspection, !model.duckDBInspectionOnly ||
+                    model.inspectReason == nil && inspection.target.schema == schema.wrappedValue && inspection.target.table == table.wrappedValue {
                     ForEach(inspection.limitations, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                     if let advice = inspection.duckDBART {
                         Text("Consider a nonunique ART index on \(advice.column).").fontWeight(.medium)
-                        Text("Estimated rows at scan \(advice.nodeId) · \(advice.estimatedRows)").font(.caption)
+                        if model.canRunDuckDBTrial {
+                            Button("Review Private ART Trial…") { Task { await model.runDuckDBTrial() } }
+                                .disabled(model.isBusy).controlHover()
+                            Text("Compare actual scans and results on a temporary local copy. The original file stays read-only.").font(.caption)
+                        } else if model.validation == nil {
+                            Text("Inspect again on an eligible owner or review the index separately in a connection with reviewed writes enabled.").font(.caption)
+                        }
                     }
                     ForEach(inspection.indexes, id: \.id) { advice in
                         VStack(alignment: .leading, spacing: 5) {
@@ -98,7 +105,17 @@ struct TuningPanelView: View {
                     }
                     if let validation = model.validation {
                         Text(validation.state == "observedEqual" ? "Observed equal native-value bags" : validation.state == "observedDifferent" ? "Observed different native-value bags" : "Inconclusive — no equality established").fontWeight(.medium)
-                        Text("\(validation.originalRows) original / \(validation.variantRows) candidate rows · \(validation.comparedBytes) encoded bytes · sequential current-session observation").font(.caption)
+                        if let trial = validation.duckDBTrial {
+                            Text("Private copy · \(trial.before) → \(trial.after) · \(validation.originalRows) / \(validation.variantRows) matches").font(.caption)
+                            if model.canKeepDuckDBProposal {
+                                Button("Keep ART Draft in Workspace") { model.keepDuckDBProposal() }.controlHover()
+                                Text("Replaces any previous tuning draft. Choose a matching table in a reviewed-writes profile to check its contents before opening the draft.").font(.caption)
+                            } else if trial.draftDigest == nil {
+                                Text("A draft requires an observed index scan, matching nonempty results and a fully checked table within the editor limits.").font(.caption)
+                            }
+                        } else {
+                            Text("\(validation.originalRows) original / \(validation.variantRows) candidate rows · \(validation.comparedBytes) encoded bytes · sequential current-session observation").font(.caption)
+                        }
                         ForEach(validation.limitations, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                     }
                 }

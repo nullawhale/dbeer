@@ -9,7 +9,7 @@ import (
 )
 
 const duckDBPayloadWidenLimitation = "Widen one nullable BIGINT payload to DECIMAL(38,0) on a plain two-column table."
-const duckDBPayloadWidenRisk = "This rewrites the payload storage. BIGINT-only Grid editing becomes unavailable for the converted table."
+const duckDBPayloadWidenRisk = "This rewrites the payload storage."
 
 type duckDBPayloadWidenOwner struct{ *Session }
 

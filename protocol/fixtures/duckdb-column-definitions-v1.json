@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "capability": "duckdbColumnDefinitionsV1",
+  "table": "defined_rows",
+  "draft": {
+    "authoringVersion": 2,
+    "columns": [
+      {
+        "name": "id",
+        "type": {
+          "kind": "integer"
+        },
+        "nullable": false,
+        "default": {
+          "kind": "none"
+        }
+      },
+      {
+        "name": "qty",
+        "type": {
+          "kind": "integer"
+        },
+        "nullable": false,
+        "default": {
+          "kind": "numeric",
+          "value": "-4"
+        }
+      },
+      {
+        "name": "name",
+        "type": {
+          "kind": "text"
+        },
+        "nullable": false,
+        "default": {
+          "kind": "text",
+          "value": "O'Brien"
+        }
+      },
+      {
+        "name": "enabled",
+        "type": {
+          "kind": "boolean"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "boolean",
+          "value": "true"
+        }
+      },
+      {
+        "name": "amount",
+        "type": {
+          "kind": "numeric",
+          "precision": 10,
+          "scale": 4
+        },
+        "nullable": true,
+        "default": {
+          "kind": "numeric",
+          "value": "-34.1200"
+        }
+      },
+      {
+        "name": "when_seen",
+        "type": {
+          "kind": "duckdbTimestampNS"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "text",
+          "value": "1969-12-31 23:59:59.999999999"
+        }
+      },
+      {
+        "name": "recorded",
+        "type": {
+          "kind": "duckdbTimestamp"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "expression",
+          "value": "CURRENT_TIMESTAMP"
+        }
+      },
+      {
+        "name": "today",
+        "type": {
+          "kind": "duckdbDate"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "expression",
+          "value": "CURRENT_DATE"
+        }
+      },
+      {
+        "name": "missing",
+        "type": {
+          "kind": "text"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "null"
+        }
+      },
+      {
+        "name": "empty",
+        "type": {
+          "kind": "text"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "text",
+          "value": ""
+        }
+      },
+      {
+        "name": "label",
+        "type": {
+          "kind": "text"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "text",
+          "value": "NULL"
+        }
+      },
+      {
+        "name": "maximum",
+        "type": {
+          "kind": "duckdbUHugeInt"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "numeric",
+          "value": "340282366920938463463374607431768211455"
+        }
+      },
+      {
+        "name": "doubled",
+        "type": {
+          "kind": "integer"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "none"
+        },
+        "generated": {
+          "storage": "virtual",
+          "expression": "(\"qty\" * 2)"
+        }
+      },
+      {
+        "name": "uppercase",
+        "type": {
+          "kind": "text"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "none"
+        },
+        "generated": {
+          "storage": "virtual",
+          "expression": "upper(\"name\")"
+        }
+      },
+      {
+        "name": "duplicate",
+        "type": {
+          "kind": "text"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "none"
+        },
+        "generated": {
+          "storage": "virtual",
+          "expression": "\"name\""
+        }
+      },
+      {
+        "name": "uuid_value",
+        "type": {
+          "kind": "duckdbUUID"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "text",
+          "value": "ee4856e0-1efc-4479-aea7-3bb6af352ae9"
+        }
+      }
+    ],
+    "keys": [
+      {
+        "action": "add",
+        "kind": "primary",
+        "name": "PRIMARY",
+        "columns": [
+          "id"
+        ]
+      }
+    ]
+  }
+}

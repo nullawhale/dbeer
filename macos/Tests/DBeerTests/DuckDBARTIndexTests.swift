@@ -61,6 +61,63 @@ struct DuckDBARTIndexTests {
         _ = await client.shutdown()
     }
 
+    @Test func uniqueRequiresDistinctSourceExactWarningAndMatchingObservation() throws {
+        let fixture = try fixtures()
+        let scope = DuckDBStructureScope.artIndex
+        let regular = try #require(fixture.preview.structure?.draft)
+        var draft = regular
+        draft.indexes?[0].unique = true
+        var baseline = fixture.baseline
+        baseline.limitations = [DuckDBARTIndexAdmission.uniqueAvailable]
+        #expect(scope.admitsLoad(baseline) && scope.validDraft(draft, for: baseline))
+        #expect(scope.matchesPlan(fixture.plan, regular, baseline))
+        #expect(!scope.validDraft(draft, for: fixture.baseline))
+        var unknown = baseline
+        unknown.limitations.append("unknown")
+        #expect(!scope.admitsLoad(unknown) && !scope.validDraft(draft, for: unknown))
+        unknown.limitations = ["unknown"]
+        #expect(!scope.admitsLoad(unknown) && !scope.validDraft(regular, for: unknown))
+
+        var plan = fixture.plan
+        plan.sql[0] = plan.sql[0].replacingOccurrences(of: "CREATE INDEX", with: "CREATE UNIQUE INDEX")
+        #expect(!scope.matchesPlan(plan, draft, baseline))
+        plan.risks = [DuckDBARTIndexAdmission.uniqueRisk]
+        #expect(scope.matchesPlan(plan, draft, baseline))
+        #expect(!scope.matchesPlan(plan, regular, baseline) && !scope.matchesPlan(plan, draft, fixture.baseline))
+        var observed = try #require(fixture.outcome.observed)
+        observed.limitations = baseline.limitations
+        #expect(!scope.observes(observed, target: plan.target, draft: draft, original: baseline))
+        observed.indexes?[0].unique = true
+        #expect(scope.observes(observed, target: plan.target, draft: draft, original: baseline))
+        #expect(!scope.observes(observed, target: plan.target, draft: regular, original: baseline))
+        #expect(!scope.observes(observed, target: plan.target, draft: draft, original: fixture.baseline))
+        observed.limitations = fixture.baseline.limitations
+        #expect(!observed.valid)
+    }
+
+    @Test func uniqueRemovalRequiresMatchingDestructiveWarningAndReceipt() throws {
+        let url = repository.appendingPathComponent("protocol/fixtures/duckdb-reviewed-art-index-drop-v1.json")
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        let scope = DuckDBStructureScope.artIndexDrop
+        let draft = try #require(fixture.preview.structure?.draft)
+        var original = fixture.baseline
+        original.indexes?[0].unique = true
+        #expect(!scope.admitsLoad(original))
+        original.limitations = [DuckDBARTIndexAdmission.uniqueDropLimitation]
+        #expect(scope.admitsLoad(original) && !scope.matchesPlan(fixture.plan, draft, original))
+        var plan = fixture.plan
+        plan.risks = original.limitations
+        #expect(scope.matchesPlan(plan, draft, original))
+        plan.destructive = false
+        #expect(!scope.matchesPlan(plan, draft, original))
+        var observed = try #require(fixture.outcome.observed)
+        #expect(!scope.observes(observed, target: plan.target, draft: draft, original: original))
+        observed.limitations = original.limitations
+        #expect(scope.observes(observed, target: plan.target, draft: draft, original: original))
+        observed.duckDBCatalog = "different"
+        #expect(!scope.observes(observed, target: plan.target, draft: draft, original: original))
+    }
+
     @Test func removalFixtureBindsTheOriginalIndexAndTable() throws {
         let url = repository.appendingPathComponent("protocol/fixtures/duckdb-reviewed-art-index-drop-v1.json")
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
@@ -161,8 +218,18 @@ struct DuckDBARTIndexTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_REQUIRE_DUCKDB_ART_INDEX"] == "1"))
     func workspaceCreatesOnlyTheReviewedNativeIndex() async throws {
+        try await reviewNativeIndex(unique: false)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_UNIQUE_ART_INDEX_FILE"] != nil))
+    func workspaceCreatesAndRemovesUniqueOnlyAfterConfirmation() async throws {
+        try await reviewNativeIndex(unique: true)
+    }
+
+    private func reviewNativeIndex(unique: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
-        let original = URL(fileURLWithPath: try #require(environment["DBEER_TEST_DUCKDB_ART_INDEX_FILE"]))
+        let fixtureKey = unique ? "DBEER_TEST_DUCKDB_UNIQUE_ART_INDEX_FILE" : "DBEER_TEST_DUCKDB_ART_INDEX_FILE"
+        let original = URL(fileURLWithPath: try #require(environment[fixtureKey]))
         let originalBytes = try Data(contentsOf: original)
         let helper = URL(fileURLWithPath: try #require(environment["DBEER_TEST_HELPER"]))
         let directory = repository.appendingPathComponent("build/duckdb-art-workspace/" + UUID().uuidString)
@@ -197,13 +264,26 @@ struct DuckDBARTIndexTests {
             await workspace.openTableStructure(table, create: false, duckDBEdit: .artIndex)
             let editor = try #require(workspace.structureEditor)
             let baseline = try #require(editor.baseline, Comment(rawValue: editor.error ?? "No ART baseline"))
-            #expect(editor.isDuckDBARTIndex && !editor.canOpenDraft && !editor.canPreview && editor.duckDBARTIndexColumn == "payload")
+            #expect(editor.isDuckDBARTIndex && editor.canOpenDraft && !editor.canSaveDraft && !editor.canPreview && editor.duckDBARTIndexColumn == "payload")
+            #expect(editor.duckDBUniqueARTIndexAvailable == unique)
+            editor.setDuckDBARTIndexUnique(true)
+            #expect(!editor.canPreview)
             editor.setDuckDBARTIndexName("payload_idx")
+            #expect((editor.draft.indexes?.first?.unique == true) == unique)
+            if unique {
+                await editor.preparePreview()
+                #expect(editor.preview != nil)
+                editor.setDuckDBARTIndexUnique(false)
+                #expect(editor.preview == nil && editor.draft.indexes?.first?.name == "payload_idx")
+                editor.setDuckDBARTIndexUnique(true)
+            }
             await editor.preparePreview()
             let plan = try #require(editor.preview, Comment(rawValue: editor.error ?? "No ART preview"))
-            #expect(plan.sql == [#"CREATE INDEX "payload_idx" ON "owned art index"."main"."witness" USING ART ("payload");"#])
+            let prefix = unique ? "CREATE UNIQUE INDEX" : "CREATE INDEX"
+            #expect(plan.sql == [prefix + #" "payload_idx" ON "owned art index"."main"."witness" USING ART ("payload");"#])
             await editor.apply()
             #expect(decisions == 1 && editor.outcome == nil && editor.preview == plan)
+            if unique { #expect(latest?.generatedPreview?.contains(DuckDBARTIndexAdmission.uniqueRisk) == true) }
             let request = CatalogRequest(kind: "indexes", schema: "main", object: "witness", objectKind: "table")
             let untouched = try await workspace.catalog(request, profileID: profile.id)
             #expect(untouched.catalogRecords.isEmpty)
@@ -211,6 +291,7 @@ struct DuckDBARTIndexTests {
             await editor.apply()
             let outcome = try #require(editor.outcome, Comment(rawValue: editor.error ?? "No ART receipt"))
             #expect(decisions == 2 && outcome.state == "applied" && outcome.observed?.indexes?.map(\.name) == ["payload_idx"])
+            #expect(outcome.observed?.indexes?.first?.unique == unique)
             #expect(outcome.observed?.duckDBARTIndexTableIdentity == baseline.duckDBARTIndexTableIdentity)
             await editor.checkExecutionStatus()
             #expect(editor.outcome == outcome && editor.canCheckExecutionStatus && editor.error == nil)
@@ -222,7 +303,8 @@ struct DuckDBARTIndexTests {
             let sql = "SELECT id, payload FROM main.witness ORDER BY id"
             let document = workspace.newDocument(profileID: profile.id, text: sql)
             await workspace.run(document, sql: sql)
-            #expect(document.runtime?.result?.rows == [["-9223372036854775808", "7"], ["2", "7"], ["9223372036854775807", "-9"]])
+            let expectedRows: [[String?]] = [["-9223372036854775808", "7"], ["2", unique ? "8" : "7"], ["9223372036854775807", "-9"]]
+            #expect(document.runtime?.result?.rows == expectedRows)
             await workspace.closeTableStructure()
 
             #expect(workspace.canRemoveDuckDBARTIndex(table))
@@ -230,6 +312,7 @@ struct DuckDBARTIndexTests {
             await workspace.openTableStructure(table, create: false, duckDBEdit: .artIndexDrop)
             let removal = try #require(workspace.structureEditor)
             let indexed = try #require(removal.baseline, Comment(rawValue: removal.error ?? "No original index"))
+            #expect(indexed.indexes?.first?.unique == unique)
             #expect(removal.duckDBARTIndexToRemove == "payload_idx" && !removal.canPreview)
             removal.setDuckDBARTIndexRemoval(true)
             await removal.preparePreview()
@@ -238,6 +321,7 @@ struct DuckDBARTIndexTests {
             await removal.apply()
             #expect(decisions == 3 && removal.outcome == nil && removal.preview == drop)
             #expect(latest?.assessment.decision == "confirm" && latest?.assessment.operations.first?.kind == "destructive")
+            if unique { #expect(latest?.generatedPreview?.contains(DuckDBARTIndexAdmission.uniqueDropLimitation) == true) }
             let stillIndexed = try await workspace.catalog(request, profileID: profile.id)
             #expect(stillIndexed.catalogRecords.map { $0["name"] } == ["payload_idx"])
 
@@ -251,7 +335,7 @@ struct DuckDBARTIndexTests {
             let remaining = try await workspace.catalog(request, profileID: profile.id)
             #expect(remaining.catalogRecords.isEmpty && workspace.services[profile.id]?.sessionId == session)
             await workspace.run(document, sql: sql)
-            #expect(document.runtime?.result?.rows == [["-9223372036854775808", "7"], ["2", "7"], ["9223372036854775807", "-9"]])
+            #expect(document.runtime?.result?.rows == expectedRows)
             await workspace.closeTableStructure()
         } catch {
             await workspace.closeTableStructure()

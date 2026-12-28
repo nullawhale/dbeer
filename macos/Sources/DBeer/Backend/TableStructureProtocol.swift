@@ -129,12 +129,14 @@ struct StructureDraft: Codable, Equatable, Sendable {
     var mariaDBVarcharWiden = false
     var mariaDBTimestampHistoryAppend = false
     var mariaDBMixedRebuild = false
+    var duckDBSequence: DuckDBSequence? = nil
+    var duckDBEnum: DuckDBEnum? = nil
 }
 extension StructureDraft {
-    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory, mariaDBStoredAppend, mariaDBVarcharNarrowing, mariaDBDecimalNarrowing, mariaDBVarcharWiden, mariaDBMixedRebuild, mariaDBTimestampHistoryAppend }
+    private enum CodingKeys: String, CodingKey { case columns, changes, indexes, keys, allowDestructive, renameTable, authoringVersion, dropTable, backfills, columnOrder, reconstruct, mariaDBCreateEngine, mariaDBTimestampHistory, mariaDBStoredAppend, mariaDBVarcharNarrowing, mariaDBDecimalNarrowing, mariaDBVarcharWiden, mariaDBMixedRebuild, mariaDBTimestampHistoryAppend, duckDBSequence, duckDBEnum }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory", "mariaDBStoredAppend", "mariaDBVarcharNarrowing", "mariaDBDecimalNarrowing", "mariaDBVarcharWiden", "mariaDBMixedRebuild", "mariaDBTimestampHistoryAppend"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["columns", "changes", "indexes", "keys", "allowDestructive", "renameTable", "authoringVersion", "dropTable", "backfills", "columnOrder", "reconstruct", "mariaDBCreateEngine", "mariaDBTimestampHistory", "mariaDBStoredAppend", "mariaDBVarcharNarrowing", "mariaDBDecimalNarrowing", "mariaDBVarcharWiden", "mariaDBMixedRebuild", "mariaDBTimestampHistoryAppend", "duckDBSequence", "duckDBEnum"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         columns = try c.decode([StructureColumn].self, forKey: .columns)
         if c.contains(.changes), try c.decodeNil(forKey: .changes) { throw BackendTransportError(.invalidMessage) }
@@ -149,6 +151,14 @@ extension StructureDraft {
         renameTable = try c.decodeIfPresent(String.self, forKey: .renameTable)
         if c.contains(.authoringVersion), try c.decodeNil(forKey: .authoringVersion) { throw BackendTransportError(.invalidMessage) }
         authoringVersion = try c.decodeIfPresent(Int.self, forKey: .authoringVersion)
+        if c.contains(.duckDBEnum) {
+            guard authoringVersion == 2, !c.contains(.duckDBSequence) else { throw BackendTransportError(.invalidMessage) }
+            duckDBEnum = try c.decode(DuckDBEnum.self, forKey: .duckDBEnum)
+        }
+        if c.contains(.duckDBSequence) {
+            guard authoringVersion == 2 else { throw BackendTransportError(.invalidMessage) }
+            duckDBSequence = try c.decode(DuckDBSequence.self, forKey: .duckDBSequence)
+        }
         if c.contains(.dropTable), try c.decodeNil(forKey: .dropTable) { throw BackendTransportError(.invalidMessage) }
         dropTable = try c.decodeIfPresent(Bool.self, forKey: .dropTable) ?? false
         for key in [CodingKeys.backfills, .columnOrder, .reconstruct] {
@@ -211,6 +221,7 @@ struct StructureObservedColumn: Codable, Equatable, Sendable {
     var defaultExpression: String?
     var editableType: StructureDataType?
     var canModify: Bool?
+    var duckDBGeneratedExpression: String? = nil
     var unsigned: Bool? = nil
     var charset: String? = nil
     var collation: StructureTypeReference? = nil
@@ -225,16 +236,20 @@ struct StructureObservedColumn: Codable, Equatable, Sendable {
     var mariaDBVarcharNarrowingAvailable: Bool? = nil
 }
 extension StructureObservedColumn {
-    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, unsigned, charset, collation, mariaDBVirtualExpression, mariaDBAutoIncrementRemovalDefinition, mariaDBAutoIncrementEnableDefinition, mariaDBCollation, mariaDBIntegerNarrowingDefinition, mariaDBCharset, mariaDBVarcharWidenCollation, mariaDBVarcharNarrowingAvailable, mariaDBDecimalNarrowingAvailable }
+    private enum CodingKeys: String, CodingKey { case name, nativeType, nullable, defaultExpression, editableType, canModify, duckDBGeneratedExpression, unsigned, charset, collation, mariaDBVirtualExpression, mariaDBAutoIncrementRemovalDefinition, mariaDBAutoIncrementEnableDefinition, mariaDBCollation, mariaDBIntegerNarrowingDefinition, mariaDBCharset, mariaDBVarcharWidenCollation, mariaDBVarcharNarrowingAvailable, mariaDBDecimalNarrowingAvailable }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "unsigned", "charset", "collation", "mariaDBVirtualExpression", "mariaDBAutoIncrementRemovalDefinition", "mariaDBAutoIncrementEnableDefinition", "mariaDBCollation", "mariaDBIntegerNarrowingDefinition", "mariaDBCharset", "mariaDBVarcharWidenCollation", "mariaDBVarcharNarrowingAvailable", "mariaDBDecimalNarrowingAvailable"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["name", "nativeType", "nullable", "defaultExpression", "editableType", "canModify", "duckDBGeneratedExpression", "unsigned", "charset", "collation", "mariaDBVirtualExpression", "mariaDBAutoIncrementRemovalDefinition", "mariaDBAutoIncrementEnableDefinition", "mariaDBCollation", "mariaDBIntegerNarrowingDefinition", "mariaDBCharset", "mariaDBVarcharWidenCollation", "mariaDBVarcharNarrowingAvailable", "mariaDBDecimalNarrowingAvailable"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         nativeType = try c.decode(String.self, forKey: .nativeType)
         nullable = try c.decode(Bool.self, forKey: .nullable)
         if c.contains(.defaultExpression), try c.decodeNil(forKey: .defaultExpression) { throw BackendTransportError(.invalidMessage) }
         defaultExpression = try c.decodeIfPresent(String.self, forKey: .defaultExpression)
+        if c.contains(.duckDBGeneratedExpression), try c.decodeNil(forKey: .duckDBGeneratedExpression) {
+            throw BackendTransportError(.invalidMessage)
+        }
+        duckDBGeneratedExpression = try c.decodeIfPresent(String.self, forKey: .duckDBGeneratedExpression)
         if c.contains(.editableType), try c.decodeNil(forKey: .editableType) { throw BackendTransportError(.invalidMessage) }
         editableType = try c.decodeIfPresent(StructureDataType.self, forKey: .editableType)
         if c.contains(.canModify), try c.decodeNil(forKey: .canModify) { throw BackendTransportError(.invalidMessage) }
@@ -285,6 +300,52 @@ extension StructureObservedColumn {
     }
 }
 
+struct DuckDBReconstructionView: Codable, Equatable, Sendable {
+    let name: String
+    let table: String
+    let columns: [String]
+    let definitionDigest: String
+}
+
+extension DuckDBReconstructionView {
+    private enum CodingKeys: String, CodingKey { case name, table, columns, definitionDigest }
+    init(from decoder: any Decoder) throws {
+        let all = try decoder.container(keyedBy: StructureCodingKey.self)
+        guard Set(all.allKeys.map(\.stringValue)) == ["name", "table", "columns", "definitionDigest"] else {
+            throw BackendTransportError(.invalidMessage)
+        }
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        name = try fields.decode(String.self, forKey: .name)
+        table = try fields.decode(String.self, forKey: .table)
+        columns = try fields.decode([String].self, forKey: .columns)
+        definitionDigest = try fields.decode(String.self, forKey: .definitionDigest)
+    }
+}
+
+struct DuckDBTableComments: Codable, Equatable, Sendable {
+    let table: String?
+    let columns: [String?]
+
+    func valid(columnCount: Int) -> Bool {
+        guard columns.count == columnCount else { return false }
+        let texts = (columns + [table]).compactMap { $0 }
+        return !texts.isEmpty && texts.allSatisfy { $0.utf8.count <= 4_096 && !$0.utf8.contains(0) }
+    }
+}
+
+extension DuckDBTableComments {
+    private enum CodingKeys: String, CodingKey { case table, columns }
+    init(from decoder: any Decoder) throws {
+        let all = try decoder.container(keyedBy: StructureCodingKey.self)
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["table", "columns"]) else {
+            throw BackendTransportError(.invalidMessage)
+        }
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        table = fields.contains(.table) ? try fields.decode(String.self, forKey: .table) : nil
+        columns = try fields.decode([String?].self, forKey: .columns)
+    }
+}
+
 struct StructureBaseline: Codable, Equatable, Sendable {
     var id: String
     var target: StructureTarget
@@ -297,8 +358,14 @@ struct StructureBaseline: Codable, Equatable, Sendable {
     var dependencyProof: Bool?
     var duckDBCatalog: String? = nil
     var duckDBARTIndexTableIdentity: String? = nil
+    var duckDBARTContentDigest: String? = nil
     var duckDBPayloadWidenTableIdentity: String? = nil
     var duckDBColumnAppendTableIdentity: String? = nil
+    var duckDBColumnRenameTableIdentity: String? = nil
+    var duckDBReconstructionTableIdentity: String? = nil
+    var duckDBEnum: DuckDBEnum? = nil
+    var duckDBComments: DuckDBTableComments? = nil
+    var duckDBViews: [DuckDBReconstructionView]? = nil
     var advanced: StructureAdvancedKindSupport? = nil
     var mariaDBNumericRebuildAvailable: Bool? = nil
     var mariaDBMixedRebuildAvailable: Bool? = nil
@@ -306,10 +373,10 @@ struct StructureBaseline: Codable, Equatable, Sendable {
     var mariaDBTimestampHistoryAppendAvailable: Bool? = nil
 }
 extension StructureBaseline {
-    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, duckDBCatalog, duckDBARTIndexTableIdentity, duckDBPayloadWidenTableIdentity, duckDBColumnAppendTableIdentity, advanced, mariaDBNumericRebuildAvailable, mariaDBMixedRebuildAvailable, mariaDBTimestampHistory, mariaDBTimestampHistoryAppendAvailable }
+    private enum CodingKeys: String, CodingKey { case id, target, engine, fingerprint, columns, limitations, keys, indexes, dependencyProof, duckDBCatalog, duckDBARTIndexTableIdentity, duckDBARTContentDigest, duckDBPayloadWidenTableIdentity, duckDBColumnAppendTableIdentity, duckDBColumnRenameTableIdentity, duckDBReconstructionTableIdentity, duckDBEnum, duckDBComments, duckDBViews, advanced, mariaDBNumericRebuildAvailable, mariaDBMixedRebuildAvailable, mariaDBTimestampHistory, mariaDBTimestampHistoryAppendAvailable }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "duckDBCatalog", "duckDBARTIndexTableIdentity", "duckDBPayloadWidenTableIdentity", "duckDBColumnAppendTableIdentity", "advanced", "mariaDBNumericRebuildAvailable", "mariaDBMixedRebuildAvailable", "mariaDBTimestampHistory", "mariaDBTimestampHistoryAppendAvailable"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["id", "target", "engine", "fingerprint", "columns", "limitations", "keys", "indexes", "dependencyProof", "duckDBCatalog", "duckDBARTIndexTableIdentity", "duckDBARTContentDigest", "duckDBPayloadWidenTableIdentity", "duckDBColumnAppendTableIdentity", "duckDBColumnRenameTableIdentity", "duckDBReconstructionTableIdentity", "duckDBEnum", "duckDBComments", "duckDBViews", "advanced", "mariaDBNumericRebuildAvailable", "mariaDBMixedRebuildAvailable", "mariaDBTimestampHistory", "mariaDBTimestampHistoryAppendAvailable"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         target = try c.decode(StructureTarget.self, forKey: .target)
@@ -324,9 +391,15 @@ extension StructureBaseline {
         if c.contains(.dependencyProof), try c.decodeNil(forKey: .dependencyProof) { throw BackendTransportError(.invalidMessage) }
         dependencyProof = try c.decodeIfPresent(Bool.self, forKey: .dependencyProof)
         if c.contains(.duckDBCatalog) { duckDBCatalog = try c.decode(String.self, forKey: .duckDBCatalog) }
+        if c.contains(.duckDBARTContentDigest) { duckDBARTContentDigest = try c.decode(String.self, forKey: .duckDBARTContentDigest) }
         if c.contains(.duckDBARTIndexTableIdentity) { duckDBARTIndexTableIdentity = try c.decode(String.self, forKey: .duckDBARTIndexTableIdentity) }
         if c.contains(.duckDBPayloadWidenTableIdentity) { duckDBPayloadWidenTableIdentity = try c.decode(String.self, forKey: .duckDBPayloadWidenTableIdentity) }
         if c.contains(.duckDBColumnAppendTableIdentity) { duckDBColumnAppendTableIdentity = try c.decode(String.self, forKey: .duckDBColumnAppendTableIdentity) }
+        if c.contains(.duckDBColumnRenameTableIdentity) { duckDBColumnRenameTableIdentity = try c.decode(String.self, forKey: .duckDBColumnRenameTableIdentity) }
+        if c.contains(.duckDBViews) { duckDBViews = try c.decode([DuckDBReconstructionView].self, forKey: .duckDBViews) }
+        if c.contains(.duckDBEnum) { duckDBEnum = try c.decode(DuckDBEnum.self, forKey: .duckDBEnum) }
+        if c.contains(.duckDBComments) { duckDBComments = try c.decode(DuckDBTableComments.self, forKey: .duckDBComments) }
+        if c.contains(.duckDBReconstructionTableIdentity) { duckDBReconstructionTableIdentity = try c.decode(String.self, forKey: .duckDBReconstructionTableIdentity) }
         if c.contains(.advanced), try c.decodeNil(forKey: .advanced) { throw BackendTransportError(.invalidMessage) }
         advanced = try c.decodeIfPresent(StructureAdvancedKindSupport.self, forKey: .advanced)
         if c.contains(.mariaDBTimestampHistoryAppendAvailable) {
@@ -411,6 +484,9 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var validation: StructureApply? = nil
     var migration: StructureMigrationRequest? = nil
     var physical: StructurePhysicalRequest? = nil
+    var duckDBReconstructionChecks: Bool? = nil
+    var observeDuckDBViews: Bool? = nil
+    var observeDuckDBARTContent: Bool? = nil
     var observeMariaDBSignedness: Bool? = nil
     var observeMariaDBVirtualExpression: Bool? = nil
     var observeMariaDBAutoIncrementRemoval: Bool? = nil
@@ -429,10 +505,10 @@ struct StructureRequest: Codable, Equatable, Sendable {
     var observeMariaDBTimestampHistoryAppend: Bool? = nil
 }
 extension StructureRequest {
-    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing, observeMariaDBCharset, observeMariaDBVarcharWiden, observeMariaDBVarcharNarrowing, observeMariaDBDecimalNarrowing, observeMariaDBMixedRebuild, reconcileMariaDBTimestampHistory, observeMariaDBTimestampHistoryAppend }
+    private enum CodingKeys: String, CodingKey { case target, baselineId, draft, apply, validation, migration, physical, duckDBReconstructionChecks, observeDuckDBViews, observeDuckDBARTContent, observeMariaDBSignedness, observeMariaDBVirtualExpression, observeMariaDBAutoIncrementRemoval, observeMariaDBAutoIncrementEnable, observeMariaDBCollation, observeMariaDBNumericRebuild, mariaDBCreateEngine, observeMariaDBNativeStorageAppend, observeMariaDBIntegerNarrowing, observeMariaDBCharset, observeMariaDBVarcharWiden, observeMariaDBVarcharNarrowing, observeMariaDBDecimalNarrowing, observeMariaDBMixedRebuild, reconcileMariaDBTimestampHistory, observeMariaDBTimestampHistoryAppend }
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: StructureCodingKey.self)
-        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBDecimalNarrowing", "observeMariaDBMixedRebuild", "reconcileMariaDBTimestampHistory", "observeMariaDBTimestampHistoryAppend"]) else { throw BackendTransportError(.invalidMessage) }
+        guard Set(all.allKeys.map(\.stringValue)).isSubset(of: ["target", "baselineId", "draft", "apply", "validation", "migration", "physical", "duckDBReconstructionChecks", "observeDuckDBViews", "observeDuckDBARTContent", "observeMariaDBSignedness", "observeMariaDBVirtualExpression", "observeMariaDBAutoIncrementRemoval", "observeMariaDBAutoIncrementEnable", "observeMariaDBCollation", "observeMariaDBNumericRebuild", "mariaDBCreateEngine", "observeMariaDBNativeStorageAppend", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBDecimalNarrowing", "observeMariaDBMixedRebuild", "reconcileMariaDBTimestampHistory", "observeMariaDBTimestampHistoryAppend"]) else { throw BackendTransportError(.invalidMessage) }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if c.contains(.target), try c.decodeNil(forKey: .target) { throw BackendTransportError(.invalidMessage) }
         target = try c.decodeIfPresent(StructureTarget.self, forKey: .target)
@@ -451,6 +527,18 @@ extension StructureRequest {
         if c.contains(.observeMariaDBSignedness) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBSignedness) else { throw BackendTransportError(.invalidMessage) }
             observeMariaDBSignedness = true
+        }
+        if c.contains(.duckDBReconstructionChecks) {
+            guard try c.decode(Bool.self, forKey: .duckDBReconstructionChecks) else { throw BackendTransportError(.invalidMessage) }
+            duckDBReconstructionChecks = true
+        }
+        if c.contains(.observeDuckDBViews) {
+            guard try c.decode(Bool.self, forKey: .observeDuckDBViews) else { throw BackendTransportError(.invalidMessage) }
+            observeDuckDBViews = true
+        }
+        if c.contains(.observeDuckDBARTContent) {
+            guard try c.decode(Bool.self, forKey: .observeDuckDBARTContent) else { throw BackendTransportError(.invalidMessage) }
+            observeDuckDBARTContent = true
         }
         if c.contains(.observeMariaDBVirtualExpression) {
             guard try c.decode(Bool.self, forKey: .observeMariaDBVirtualExpression) else { throw BackendTransportError(.invalidMessage) }
@@ -763,6 +851,9 @@ extension StructureDataType {
     var valid: Bool {
         if kind == "reference" { return reference?.valid == true && (length ?? 0) == 0 && (precision ?? 0) == 0 && (scale ?? 0) == 0 }
         guard reference == nil else { return false }
+        if DuckDBAppendColumnType.extendedKind(kind) {
+            return (length ?? 0) == 0 && (precision ?? 0) == 0 && (scale ?? 0) == 0
+        }
         return switch kind {
         case "integer", "bigint", "boolean", "text", "real", "blob", "any", "sqliteNumeric": (length ?? 0) == 0 && (precision ?? 0) == 0 && (scale ?? 0) == 0
         case "varchar": (1...16_383).contains(length ?? 0) && (precision ?? 0) == 0 && (scale ?? 0) == 0
@@ -801,6 +892,8 @@ extension StructureKeyEdit {
 extension StructureDraft {
     var destructive: Bool { hasReconstructionIntent || requiresDestructiveAuthoring || (indexes ?? []).contains { $0.action != "add" } || (keys ?? []).contains { $0.action != "add" } }
     var valid: Bool {
+        if duckDBEnum != nil { return DuckDBEnumCreate.validIntent(self) }
+        if duckDBSequence != nil { return DuckDBSequenceCreate.validIntent(self) }
         let changes = changes ?? []; let indexes = indexes ?? []; let keys = keys ?? []
         guard (authoringVersion == nil || authoringVersion == 2 || authoringVersion == 3 || authoringVersion == 4 || authoringVersion == 5), !requiresAuthoringV2 || (authoringVersion ?? 0) >= 2, !requiresIndexAuthoring || (authoringVersion ?? 0) >= 3, !requiresDestructiveAuthoring || (authoringVersion ?? 0) >= 4, reconstructionIntentValid, !dropTable || columns.isEmpty && changes.isEmpty && indexes.isEmpty && keys.isEmpty && renameTable == nil, columns.count <= 128, changes.count + indexes.count + keys.count <= 64,
               columns.count + changes.count + indexes.count + keys.count > 0 || renameTable != nil || dropTable || hasReconstructionIntent,
@@ -827,6 +920,19 @@ extension StructureRequest {
         ["structure.load", "structure.apply", "structure.status"].contains(type)
     }
     func valid(for type: String) -> Bool {
+        if let duckDBReconstructionChecks {
+            guard duckDBReconstructionChecks, type == "structure.preview", let draft,
+                  DuckDBReconstructionAdmission.canCheck(draft),
+                  self == .init(baselineId: baselineId, draft: draft, duckDBReconstructionChecks: true) else { return false }
+        }
+        if let observeDuckDBViews {
+            guard observeDuckDBViews, type == "structure.load", let target, DuckDBColumnAppendAdmission.target(target),
+                  self == .init(target: target, observeDuckDBViews: true) else { return false }
+        }
+        if let observeDuckDBARTContent {
+            guard observeDuckDBARTContent, type == "structure.load", let target, DuckDBARTIndexAdmission.target(target),
+                  self == .init(target: target, observeDuckDBARTContent: true) else { return false }
+        }
         if let observeMariaDBMixedRebuild, !observeMariaDBMixedRebuild || type != "structure.load" || target?.create != false ||
             target?.reconcile == true || mariaDBCreateEngine != nil { return false }
         if let observeMariaDBVarcharNarrowing, !observeMariaDBVarcharNarrowing || type != "structure.load" || target?.create != false ||
@@ -874,13 +980,27 @@ extension StructureBaseline {
     var requiresIndexAuthoring: Bool { (indexes ?? []).contains { $0.definition != nil } }
     static func digest(_ s: String) -> Bool { s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
     var valid: Bool {
+        if let duckDBARTContentDigest {
+            guard engine == "duckdb", columns.count > 2, Self.digest(duckDBARTContentDigest),
+                  DuckDBARTIndexAdmission.validBaselineShape(self) else { return false }
+        }
+        guard DuckDBReconstructionAdmission.validViews(self) else { return false }
+        guard duckDBEnum == nil || engine == "duckdb" && DuckDBEnumCreate.validBaseline(self) else { return false }
+        guard duckDBComments == nil || engine == "duckdb" && duckDBReconstructionTableIdentity != nil else { return false }
         let validEngineShape: Bool
-        if engine == "duckdb" {
-            validEngineShape = DuckDBStructureCreateAdmission.validBaselineShape(self) ||
+        if engine == "duckdb", duckDBReconstructionTableIdentity != nil {
+            validEngineShape = DuckDBReconstructionAdmission.validBaselineShape(self) || DuckDBTableActions.validBaseline(self)
+        } else if engine == "duckdb", duckDBColumnRenameTableIdentity != nil {
+            validEngineShape = DuckDBColumnRenameAdmission.validBaselineShape(self)
+        } else if engine == "duckdb" {
+            validEngineShape = DuckDBStructureCreateAdmission.validBaselineShape(self) || DuckDBSequenceCreate.validBaseline(self) ||
+                DuckDBEnumCreate.validBaseline(self) ||
                 DuckDBARTIndexAdmission.validBaselineShape(self) || DuckDBARTIndexAdmission.validBaselineShape(self, removing: true) ||
                 DuckDBPayloadWidenAdmission.validBaselineShape(self) || DuckDBColumnAppendAdmission.validBaselineShape(self)
         } else {
-            validEngineShape = duckDBCatalog == nil && duckDBARTIndexTableIdentity == nil && duckDBPayloadWidenTableIdentity == nil && duckDBColumnAppendTableIdentity == nil &&
+            validEngineShape = columns.allSatisfy { $0.duckDBGeneratedExpression == nil } &&
+                duckDBCatalog == nil && duckDBARTIndexTableIdentity == nil && duckDBPayloadWidenTableIdentity == nil &&
+                duckDBColumnAppendTableIdentity == nil && duckDBColumnRenameTableIdentity == nil && duckDBReconstructionTableIdentity == nil &&
                 ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine)
         }
         return (advanced?.valid(engine: engine) ?? true) && BackendMessage.validID(id) && target.valid && target.reconcile != true &&
@@ -1027,7 +1147,7 @@ extension StructureDraft {
     var minimumAuthoringVersion: Int? { hasReconstructionIntent ? 5 : hasDestructiveIntent ? 4 : (requiresIndexAuthoring || mariaDBTimestampHistory) ? 3 : requiresAuthoringV2 ? 2 : nil }
     var requiresIndexAuthoring: Bool { (indexes ?? []).contains { $0.definition != nil } }
     var requiresAuthoringV2: Bool {
-        mariaDBVarcharWiden || mariaDBTimestampHistoryAppend || mariaDBCreateEngine != nil || !(backfills ?? []).isEmpty || renameTable != nil || columns.contains { $0.type.reference != nil || $0.generated != nil || $0.identity != nil || $0.default.kind == "expression" } ||
+        duckDBEnum != nil || duckDBSequence != nil || mariaDBVarcharWiden || mariaDBTimestampHistoryAppend || mariaDBCreateEngine != nil || !(backfills ?? []).isEmpty || renameTable != nil || columns.contains { $0.type.reference != nil || $0.generated != nil || $0.identity != nil || $0.default.kind == "expression" } ||
         (changes ?? []).contains { $0.renameTo != nil || $0.generated != nil || $0.identity != nil || $0.type?.reference != nil || $0.default?.kind == "expression" }
     }
 }
@@ -1158,6 +1278,8 @@ extension StructureDraft {
         try c.encodeIfPresent(allowDestructive, forKey: .allowDestructive)
         try c.encodeIfPresent(renameTable, forKey: .renameTable)
         try c.encodeIfPresent(authoringVersion, forKey: .authoringVersion)
+        try c.encodeIfPresent(duckDBSequence, forKey: .duckDBSequence)
+        try c.encodeIfPresent(duckDBEnum, forKey: .duckDBEnum)
         if dropTable { try c.encode(true, forKey: .dropTable) }
         try c.encodeIfPresent(backfills, forKey: .backfills)
         try c.encodeIfPresent(columnOrder, forKey: .columnOrder)
@@ -1462,14 +1584,16 @@ extension StructurePlan {
     }
 }
 
-// Generic intent syntax admits MariaDB's native precision; the owning engine
-// retains its narrower bound before a typed preview can be requested.
+// Apply the owning engine's scale limit before requesting a typed preview.
 extension StructureDraft {
     func valid(for engine: DatabaseEngine?) -> Bool {
-        valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory && !mariaDBTimestampHistoryAppend && !mariaDBStoredAppend && !mariaDBVarcharWiden && !mariaDBVarcharNarrowing && !mariaDBDecimalNarrowing && !mariaDBMixedRebuild || engine == .mariadb)
+        if (duckDBSequence != nil || duckDBEnum != nil) && engine != .duckdb { return false }
+        if engine != .duckdb, columns.contains(where: { DuckDBAppendColumnType.extendedKind($0.type.kind) }) ||
+            (changes ?? []).contains(where: { DuckDBAppendColumnType.extendedKind($0.type?.kind ?? "") }) { return false }
+        return valid && numericScalePermitted(for: engine) && (mariaDBCreateEngine == nil && !mariaDBTimestampHistory && !mariaDBTimestampHistoryAppend && !mariaDBStoredAppend && !mariaDBVarcharWiden && !mariaDBVarcharNarrowing && !mariaDBDecimalNarrowing && !mariaDBMixedRebuild || engine == .mariadb)
     }
     func numericScalePermitted(for engine: DatabaseEngine?) -> Bool {
-        let maximum = engine == .mariadb ? 38 : 30
+        let maximum = engine == .mariadb || engine == .duckdb ? 38 : 30
         return columns.allSatisfy { ($0.type.scale ?? 0) <= maximum } &&
             (changes ?? []).allSatisfy { ($0.type?.scale ?? 0) <= maximum }
     }

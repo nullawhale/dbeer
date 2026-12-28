@@ -111,4 +111,76 @@ struct DuckDBFreshSampleTests {
             throw error
         }
     }
+
+    @Test func profileRepresentationKeysAreExactAndSampleOnly() {
+        let exact = DuckDBCatalogAdmission.sampleCapabilities.union(DuckDBCatalogAdmission.capabilities).union([
+            "browseFilterTreeV1", DuckDBCatalogAdmission.exactCapability, DuckDBCatalogAdmission.sortCapability
+        ])
+        let enabled = exact.union([DuckDBProfileRepresentations.capability])
+        for (type, kind, value, altered) in [
+            ("FLOAT", "float32", "80000000", "-0"),
+            ("DOUBLE", "float64", "7ff8000000000032", "7ff80000"),
+            ("BIT", "native", "00010", "20"),
+            ("INTERVAL", "native", "-1 months 2 days 3 microseconds", "0 months 2147483648 days 3 microseconds"),
+            ("TIME WITH TIME ZONE", "native", "12:34:56.123456+05:45:39", "12:34:56.123456+05:45:00"),
+            ("TIME WITH TIME ZONE", "native", "24:00:00+00", "24:00:00-00"),
+            ("TIMESTAMP WITH TIME ZONE", "native", "2024-02-29 12:34:56.123456+00", "2024-02-29 12:34:56.123456+02"),
+            ("TIMESTAMPTZ_NS", "native", "1969-12-31 23:59:59.999999999+00", "1969-12-31 23:59:59.9999999999+00")
+        ] {
+            let column = ResultColumn(index: 0, name: "value", engine: .duckdb, nativeType: type)
+            #expect(DuckDBCatalogAdmission.sampleValueKind(column, extended: true) == nil)
+            #expect(DuckDBProfileRepresentations.sampleKind(column, capabilities: exact) == nil)
+            #expect(DuckDBProfileRepresentations.sampleKind(column, capabilities: enabled) == kind)
+            var cell = NativeValue(kind: kind, value: value, engine: "duckdb", nativeType: type)
+            #expect(DuckDBProfileRepresentations.valid(cell, column: column, kind: kind))
+            cell.value = altered
+            #expect(!DuckDBProfileRepresentations.valid(cell, column: column, kind: kind))
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DBEER_TEST_DUCKDB_PROFILE_REPRESENTATIONS_FILE"] != nil))
+    @MainActor
+    func signedWorkspaceKeepsExactFrequencyKeysWithoutNumericConversion() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let helper = URL(fileURLWithPath: try #require(env["DBEER_TEST_HELPER"]))
+        let seed = URL(fileURLWithPath: try #require(env["DBEER_TEST_DUCKDB_PROFILE_REPRESENTATIONS_FILE"]))
+        let directory = seed.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("profile representations.duckdb")
+        try FileManager.default.copyItem(at: seed, to: file)
+        let original = try Data(contentsOf: file)
+        let settings = ConnectionSettings(host: "", port: 0, database: "", user: "", password: "", sslMode: "disable",
+            engine: .duckdb, policy: .init(readOnly: true), duckdb: .init(path: file.path))
+        let workspace = ApplicationWorkspace(connectionStore: MemoryConnectionLibraryStore(), credentialStore: MemoryConnectionCredentialStore(),
+            documentStore: MemorySQLDocumentStore(), automaticallyWatchFiles: false, helperFactory: { BackendClient(executableURL: helper) })
+        await workspace.start()
+        do {
+            try #require(await workspace.library.saveConnection(name: "Profile representations", settings: settings))
+            let profile = try #require(workspace.library.savedConnections.first)
+            await workspace.connectProfile(profile.id)
+            let node = CatalogNode(profileID: profile.id, name: "sample_repr", kind: .object,
+                schema: "main", object: "sample_repr", objectKind: "table")
+            let document = try #require(await workspace.openData(node))
+            let grid = try #require(document.grid)
+            let originalSession = try #require(document.runtime?.sessionId)
+            let query = try #require(document.tableResult?.queryId)
+            for name in ["f", "d", "b", "span", "clock", "instant", "nanos"] {
+                let column = try #require(grid.columns.first(where: { $0.name == name }))
+                let sample = try workspace.makeGridProfileServer(document: document, grid: grid, column: column)
+                await sample.capture()
+                let result = try #require(sample.report, Comment(rawValue: sample.notice ?? "No exact sample"))
+                let summary = try #require(result.columns.first)
+                #expect(!result.scope.partial && result.rowCount == 3 && result.nullCount == 1 && summary.distinctCount == 3)
+                #expect(summary.sum == nil && summary.average == nil && summary.minimum == nil && summary.maximum == nil)
+                #expect(document.tableResult?.queryId == query && document.runtime?.sessionId == originalSession)
+                await sample.close()
+            }
+            await workspace.shutdown()
+            #expect(try Data(contentsOf: file) == original)
+        } catch {
+            await workspace.shutdown()
+            throw error
+        }
+    }
 }

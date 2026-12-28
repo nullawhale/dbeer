@@ -260,7 +260,7 @@ final class IncomingRelationshipDiscoveryModel: ObservableObject {
         self.reader = reader
     }
 
-    func discover(includeOutgoing: Bool = false, duckDBSourceQueryId: String? = nil) async {
+    func discover(includeOutgoing: Bool = false, duckDBSourceQueryId: String? = nil, exactDuckDBKeys: Bool = false) async {
         guard !isBusy else { return }
         isBusy = true
         complete = false
@@ -274,7 +274,7 @@ final class IncomingRelationshipDiscoveryModel: ObservableObject {
         do {
             try reader.begin()
             if let duckDBSourceQueryId {
-                try await discoverDuckDB(sourceQueryId: duckDBSourceQueryId)
+                try await discoverDuckDB(sourceQueryId: duckDBSourceQueryId, exact: exactDuckDBKeys)
                 return
             }
             var sources: [ERTableID] = []
@@ -340,8 +340,9 @@ final class IncomingRelationshipDiscoveryModel: ObservableObject {
         catch { notice = "Incoming relationship discovery is unavailable. Check the target table and metadata permissions." }
     }
 
-    private func discoverDuckDB(sourceQueryId: String) async throws {
-        let request = CatalogRequest(kind: DuckDBIncomingRelationsAdmission.kind, schema: target.schema, object: target.name,
+    private func discoverDuckDB(sourceQueryId: String, exact: Bool) async throws {
+        let kind = exact ? DuckDBIncomingRelationsAdmission.exactKind : DuckDBIncomingRelationsAdmission.kind
+        let request = CatalogRequest(kind: kind, schema: target.schema, object: target.name,
                                      objectKind: "table", duckDBIncomingSourceQueryId: sourceQueryId)
         let reply = try await reader.read(request)
         relationships = try DuckDBIncomingRelationsAdmission.relationships(reply, request: request, target: target)

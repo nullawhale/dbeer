@@ -237,6 +237,9 @@ enum GridDataProfiler {
         guard column.typeIdentity?.hasPrefix("unresolved:") != true else { return nil }
         if let sqlite { return sqlite.type == "integer" ? sqlite.value : nil }
         guard value.kind == .text, let text = value.value else { return nil }
+        if column.engine == .duckdb, DuckDBSearchPredicates.kind(column.nativeType) == "integer" {
+            return DuckDBSearchPredicates.canonical(text, as: column.nativeType)
+        }
         if column.engine == .postgresql { return [20, 21, 23, 26, 1700].contains(column.typeOid) ? text : nil }
         let type = column.nativeType.lowercased().split(separator: "(").first.map(String.init) ?? ""
         let exact = ["integer", "int", "int2", "int4", "int8", "smallint", "bigint", "tinyint", "mediumint",

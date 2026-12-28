@@ -30,6 +30,21 @@ struct CatalogMetadataProtocolTests {
         }
         for reply in fixture.responses { try reply.validate() }
     }
+
+    @Test func batchAndPageSelectorsUseTheSameByteIdentity() throws {
+        let composed = CatalogRequest(kind: "columns", schema: "main", object: "café", objectKind: "view")
+        var decomposed = composed
+        decomposed.object = "cafe\u{301}"
+        #expect(CatalogMetadataPageRequest(selectors: [composed, decomposed]).valid(for: "catalog.batch"))
+        var alias = composed
+        alias.identity = ""
+        #expect(!CatalogMetadataPageRequest(selectors: [composed, alias]).valid(for: "catalog.batch"))
+        var page = try #require(fixture().responses[0].catalogMetadata?.collections.first)
+        page.selector = composed
+        var accumulator = CatalogMetadataAccumulator()
+        #expect(throws: BackendTransportError.self) { try accumulator.append(page, selector: decomposed) }
+        try accumulator.append(page, selector: alias)
+    }
     @Test func accumulatorPreservesRowsAndRejectsChangedObservationAndCursorCycles() throws {
         var page = try #require(fixture().responses[0].catalogMetadata?.collections.first)
         page.observedAt = "2026-11-05T12:00:00.123456789Z"

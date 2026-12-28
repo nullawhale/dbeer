@@ -22,7 +22,7 @@ const parquetWorkerHardGrace = 2 * time.Second
 
 func hasParquetWorkerMode(args []string) bool {
 	for _, argument := range args {
-		if strings.HasPrefix(argument, "--duckdb-parquet-preview") {
+		if strings.HasPrefix(argument, "--duckdb-parquet-preview") || strings.HasPrefix(argument, "--duckdb-parquet-import") {
 			return true
 		}
 	}
@@ -35,6 +35,14 @@ func runParquetWorkerCLI(input io.Reader, output io.Writer) error {
 	ctx, cancel := context.WithTimeout(interrupted, parquetWorkerTimeout)
 	defer cancel()
 	return runParquetWorker(ctx, input, output, os.TempDir(), duckdb.PreviewParquet)
+}
+
+func runParquetImportWorkerCLI(input io.Reader, output io.Writer) error {
+	interrupted, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(interrupted, parquetWorkerTimeout)
+	defer cancel()
+	return duckdb.RunParquetImportWorker(ctx, input, output)
 }
 
 type parquetWorkerPreview func(context.Context, protocol.DuckDBParquetPreviewRequest, string) (protocol.DuckDBParquetPreviewResult, error)

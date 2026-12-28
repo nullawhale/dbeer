@@ -25,10 +25,11 @@ type MigrationDraft struct {
 	Repairs []MigrationRepair `json:"repairs"`
 }
 type MigrationObject struct {
-	ID     string   `json:"id"`
-	Target Target   `json:"target"`
-	Draft  Draft    `json:"draft"`
-	After  []string `json:"after"`
+	ID                  string   `json:"id"`
+	Target              Target   `json:"target"`
+	Draft               Draft    `json:"draft"`
+	After               []string `json:"after"`
+	DuckDBAppendColumns []Column `json:"duckDBAppendColumns,omitempty"`
 }
 type MigrationRepair struct {
 	ID          string   `json:"id"`
@@ -44,6 +45,9 @@ func (d MigrationDraft) Valid() bool {
 	}
 	ids, targets, repairs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, o := range d.Objects {
+		if o.DuckDBAppendColumns != nil && !validDuckDBMigrationColumns(o) {
+			return false
+		}
 		if !ID(o.ID) || ids[o.ID] || !o.Target.Valid() || o.Target.Reconcile || o.Draft.MariaDBVarcharWiden || o.Draft.MariaDBVarcharNarrowing || o.Draft.MariaDBDecimalNarrowing || o.Draft.MariaDBMixedRebuild || o.Draft.MariaDBTimestampHistoryAppend || !o.Draft.Valid() || len(o.After) > 16 || targets[migrationTarget(o.Target)] {
 			return false
 		}
@@ -81,11 +85,15 @@ func (d MigrationDraft) Valid() bool {
 }
 
 type MigrationRequest struct {
-	Draft *MigrationDraft `json:"draft,omitempty"`
-	Apply *Apply          `json:"apply,omitempty"`
+	DuckDBInspection *DuckDBInspection `json:"duckDBInspection,omitempty"`
+	Draft            *MigrationDraft   `json:"draft,omitempty"`
+	Apply            *Apply            `json:"apply,omitempty"`
 }
 
 func (r MigrationRequest) Valid(command string) bool {
+	if r.DuckDBInspection != nil {
+		return command == "structure.migration.reconcile" && r.Draft == nil && r.Apply == nil && r.DuckDBInspection.Valid()
+	}
 	switch command {
 	case "structure.migration.preview":
 		return r.Draft != nil && r.Draft.Valid() && r.Apply == nil
@@ -118,18 +126,19 @@ type MigrationStep struct {
 	Atomic       bool                   `json:"atomic"`
 }
 type MigrationPlan struct {
-	DuckDBAtomicCreate bool            `json:"duckDBAtomicCreate,omitempty"`
-	ID                 string          `json:"id"`
-	Digest             string          `json:"digest"`
-	Engine             string          `json:"engine"`
-	Draft              MigrationDraft  `json:"draft"`
-	Baselines          []Baseline      `json:"baselines"`
-	Steps              []MigrationStep `json:"steps"`
-	Risks              []string        `json:"risks"`
-	Destructive        bool            `json:"destructive"`
-	created            time.Time
-	prepared           []Plan
-	initial            map[string]Baseline
+	DuckDBAtomicCreate       bool            `json:"duckDBAtomicCreate,omitempty"`
+	DuckDBAtomicCreateAppend bool            `json:"duckDBAtomicCreateAppend,omitempty"`
+	ID                       string          `json:"id"`
+	Digest                   string          `json:"digest"`
+	Engine                   string          `json:"engine"`
+	Draft                    MigrationDraft  `json:"draft"`
+	Baselines                []Baseline      `json:"baselines"`
+	Steps                    []MigrationStep `json:"steps"`
+	Risks                    []string        `json:"risks"`
+	Destructive              bool            `json:"destructive"`
+	created                  time.Time
+	prepared                 []Plan
+	initial                  map[string]Baseline
 }
 type MigrationObservation struct {
 	Target         Target `json:"target"`
@@ -144,12 +153,13 @@ type MigrationStepOutcome struct {
 	Observed   []MigrationObservation `json:"observed,omitempty"`
 }
 type MigrationOutcome struct {
-	DuckDBAtomicCreate     bool                   `json:"duckDBAtomicCreate,omitempty"`
-	PlanID                 string                 `json:"planId"`
-	ExecutionID            string                 `json:"executionId"`
-	State                  string                 `json:"state"`
-	Steps                  []MigrationStepOutcome `json:"steps"`
-	ReconciliationRequired bool                   `json:"reconciliationRequired"`
+	DuckDBAtomicCreate       bool                   `json:"duckDBAtomicCreate,omitempty"`
+	DuckDBAtomicCreateAppend bool                   `json:"duckDBAtomicCreateAppend,omitempty"`
+	PlanID                   string                 `json:"planId"`
+	ExecutionID              string                 `json:"executionId"`
+	State                    string                 `json:"state"`
+	Steps                    []MigrationStepOutcome `json:"steps"`
+	ReconciliationRequired   bool                   `json:"reconciliationRequired"`
 }
 type MigrationExport struct {
 	Version int            `json:"version"`
@@ -157,11 +167,12 @@ type MigrationExport struct {
 	SQL     string         `json:"sql"`
 }
 type MigrationReply struct {
-	Plan     *MigrationPlan    `json:"plan,omitempty"`
-	Draft    *MigrationDraft   `json:"draft,omitempty"`
-	Outcome  *MigrationOutcome `json:"outcome,omitempty"`
-	Observed []Baseline        `json:"observed,omitempty"`
-	Export   *MigrationExport  `json:"export,omitempty"`
+	DuckDBInspection *DuckDBInspectionResult `json:"duckDBInspection,omitempty"`
+	Plan             *MigrationPlan          `json:"plan,omitempty"`
+	Draft            *MigrationDraft         `json:"draft,omitempty"`
+	Outcome          *MigrationOutcome       `json:"outcome,omitempty"`
+	Observed         []Baseline              `json:"observed,omitempty"`
+	Export           *MigrationExport        `json:"export,omitempty"`
 }
 type MigrationAdapter interface {
 	Adapter
@@ -495,7 +506,7 @@ func (s *MigrationStore) Preview(ctx context.Context, a MigrationAdapter, d Migr
 	if s.reconcile {
 		return s.Status(), errors.New("Reconcile retained execution evidence before preparing another migration. Failed and unstarted intent is never replayed.")
 	}
-	if !d.Valid() {
+	if !d.Valid() || slices.ContainsFunc(d.Objects, func(object MigrationObject) bool { return object.DuckDBAppendColumns != nil }) {
 		return MigrationReply{}, ErrInvalid
 	}
 	raw, _ := json.Marshal(d)

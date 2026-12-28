@@ -3,17 +3,28 @@ import Foundation
 enum DuckDBIncomingRelationsAdmission {
     static let capability = "duckdbIncomingRelationsV1"
     static let kind = "duckdbIncomingRelations"
+    static let exactKind = "duckdbExactIncomingRelations"
+    static let exactCapability = "duckdbExactIncomingRelationsV1"
+
+    static func includes(_ candidate: String) -> Bool { candidate == kind || candidate == exactKind }
+
+    static func supportsExact(_ capabilities: Set<String>) -> Bool {
+        capabilities.contains(exactCapability) && ownerCapabilities.isSubset(of: capabilities) &&
+            DuckDBCatalogAdmission.supportsExact(capabilities)
+    }
     static let ownerCapabilities: Set<String> = DuckDBCatalogAdmission.capabilities.union([
         capability, "duckdbReadOnlyV1", "serverReadOnly", "browseFilterTreeV1", NativeValue.capability
     ])
     private static let fields = ["sourceSchema", "sourceTable", "name", "targetSchema", "targetTable", "sourceColumn", "targetColumn", "position"]
 
     static func admits(_ request: CatalogRequest) -> Bool {
-        request.kind == kind && request.schema.map(ERTableID.validName) == true && request.object.map(ERTableID.validName) == true &&
+        includes(request.kind) && request.schema.map(ERTableID.validName) == true && request.object.map(ERTableID.validName) == true &&
             request.objectKind == "table" && request.duckDBIncomingSourceQueryId.map({ BackendMessage.validID($0) && !$0.contains("\0") }) == true &&
             request.identity == nil && request.search == nil && request.page == nil && request.cursor == nil &&
             request.sort == nil && request.filters == nil && request.filterExpression == nil &&
-            request.typeChange == nil && request.relationshipScope == nil && request.duckDBProfileSample == nil
+            request.typeChange == nil && request.relationshipScope == nil && request.duckDBProfileSample == nil &&
+            request.duckDBSearchSourceQueryId == nil && request.duckDBForeignKeyPickerSourceQueryId == nil &&
+            request.duckDBForeignKeyPickerType == nil && request.duckDBForeignKeyPickerLabel == nil
     }
 
     static func validReply(_ reply: BackendMessage, request: CatalogRequest) -> Bool {

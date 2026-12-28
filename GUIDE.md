@@ -36,26 +36,38 @@ binary values, original JSON text, ordered maps, lists, fixed arrays, structs an
 unions within its decoding limits. Dates and times retain their native precision,
 including nanosecond timestamps and temporal infinity. Zoned timestamps display
 in UTC. Times with a stored offset retain it, including offset seconds.
-Ordinary read-only SQL captures up to four top-level ENUM columns with at most
-128 labels per column and 512 UTF-8 bytes per label. Use an explicit VARCHAR
-cast in parameterized queries, table Browse, exports or nested results.
+Ordinary read-only SQL captures up to four ENUM fields, including fields
+inside lists, arrays, structs, unions and maps. Each field can have up to
+128 labels of at most 512 UTF-8 bytes each. The same limits apply when the
+query uses typed parameters. For an unsupported result, select the fields
+you need or explicitly cast the value to a supported representation.
+
+On an ordinary read-only tab, named inputs also support signed 8-, 16-
+and 32-bit integers, unsigned and 128-bit values, and exact decimals with
+up to 38 digits. Use an explicit UTC offset for zoned times and timestamps.
+An interval keeps its months, days and microseconds separate. The same
+typed values can be used for Estimate and Analyze. Select individual
+queries in a script to review each read and its own parameter values.
 The grid retains up to 1,000 rows within its result
 size limits. DuckDB runs with read-only
 file access, external data reads and extension loading disabled, and no disk
 spill. The preview accepts single read statements. Ordinary read-only tabs
-can bind typed named parameters for text, BIGINT, DECIMAL, Boolean, date,
-timestamp and SQL NULL. The parameter form is `:name`. The
+can bind typed named parameters for text, signed and unsigned integers
+including HUGEINT and UHUGEINT, DECIMAL, Boolean, dates, times, timestamps
+at supported precisions, UUID, BLOB and SQL NULL. Enter BLOB bytes as Base64, including an
+empty value for a zero-length BLOB. The parameter form is `:name`. The
 catalog lists persistent tables and views in the selected database's root schemas.
 Inspect a relation to see column metadata, keys and its definition. The data
 grid displays up to 200 rows per page. Tables with an eligible primary key can
 open additional pages. Views and keyless tables display their first page.
 Use the grid filters on an ordinary read-only table to combine supported
-conditions with AND or OR. The filters support null checks, exact BIGINT and
-DECIMAL comparisons, literal text matching, BLOB equality and UUID equality.
-On a read-only table with a primary key, choose up to eight stored integer,
-DECIMAL or text columns to sort. Apply sorting and filters together. DuckDB
-orders text by UTF-8 bytes, puts NULL values last and uses the primary key
-to resolve ties across pages.
+conditions with AND or OR. Supported predicates include NULL checks,
+exact integer and DECIMAL comparisons, Boolean and temporal values, literal
+text matching and BLOB and UUID equality. Choose up to eight supported sort
+columns. DBeer orders text by UTF-8 bytes, places NULL last and uses the
+primary key to break ties. Eligible reads continue from the last key on the
+same connection. A new search or changed order starts a fresh page sequence.
+A full page can be followed by an empty page.
 Follow a declared foreign key from a loaded row to open matching rows on the
 same table tab and connection. Use **Incoming Relations** on a loaded primary
 key row to find eligible tables that reference it. Matching rows use the
@@ -71,41 +83,56 @@ Open **ER Diagram** from a connected DuckDB schema or table to build a diagram
 from declared foreign keys. The table picker searches the selected schema.
 Each source is bound to its saved local file and must be confirmed after a
 profile change.
-On a connected DuckDB profile with **Allow Reviewed Changes**, ER schema
-observation checks the selected tables through read-only snapshots on the
-original file. When a selected table changes, the diagram marks its metadata
-stale. Use **Build** to read the new definition.
+Use relationship discovery to add neighbors or inspect the wider schema.
+ER observation checks selected tables and their incoming relationships on
+the original connected file in either access mode. If an observed table
+changes, the diagram marks its metadata stale. Use **Build** to refresh it.
 
 In a read-only DuckDB diagram, select an eligible declared key or confirmed
 Local Link between tables in the same file. Choose **Open JOIN SQL** to draft
 a SELECT with the exact table, column and catalog names. DBeer checks the
 current key columns on the original connection. The new SQL tab waits for
-you to run the draft.
+you to run the draft. The SQL editor can also suggest joins for eligible
+declared or confirmed same-file relationships. A link between selected
+profiles supports navigation between files. It does not attach another
+database to the SQL tab.
 
 Use **Explain** on an ordinary read-only DuckDB query to see its estimated
 plan, including queries with supported typed parameters. **Analyze** asks for
 confirmation before running the query with the reviewed values on that same
 tab. Its elapsed time and accumulated operator time are separate measurements.
+For an executed operator on a fully consumed read, the tree and graph
+compare total output rows with the estimated cardinality. A scan can read
+more rows than it returns. DBeer excludes scanned rows from the ratio and
+leaves it out when a limit, join or unknown execution scope makes the two
+counts hard to compare.
+
+In **Flame**, switch between operator time, output rows, rows scanned and
+estimated cardinality. The three highest measured operator times below the
+root link to the corresponding nodes. Parallel work can exceed elapsed time.
 When DuckDB completes a query without returning an operator profile, **Raw
 Plan** shows the native response and DBeer leaves the timing fields empty.
-The **DuckDB Raw Plan** menu offers native Text and DOT for Estimate or
-Analyze. DBeer displays and saves the selected format as plain text.
+The **DuckDB Raw Plan** menu offers native Text, DOT, HTML, Mermaid and YAML
+for Estimate or Analyze. DBeer displays and saves each format as plain text.
 
-For a direct, parameterless `INSERT INTO`, `UPDATE` or `DELETE FROM`, open
+For a direct `INSERT INTO`, `UPDATE` or `DELETE FROM`, open
 **Explain on Working Copy** or **Analyze on Working Copy** from the Query menu
-on the connected read-only SQL tab. Review the exact statement. DBeer copies
+on the connected read-only SQL tab. Review the exact statement and any typed parameters. DBeer copies
 the selected file and its WAL to a private temporary copy. Analyze executes
 the statement there, then rolls back and removes the copy. The operation
 allows up to 256 MiB for the file and WAL and runs with a 30-second deadline.
 Saved plans identify the statement as working-copy evidence.
-The same commands accept a single parameterless INSERT CTE of the form
+The same commands accept eligible single data-changing CTEs with a
+RETURNING result. One supported shape is
 `WITH name AS (INSERT INTO main.table_name VALUES (...) RETURNING *) SELECT * FROM name`.
 
 On an ordinary read-only DuckDB SQL tab, use **Run to File** to save every
 row from one query as CSV, JSON or Parquet. Choose a new local path with the
 corresponding extension. For Parquet, use an unparameterized query with up to
-64 distinctly named BIGINT, DECIMAL, BLOB or VARCHAR columns. The Parquet
-limit is 100,000 rows or 64 MiB of typed values.
+64 distinctly named columns. Supported types include Boolean, standard
+signed and unsigned integer widths through 64 bits, DECIMAL, FLOAT, DOUBLE,
+VARCHAR, BLOB, UUID, DATE, TIME, TIMESTAMP, TIMESTAMP_NS and TIMESTAMP WITH
+TIME ZONE. The Parquet limit is 100,000 rows or 64 MiB of typed values.
 The result grid still shows its bounded preview. DBeer publishes the file
 after the query and export finish successfully. If the destination is occupied
 or changes before publication, choose a different path and run again.
@@ -117,59 +144,198 @@ original file intact. Use **Stop** to cancel the preview.
 
 To edit eligible DuckDB rows, enable **Allow Reviewed Changes** on the local
 profile. Disconnect other profiles and tabs on that file if changing its access
-mode. The grid can update the nullable value in a table with exactly two BIGINT
-columns and a single BIGINT primary key. Insert Row takes an explicit primary
-key and a nullable value, and Delete Selected keeps the original row as proof.
-Preview and Apply preserve the file and table binding and verify the original
-values from up to 32 pending rows in one native transaction. SQL tabs still run
-reads. Read-only profiles retain the native catalog, backup and MCP workflows.
+mode. Eligible tables have an immutable primary key of one or more columns
+and at most 16 columns. Supported types include signed and unsigned integers
+through 128 bits, BOOLEAN, VARCHAR, BLOB, DECIMAL, UUID, DATE, TIME, TIME_NS,
+and unzoned TIMESTAMP at second, millisecond, microsecond or nanosecond
+precision. Tables containing only primary key columns support insert and delete.
 
-On a connected profile with **Allow Reviewed Changes**, use **Create Table**
-under the `main` schema to review a two-column BIGINT table. Choose a name
-and a primary-key column. The other column accepts NULL. The dedicated
-operation previews the exact SQL and verifies the new table inside its native
-transaction before committing. DBeer retains the result on the original
-operation owner.
+Use **Insert Row** to supply key values and set the other fields. A declared
+default, SQL NULL, the text `NULL` and an empty value have distinct meanings.
+BLOB cells accept Base64. DBeer omits generated columns when inserting rows
+and refreshes the calculated values after commit. Eligible tables in `main`
+can have verified defaults, generated columns, simple ART indexes, unique
+keys and foreign keys. Unrecognized expressions, triggers, collations and
+unsupported constraints can prevent editing.
 
-On the `main` schema of an opted-in DuckDB file, use **Compose Migration**
-to review two new tables with the same BIGINT column shape. Apply sends both
-CREATE statements in one native transaction. The execution report retains the
-whole group and its available observations. Use the catalog to inspect current
-tables after an uncertain outcome.
+**Preview** and **Apply** check the file, table definition and original values
+for up to 32 pending rows and 1 MiB of values. A stale original or a rejected
+constraint cancels the transaction. An uncertain commit requires an independent
+check before further editing. The SQL tabs still run reads.
+
+Use **Choose Related Record** on a cell with an eligible foreign key.
+Search by an exact key value or select a stored text column such as a name.
+Text search is case-sensitive and treats the percent sign and underscore
+literally. Turn on **Exact Match** to require the complete text. Select a row
+to stage all columns of its key together, then review the pending change.
+
+On a connected profile with **Allow Reviewed Changes**, open **Create Table**
+under `main`. Define up to 16 columns. Choose **Allow NULL** separately for
+each non-key column. The primary key is optional. A table without a primary
+key can contain duplicate rows and is read-only in the grid. Set the key
+order explicitly for composite keys. **Add unique key** and **Add foreign
+key** accept ordered lists of columns. A reference must match the complete
+primary or unique key of a different table in `main`, in the same order and
+with matching native types. For a default, choose SQL NULL, a typed constant
+or a supported date or timestamp function. A generated column can copy an
+ordinary column of the same type, change the case of text, or apply a supported
+integer operation. Preview shows the complete SQL. Apply checks the
+new table and its constraints in a native transaction.
+
+Use **Save Draft** in the structure editor to keep a typed intent for this
+file. Open the draft in the same operation on the same table. **Load Structure** checks
+the current file and table definition before you can review a new plan.
+A draft cannot authorize a change. It contains neither connection credentials
+nor a copy of the database. Treat literal values in drafts as private.
+
+On the `main` schema, use **Compose Migration** to review two to eight SQL
+statements. Start each table with CREATE or add a nullable column to an
+eligible existing table. Each entry can include further nullable columns.
+The limit applies to all statements together. Under **Prerequisites and
+definition**, select the changes that must finish before the current one.
+If a referenced table is new, select its CREATE entry as a prerequisite.
+A prerequisite alone orders the work. Define a foreign key separately to
+enforce the relationship. Preview takes the first ready entry in list order
+and rejects cycles, missing prerequisites and mismatched keys. Changing
+the plan requires a new preview and confirmation. Apply runs the group in
+one transaction. Check the execution report and inspect the current tables
+after an uncertain outcome. Reopen the execution report to inspect the
+current definitions after reconnecting. This inspection retains the original
+receipt, even when the new definitions match the plan. Avoid replaying an
+unconfirmed migration.
+
+To generate consecutive values, choose **Create Table with Sequence…**.
+Choose a new sequence name in `main` starting with a lowercase letter.
+Use up to 63 lowercase letters, digits or underscores. Select a BIGINT
+column without another default. Review the sequence and the table together.
+The sequence starts at 1 and advances by 1. DBeer creates the pair in one
+transaction and checks both definitions.
+
+Use **Rename or Drop Table…** for a supported table. Review the existing
+definition, row count and any listed indexes. Update external queries after
+a rename. A drop permanently removes the data and the table's indexes.
+DBeer refuses unexpected dependencies and rechecks the table and every
+row in the transaction before changing it.
+
+Use **Rebuild Table** from the catalog or a bound ER card to rebuild an
+eligible `main` table. **Rebuild this table** offers **Change column order**.
+**Edit columns** lets you review several renames, additions, nullability
+changes, numeric conversions and removals together. Renaming a column
+updates its local key references. A key column must be removed from its
+constraints before you can drop it or convert its type. Dropping a column
+permanently deletes its values. A new NOT NULL requirement fails if an
+existing row contains NULL.
+
+Rebuild accepts up to 16 supported scalar columns, 16 unique or foreign
+keys in addition to the optional primary key, 1,000 rows and an 8 MiB
+proof. DBeer checks every row before applying a change, including the
+multiplicity of duplicates. It compares the staging table and the final
+table to the approved projection. It retains table and column comments,
+supported defaults, virtual columns and eligible ART indexes. A column
+rename also updates supported generated expressions and index keys.
+Removing an indexed column requires reviewing the index separately.
+**Preserved view projections** lists the simple views that DBeer can
+verify without executing their SQL. Each view must select named columns
+from one physical table in `main`. Aliases are allowed. A reorder can keep
+the view intact if every source column keeps its name, type, definition
+and original identity. Change or remove the view separately before changing
+one of those columns. Wildcards, joins, filters, computed projections,
+incoming references and unrecognized dependencies can prevent a rebuild.
+
+When a preview includes **Validate Data…**, review the generated read-only
+checks and run them separately before applying. They count numeric overflow
+or rounding, NULL values in newly required columns, values a drop would
+discard, rows in duplicate key groups and complete references with missing
+parents. Validation is optional. It leaves the plan intact. Apply still asks
+for approval and rechecks the table and constraints.
+
+Choose **Change an existing key** to replace or remove one constraint.
+Other keys remain in effect. Adding or replacing a primary key requires
+non-nullable columns. Removing it preserves their NOT NULL requirements.
+Use **Add a foreign key** in the editor or **Add Foreign Key** from the ER
+card to define a relationship. A duplicate value in a new unique key or an
+orphaned reference rolls back the transaction.
+
+Enable **Add a required column** to fill a new scalar column. Choose a constant
+or an existing column of the same type under **Fill from**. When copying a
+column, enter a fallback for SQL NULL. DBeer generates a typed `COALESCE`
+expression and checks each result. Empty text and an empty BLOB are valid
+values. Later inserts must supply the new column explicitly.
+
+Under **Edit columns**, choose **Change numeric type** to convert a non-key
+INTEGER, BIGINT or DECIMAL column to another of these types. Check the target precision and
+scale in Preview. A conversion can permanently round stored values. Apply
+evaluates the reviewed cast on the original rows inside the transaction
+and checks both the staged and final rows. Overflow rolls back the rebuild.
+Reload open grids after the table identity changes. For an uncertain result,
+retain the report and inspect the current table before retrying.
 
 Use **Create ART Index** on an eligible `main` table in an opted-in DuckDB
-file. The table has a BIGINT primary key, one other NOT NULL BIGINT column,
-and up to 1,000 rows. The action previews a nonunique index on the value
-column and verifies the original table and its rows after commit. Use
-**Remove ART Index** when the table has one eligible nonunique ART index.
-DBeer reviews the exact DROP INDEX and verifies that the index has gone
-from the original table after commit.
+file. Select the input columns in key order. Eligible scalar tables support
+up to 16 indexes. Choose **Require unique values** to reject duplicates.
+Supported computed keys use LOWER, UPPER, TRIM, LENGTH or YEAR on a matching
+column. Preview the expression and review how it treats existing and future
+values. Use **Remove ART Index** to remove a selected index. Removing a unique
+index allows future duplicates. DBeer checks the table, its rows and the exact
+index before applying the change.
 
-Use **Append Nullable BIGINT Column…** on an eligible dependency-free
-two-column BIGINT table in an opted-in DuckDB profile. Review the exact column
-name and then confirm Apply. The transaction preserves the original rows and
-leaves the new column NULL for each existing row.
+Use **Append Column…** from the catalog or a current, bound ER table card in an
+opted-in DuckDB profile. Eligible tables have a BIGINT primary key, one nullable
+BIGINT value column, no dependencies, and up to 1,000 rows. Choose a supported scalar type and review the exact statement before
+Apply. The transaction preserves the original rows and leaves the new column
+NULL for each existing row. An ER card refreshes after the new definition is
+confirmed on its original connection. Append and Widen require a database
+with no triggers.
+
+Use **Rename Payload Column…** from the catalog or a current, bound ER card
+to rename the nullable BIGINT value column on an eligible plain two-column
+table in `main`. Review the exact name and statement before Apply. DBeer
+checks the original table and retained row values inside the transaction.
 
 Use **Widen BIGINT to DECIMAL** on an eligible table in an opted-in DuckDB
 file. The table has a BIGINT primary key, one nullable BIGINT value column,
 and up to 1,000 rows. Preview the conversion to DECIMAL(38,0) and review it
 before Apply. DBeer verifies the original table and exact row values after
-commit. The converted table opens read-only in the grid.
+commit. The converted table can be edited through the typed grid when its
+current structure qualifies.
 
 Compare the schema of two ordinary read-only DuckDB profiles in **Schema
-Comparison**. Supported numeric, Boolean, uncollated VARCHAR and BLOB columns
-and their primary and unique keys are compared in native ordinal order. The report shows incomplete evidence
-when definitions such as custom types or richer properties cannot be normalized.
-Use **Export Schema Bundle** on a read-only DuckDB profile to save supported
-table definitions and their typed metadata for version control. In **Schema
-Comparison**, select an unchanged export as the source and a read-only profile
-as the target to check for drift. The comparison is informational.
+Comparison**. Supported columns include numeric types, BOOLEAN, uncollated
+VARCHAR, BLOB, BIT, UUID, INTERVAL and native date and time types. The
+comparison preserves time precision, time zone type and column order in
+primary, unique and same-schema foreign keys. DBeer also compares and exports
+ordinary and unique ART indexes on named columns, including key order and
+index comments. Supported `main` objects also include ENUM definitions,
+sequences and simple views. Unsupported expressions, extra options, tags and
+custom types can make the report partial.
 
-Use **Compare Table Data** with two distinct read-only DuckDB files to compare
-tables with a single BIGINT primary key. The report supports BIGINT, DECIMAL,
-VARCHAR, BLOB and NULL. The files and their WAL must still match the metadata
-read before starting the comparison. A table with more rows than the read limit
-produces a partial capture. DuckDB data comparisons produce reports only.
+Use **Export Schema Bundle** on a read-only DuckDB profile to save supported
+definitions and typed metadata for version control. Exported child tables
+record their referenced tables as manifest dependencies. In **Schema
+Comparison**, compare a compatible export or a live source with a read-only
+target. Review the proposed CREATE statements for eligible missing objects.
+A migration document carries typed intent. Reopen it against the destination
+and request a fresh preview and approval before any write.
+
+Use **Compare Table Data** with two distinct DuckDB files. Map complete primary
+keys in their declared order. The files and their WAL must still match the
+metadata read before the comparison. A table with more rows than the read
+limit produces a partial capture.
+
+To synchronize eligible tables, use a read-only source and enable **Allow
+Reviewed Changes** on the target. Both tables must have the same columns,
+types and primary key. Use **Review Target Changes…** on a complete comparison
+and review the exact inserts, updates and deletions. The operation supports
+up to 16 columns, 32 changes and 1 MiB of values. DBeer checks both files
+again before applying the target transaction. A partial comparison cannot
+authorize changes. After an uncertain result, compare the files again before
+deciding whether further changes are needed.
+
+On a managed file with committed changes in the write-ahead log, use **Review
+Checkpoint…** to see how much data is pending. Close other connections to
+this file and finish any current operation. Apply only after reviewing the
+file and log. A checkpoint writes changes into the main database file and
+does not create a backup.
 
 On a connected DuckDB profile, use **Backup Database** to save a standalone
 database file at a new path. Close other tabs or profiles connected to that
@@ -181,33 +347,72 @@ inspect the destination before retrying.
 
 Use **Export Logical Backup** to save an eligible DuckDB database as a new
 folder containing Parquet files, portable schema and load scripts, and a typed
-manifest. The preview supports up to eight ordinary `main` tables with a
-single BIGINT primary key, up to 16 BIGINT, DECIMAL, VARCHAR or BLOB columns
-per table, and up to 10,000 rows within the aggregate capture limit. DBeer
-verifies a private import against the original schema and exact row values
-before publishing the folder. Sources with views, user types, secondary
-indexes, comments, or unverified definitions are refused. Close other tabs or
-profiles connected to the source file before exporting.
+manifest. Export supports up to eight ordinary `main` tables, 16 columns
+per table and 10,000 rows across the database. Use lowercase ASCII names
+of up to 63 characters starting with a letter and containing only letters,
+digits and underscores for tables, columns and indexes. Supported types
+include signed and unsigned integers through 64 bits, BOOLEAN, DECIMAL,
+VARCHAR, BLOB, UUID, DATE, TIME, TIMESTAMP and TIMESTAMP_NS.
+
+DBeer preserves ordered primary keys. For tables without a primary key it
+checks the exact values and number of copies of each row. Each table can have
+up to 16 additional UNIQUE or FOREIGN KEY constraints and 16 ordinary or
+unique ART indexes on named columns. Table, column and index comments are
+preserved. Foreign keys must reference a complete primary or unique key in
+the same order, with matching types. DBeer loads parent tables first and
+keeps the manifest sorted by table name.
+
+Manifest v4 adds FLOAT, DOUBLE, TIMESTAMP WITH TIME ZONE and ordered
+ENUM dictionaries. It also supports simple projections from one table,
+sequences with their next value, typed defaults and virtual columns derived
+from an ordinary column. Examples include an uppercase copy of a text
+column and integer arithmetic with a constant. Each package can include up
+to 16 sequences, 16 named ENUM types with up to 32 labels each and 16 views.
+The helper still reads and writes v1 through v3 when the older format
+describes the entire database.
+
+Before publishing a folder, DBeer verifies a private import against the
+original schema and exact row values. Self-references, cycles, expression
+indexes, triggers and definitions outside the supported forms prevent
+export. Close other tabs or profiles connected to the source file first.
+For a database outside these limits, use **Backup Database** to retain its
+native objects.
 
 Choose **Restore DuckDB Logical Backup** from the Connections menu to restore
 one of those folders to a new database file. Review the manifest and table
 row counts before choosing the new path. DBeer uses verified Parquet files
-and typed table definitions from the manifest. The resulting file can be
-selected for a profile later.
+and typed definitions from the manifest. It regenerates the restore commands
+and never runs SQL supplied in the folder. Select the resulting file when
+you create a profile.
 
 Use **Copy Table to Connection** on an ordinary read-only DuckDB profile to
 copy a persistent table to a new PostgreSQL, MySQL, or MariaDB table. The
-reviewed transfer supports BIGINT, DECIMAL, BLOB, VARCHAR and SQL NULL within
-the destination's type limits. Preview freezes the reviewed values. Review
-the destination column mappings and omissions before applying.
+reviewed transfer supports integers, exact decimals, Boolean, binary and
+text values, dates and supported timestamps within destination limits.
+Smaller integers can widen to BIGINT. UBIGINT maps to DECIMAL(20,0).
+HUGEINT and UHUGEINT need DECIMAL(39,0). UUID, TIME, TIME_NS and
+TIMESTAMP_NS travel as text to preserve their values. SQL NULL stays
+distinct from an empty string. Preview freezes the reviewed values.
+Check the destination column mappings and omissions before applying.
 
 With **Allow Reviewed Changes** enabled, use **Create Table from CSV** on a
 DuckDB profile or choose that profile as the destination for a server-table
 copy. Disconnect other sessions and use a checkpointed local file. The new
-table goes in `main` and can contain up to 16 mapped BIGINT, DECIMAL, VARCHAR
-or BLOB columns. Preview stages up to 10,000 rows and 8 MiB of mapped values.
+table goes in `main` and can contain up to 16 mapped columns. Depending
+on the source, choose signed or unsigned integers through 128 bits, exact
+decimals, text, binary values, UUID, dates, times or timestamps. Review the
+timestamp precision and any time zone before applying. PostgreSQL Boolean
+values map automatically. For
+CSV or MySQL and MariaDB integer flags, choose the Boolean mapping explicitly
+and review the values. Preview stages up to 10,000 rows and 8 MiB of mapped values.
 Apply creates the table and checks its exact rows within one native
 transaction.
+
+Choose **Parquet file** in the transfer window to import a selected local
+file. For eligible CSV, Parquet and server sources, choose **Append to
+existing** and enter the destination table in `main`. Use **Read Columns**
+and map every destination column. Preview checks the source, target definition
+and existing rows. A key conflict cancels the entire append.
 
 You can also share a DuckDB profile with a connected MCP client. DBeer limits
 the grant to the approved file and allows single read-only SQL queries and
@@ -667,6 +872,12 @@ the same [source-row editing rules](#sql-result-source-rows-and-editing): a comp
 verified single-table projection and an idle source session. Aliases and shuffled
 result columns retain their verified source-column mappings.
 
+On an opted-in DuckDB profile, select a declared relationship on an eligible
+`main` table. The picker reads through the original managed table tab. For
+a composite relationship, choose a referenced key column to search. Enter an
+exact value of its native type. Selecting a record stages all the mapped key
+parts together. Use Preview and Apply to write the row.
+
 Choose a search column and descriptive **Display Columns**. Text searches can
 match part of a value; **Exact Match** supports exact text, numbers, UUIDs and
 Base64 binary keys. For SQLite exact searches, explicitly choose Text, Integer,
@@ -700,14 +911,15 @@ INTEGER, REAL or BLOB storage. The separate **Contains text** mode searches
 declared textual columns. Unsupported types and denied reads remain visible in
 the column report.
 
-DuckDB searches stored signed integers, DECIMAL, VARCHAR, BLOB and UUID
-columns. Each numeric operand must fit the column's native precision and
-scale. Exact text and Contains match literal UTF-8 bytes. DuckDB reports
-per-column observations for the selected file, including tables without a
-primary key. **Open Filtered Table** opens a single exact match on a stored
-table's sole BIGINT primary key. It uses a new read-only connection to the
-same native file instance. Run Find Data again for a fresh match after
-closing the search or changing the selected file.
+DuckDB searches stored signed and unsigned integers, DECIMAL, Boolean,
+temporal, VARCHAR, BLOB and UUID values. Each numeric operand must fit the
+column's native precision and scale. Exact text, prefix and substring matches
+use literal UTF-8 bytes. Ranges include both endpoints. The report includes
+tables without a primary key. **Open Filtered Table** opens an eligible single
+exact primary-key match in a new read-only tab on the same native file.
+Partial results, substring searches and matches on one part of a composite
+key remain observations. Run Find Data again after closing the search or
+changing the selected file.
 
 Search shows object progress and per-column observations, with at most 200
 matching rows returned per column. A `200+` observation is a lower bound;
@@ -1413,11 +1625,21 @@ than live application sessions.
 
 ### DuckDB table storage
 
-On a connected read-only DuckDB profile, use **Inspect Storage…** on a
+Open **Session Monitor…** on a connected DuckDB profile to refresh aggregate
+memory, storage and WAL counters for the local instance. These figures
+describe resources allocated by DuckDB. They can change during collection
+and do not represent total process memory.
+
+With either a read-only or a managed connection, use **Inspect Storage…** on a
 persistent table. The report lists row groups, columns and physical segments
 with their local row offsets, entry counts, compression and persistence.
 The report reads the original connection and marks results beyond 200 segments
 as partial. It omits stored values and leaves WAL data as it is.
+
+To persist pending WAL pages, use **Review Checkpoint…** on an idle
+connection with **Allow Reviewed Changes**. Close other owners first.
+Review the selected file and outstanding WAL, then explicitly confirm
+the checkpoint. Inspect storage again to see the new segment layout.
 
 ### Tuning recommendations and experiments
 
@@ -1432,10 +1654,20 @@ editor's complete global SELECT/TRIGGER metadata visibility proof. No latency,
 selectivity threshold or performance gain is invented from node counters.
 
 For DuckDB, **Tuning…** inspects the latest eligible JSON Estimate on its
-original read-only query tab. It checks one unbound BIGINT equality against
-fresh table and index metadata. For an eligible nonkey column with no
+original read-only query tab. It checks a supported single-column projection
+with up to sixteen equality predicates joined by AND against current table
+and index metadata. For an eligible nonkey column with no
 existing index, it can show one ART index suggestion with the estimated row
 count from the plan. Inspection performs no changes and predicts no speedup.
+
+Choose **Review Private ART Trial…** to compare the original SELECT
+with and without the proposed index on a private copy. Review the actual
+scans and result comparison. To test the proposal against a writable copy,
+choose **Keep ART Draft in Workspace** when available. Connect to the
+matching table with **Allow Reviewed Changes** and select **Review Tested
+ART Index…**. DBeer checks the table content and definition again. The
+trial gives no permission to create an index. Review the new SQL and
+confirm Apply separately.
 
 Repeated numeric equalities on the same column can propose an IN-list variant.
 The original SQL and typed bindings remain intact. A proposal is unvalidated;

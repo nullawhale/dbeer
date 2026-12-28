@@ -127,6 +127,12 @@ func (owner *owner) tuningContext(c *protocol.ExplainContext, physical adapter.S
 	return c != nil && c.Valid() && c.SessionID == owner.id && c.TransactionStatus == physical.TransactionStatus() && (c.TransactionStatus == "idle" || c.TransactionStatus == "transaction")
 }
 func (owner *owner) tuningOperationValid(op protocol.OperationRequest, physical adapter.Session) bool {
+	if op.TuningValidation != nil && op.TuningValidation.DuckDBTrial != nil {
+		tuning, ok := physical.(duckDBTuningTrialOwner)
+		return ok && !owner.structureOnly && !owner.importOnly && !owner.monitorOnly && op.Type == "tuning.validate" &&
+			op.TuningValidation.Valid() && owner.tuningContext(op.TuningValidation.Original.Context, physical) &&
+			tuning.AdmitDuckDBTuningTrial(*op.TuningValidation)
+	}
 	if !tuningAvailable(physical) || owner.structureOnly || owner.importOnly || owner.monitorOnly {
 		return false
 	}
@@ -270,6 +276,12 @@ func tuningInspection(r protocol.TuningInspectRequest, b tableedit.Baseline) pro
 	return out
 }
 
+type duckDBTuningTrialOwner interface {
+	SupportsDuckDBTuningTrial() bool
+	AdmitDuckDBTuningTrial(protocol.TuningValidationRequest) bool
+	RunDuckDBTuningTrial(context.Context, protocol.Command) protocol.Response
+}
+
 type duckDBTuningInspector interface {
 	SupportsDuckDBTuningInspect() bool
 	InspectDuckDBTuning(context.Context, protocol.Command) protocol.Response
@@ -296,7 +308,10 @@ func (owner *owner) runTuning(ctx context.Context, physical adapter.Session, c p
 			defer cancel()
 			return tuning.InspectDuckDBTuning(child, c)
 		}
-		return reject("capability", "DuckDB provides only read-only tuning inspection of its original Estimate.")
+		if c.Type == "tuning.validate" && c.Authorization != "" && owner.tuningOperationValid(protocol.OperationRequest{Type: c.Type, TuningValidation: c.TuningValidation}, physical) {
+			return physical.(duckDBTuningTrialOwner).RunDuckDBTuningTrial(ctx, c)
+		}
+		return reject("capability", "DuckDB tuning requires the original Estimate and an eligible read-only owner.")
 	}
 	if !tuningAvailable(physical) {
 		return reject("capability", "Tuning requires recognized PostgreSQL 14+, Oracle MySQL 8.0.30+ or MariaDB 10.11.9+/11.4.3+ with complete relational metadata and native values. MongoDB/Cassandra diagnostics and SQLite are not tuning models.")

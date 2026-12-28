@@ -1,7 +1,7 @@
 import Foundation
 
 enum StructureDraftFileError: LocalizedError {
-    case invalidDocument, incompatibleTarget, changedDraft
+    case invalidDocument, incompatibleTarget, changedDraft, changedDuckDB
 
     var errorDescription: String? {
         switch self {
@@ -11,6 +11,8 @@ enum StructureDraftFileError: LocalizedError {
             "Open this draft from the same database engine, schema and table. Create-table drafts require a matching create-table editor."
         case .changedDraft:
             "The structure draft changed while the file dialog was open. Review the current draft and save again."
+        case .changedDuckDB:
+            "The selected DuckDB file, its write-ahead log or the table definition changed. Load the current structure and review the changes again."
         }
     }
 }
@@ -28,14 +30,18 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
     static let mariaDBVarcharNarrowingFormatVersion = 11
     static let mariaDBMixedReorderFormatVersion = 12
     static let mariaDBTimestampHistoryAppendFormatVersion = 13
+    static let duckDBFormatVersion = 15
     let formatVersion: Int
     let engine: DatabaseEngine
     let target: StructureTarget
     let draft: StructureDraft
+    let duckDBBinding: DuckDBStructureDraftBinding?
 
-    init(engine: DatabaseEngine, target: StructureTarget, draft: StructureDraft) {
+    init(engine: DatabaseEngine, target: StructureTarget, draft: StructureDraft, duckDBBinding: DuckDBStructureDraftBinding? = nil) {
+        self.duckDBBinding = duckDBBinding
         let storageAppend = engine == .mariadb && !target.create && draft.isMariaDBNativeStorageAppend
-        formatVersion = draft.mariaDBTimestampHistoryAppend ? Self.mariaDBTimestampHistoryAppendFormatVersion :
+        formatVersion = engine == .duckdb ? Self.duckDBFormatVersion :
+            draft.mariaDBTimestampHistoryAppend ? Self.mariaDBTimestampHistoryAppendFormatVersion :
             draft.isMariaDBMixedReorder ? Self.mariaDBMixedReorderFormatVersion :
             draft.mariaDBMixedRebuild ? Self.mariaDBMixedRebuildFormatVersion :
             draft.mariaDBDecimalNarrowing ? Self.mariaDBDecimalNarrowingFormatVersion :
@@ -51,19 +57,32 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
         if retained.backfills?.isEmpty == true { retained.backfills = nil }
         if retained.columnOrder?.isEmpty == true { retained.columnOrder = nil }
         if retained.reconstruct == false { retained.reconstruct = nil }
-        retained.authoringVersion = storageAppend ? 4 : retained.minimumAuthoringVersion
+        // DuckDB uses v4 for a rebuild even if only nullability or names change.
+        if engine != .duckdb { retained.authoringVersion = storageAppend ? 4 : retained.minimumAuthoringVersion }
         self.draft = retained
     }
 
-    private enum CodingKeys: String, CodingKey { case formatVersion, engine, target, draft }
+    private enum CodingKeys: String, CodingKey { case formatVersion, engine, target, draft, duckDBBinding }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: DraftFileCodingKey.self)
-        guard Set(fields.allKeys.map(\.stringValue)) == Set(["formatVersion", "engine", "target", "draft"]) else {
-            throw StructureDraftFileError.invalidDocument
-        }
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let version = try values.decode(Int.self, forKey: .formatVersion)
+        var expected: Set<String> = ["formatVersion", "engine", "target", "draft"]
+        if version == Self.duckDBFormatVersion { expected.insert("duckDBBinding") }
+        guard Set(fields.allKeys.map(\.stringValue)) == expected else { throw StructureDraftFileError.invalidDocument }
+        if version == Self.duckDBFormatVersion {
+            let engine = try values.decode(DatabaseEngine.self, forKey: .engine)
+            let target = try values.decode(StructureTarget.self, forKey: .target)
+            let intent = try values.decode(StructureDraft.self, forKey: .draft)
+            let binding = try values.decode(DuckDBStructureDraftBinding.self, forKey: .duckDBBinding)
+            guard engine == .duckdb, target.reconcile == nil, intent.allowDestructive == nil else {
+                throw StructureDraftFileError.invalidDocument
+            }
+            self.init(engine: engine, target: target, draft: intent, duckDBBinding: binding)
+            guard self.draft == intent, self.valid else { throw StructureDraftFileError.invalidDocument }
+            return
+        }
         guard [1, 2, 3, 4, Self.currentFormatVersion, Self.mariaDBExplicitCreateFormatVersion, Self.mariaDBNativeStorageAppendFormatVersion, Self.mariaDBTimestampHistoryFormatVersion,
                Self.mariaDBVarcharWidenFormatVersion, Self.mariaDBMixedRebuildFormatVersion, Self.mariaDBVarcharNarrowingFormatVersion, Self.mariaDBMixedReorderFormatVersion, Self.mariaDBTimestampHistoryAppendFormatVersion, Self.mariaDBDecimalNarrowingFormatVersion].contains(version) else {
             throw StructureDraftFileError.invalidDocument
@@ -128,6 +147,10 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
     }
 
     var valid: Bool {
+        if engine == .duckdb {
+            return formatVersion == Self.duckDBFormatVersion && duckDBBinding?.admits(target: target, draft: draft) == true
+        }
+        guard duckDBBinding == nil else { return false }
         guard [.postgresql, .mysql, .mariadb, .sqlite].contains(engine), draft.numericScalePermitted(for: engine),
               StructureTarget.identifier(target.schema),
               StructureTarget.identifier(target.table) || target.create && target.table.isEmpty,
@@ -201,11 +224,12 @@ struct StructureDraftDocument: Codable, Equatable, Sendable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.formatVersion == rhs.formatVersion && lhs.engine == rhs.engine && lhs.target == rhs.target && lhs.draft == rhs.draft
+        lhs.formatVersion == rhs.formatVersion && lhs.engine == rhs.engine && lhs.target == rhs.target &&
+            lhs.draft == rhs.draft && lhs.duckDBBinding == rhs.duckDBBinding
     }
 }
 
-private struct DraftFileCodingKey: CodingKey {
+struct DraftFileCodingKey: CodingKey {
     var stringValue: String
     var intValue: Int? { nil }
     init?(stringValue: String) { self.stringValue = stringValue }
@@ -229,7 +253,9 @@ enum StructureDraftStore {
 
     static func read(_ url: URL) throws -> LoadedStructureDraft {
         let file = try SQLFileBinding.read(url, maximumBytes: StructureDraftDocument.maximumBytes)
-        let document = try JSONDecoder().decode(StructureDraftDocument.self, from: Data(file.text.utf8))
+        let data = Data(file.text.utf8)
+        try ExactJSONKeys.validate(data, maximumBytes: StructureDraftDocument.maximumBytes)
+        let document = try JSONDecoder().decode(StructureDraftDocument.self, from: data)
         return .init(document: document, version: file.version)
     }
 

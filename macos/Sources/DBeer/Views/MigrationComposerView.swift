@@ -20,7 +20,8 @@ struct MigrationComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(model.usesDuckDBAtomicCreate ? "Atomic Table Creation" : "Multi-object Migration").font(.title2)
+                Text(model.duckDBCreateAppendAvailable ? "Atomic DuckDB Migration" :
+                    (model.usesDuckDBAtomicCreate ? "Atomic Table Creation" : "Multi-object Migration")).font(.title2)
                 Spacer()
                 Text(model.profile.name + " · " + model.profile.policy.label).appSecondaryText()
             }
@@ -36,6 +37,7 @@ struct MigrationComposerView: View {
                     if let plan = model.preview { MigrationPlanReviewView(plan: plan) }
                     if let report = model.report {
                         MigrationExecutionReportView(report: report)
+                        inspection(report)
                         Button("Save Execution Report…") { saveReport(report) }.controlHover().disabled(model.isBusy || model.closing)
                     }
                     if !model.observations.isEmpty {
@@ -52,6 +54,9 @@ struct MigrationComposerView: View {
                     }
                     previousReports
                     if let notice = model.notice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
+                    if model.usesDuckDBAtomicCreate, let issue = DuckDBAtomicCreateMigrationAdmission.referenceIssue(model.draft.objects) {
+                        Text(issue).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    }
                     if let error = model.error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(minHeight: 260, idealHeight: 490, maxHeight: 650)
@@ -81,7 +86,17 @@ struct MigrationComposerView: View {
     }
     private var migrationInstructions: String {
         if model.usesDuckDBAtomicCreate {
-            return "Define two new tables in main. Both CREATE statements run in one DuckDB transaction."
+            let number = model.objectLimit == 2 ? "two" : "two to \(model.objectLimit)"
+            if model.duckDBMigrationColumnsAvailable {
+                return "Choose two to eight changes in main. Start each table with CREATE or ADD COLUMN, then add nullable columns in order. All changes run in one transaction."
+            }
+            if model.duckDBCreateAppendGroupAvailable {
+                return "Choose \(number) distinct tables in main. For each, create a table or append one nullable column. Apply runs the changes in order in one transaction."
+            }
+            if model.duckDBCreateAppendAvailable {
+                return "Create new tables in main, or create one table and append one nullable column to an existing table. Apply runs in one transaction."
+            }
+            return "Define \(number) new tables in main. The CREATE statements run in one DuckDB transaction."
         }
         guard model.usesMariaDBScope else {
             return "Select each table intent and each external foreign-key repair independently. Preview shows the exact SQL for this profile and server."
@@ -101,9 +116,7 @@ struct MigrationComposerView: View {
                 Button("Save Portable Intent") { saveDraft(saveAs: false) }.disabled(!model.canSaveDraft)
                 Button("Save Portable Intent As…") { saveDraft(saveAs: true) }.disabled(!model.canSaveDraft)
                 Divider()
-                if !model.usesDuckDBAtomicCreate {
-                    Button("Export Reviewed SQL…", action: exportSQL).disabled(model.isBusy || model.closing || model.exportablePlan == nil)
-                }
+                Button("Export Reviewed SQL…", action: exportSQL).disabled(model.isBusy || model.closing || model.exportablePlan == nil)
                 Button("Open Saved Execution Report…", action: openReport).disabled(model.isBusy || model.closing)
             }.fixedSize().controlHover().accessibilityIdentifier("migrationFiles")
             if let label = model.draftFileLabel { Text(label).font(.caption).appSecondaryText().textSelection(.enabled).lineLimit(1) }
@@ -111,8 +124,9 @@ struct MigrationComposerView: View {
         }
     }
     private var objects: some View {
-        GroupBox(model.usesDuckDBAtomicCreate ? "New tables (\(model.draft.objects.count)/\(model.objectLimit))"
-            : "Selected object intent (\(model.draft.objects.count)/\(model.objectLimit))") {
+        GroupBox(model.usesDuckDBAtomicCreate && !model.duckDBCreateAppendAvailable
+            ? "New tables (\(model.draft.objects.count)/\(model.objectLimit))"
+            : "Selected objects (\(model.draft.objects.count)/\(model.objectLimit))") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     TextField("Exact schema/database", text: objectSchema.projectedValue).textFieldStyle(.roundedBorder).disabled(model.usesMariaDBScope || model.usesDuckDBAtomicCreate)
@@ -124,22 +138,50 @@ struct MigrationComposerView: View {
                     Button(model.usesDuckDBAtomicCreate ? "Define New Table…" : "Load & Edit Object…") {
                         let create = model.usesDuckDBAtomicCreate || createObject.wrappedValue && (!model.usesMariaDBScope || !model.hasIntent)
                         Task { await model.editObject(nil, target: .init(schema: objectSchema.wrappedValue, table: objectTable.wrappedValue, create: create)) }
-                    }.controlHover().disabled(!model.editable || model.hasMariaDBCreateIntent || model.draft.objects.count >= model.objectLimit ||
+                    }.controlHover().disabled(!model.editable || model.hasMariaDBCreateIntent || !model.canAddObject ||
                                                objectSchema.wrappedValue.isEmpty || objectTable.wrappedValue.isEmpty)
+                    if model.duckDBCreateAppendAvailable {
+                        Button("Append Column…") {
+                            Task { await model.editObject(nil, target: .init(schema: objectSchema.wrappedValue,
+                                table: objectTable.wrappedValue, create: false)) }
+                        }.controlHover().disabled(!model.editable || !model.canAddDuckDBAppend || objectTable.wrappedValue.isEmpty)
+                    }
+                }
+                if model.duckDBMigrationColumnsAvailable {
+                    Text("\(model.draft.duckDBStatementCount) of \(DuckDBAtomicCreateMigrationAdmission.maximumStatements) statements")
+                        .font(.caption).appSecondaryText()
                 }
                 ForEach(model.draft.objects, id: \.id) { object in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(object.target.schema + "." + object.target.table + (object.target.create ? " · create" : "")).font(.headline).textSelection(.enabled)
+                            Text(object.target.schema + "." + object.target.table +
+                                (object.target.create ? " · create" : (model.usesDuckDBAtomicCreate ? " · append column" : "")))
+                                .font(.headline).textSelection(.enabled)
                             Spacer()
+                            if model.duckDBMigrationColumnsAvailable {
+                                Button("Add Next Column") { model.addDuckDBColumn(to: object.id) }
+                                    .controlHover().disabled(!model.canAppendDuckDBColumn(to: object))
+                            }
                             Button("Edit Intent…") { Task { await model.editObject(object, target: object.target) } }.controlHover()
                             ControlIconButton(systemName: "minus.circle") { model.removeObject(object.id) }.accessibilityLabel("Remove selected object")
                         }
-                        DisclosureGroup(model.usesDuckDBAtomicCreate ? "Table definition" : "Prerequisites and retained typed intent") {
+                        if let columns = object.duckDBAppendColumns {
+                            ForEach(Array(columns.enumerated()), id: \.offset) { index, column in
+                                DuckDBMigrationColumnFields(model: model, objectID: object.id, index: index, column: column)
+                            }
+                            if !DuckDBAtomicCreateMigrationAdmission.validAdditionalColumns(object) {
+                                Text("Use distinct column names, valid scalar types and at most 16 columns in a new table.")
+                                    .font(.caption).foregroundStyle(.orange)
+                            }
+                        }
+                        DisclosureGroup(definitionTitle(for: object)) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Object ID: " + object.id).font(.caption).textSelection(.enabled)
-                                if !model.usesDuckDBAtomicCreate {
-                                    Text("Run this object after the selected prerequisites. Preview also verifies foreign-key prerequisites and rejects cycles or missing proof.").font(.caption).appSecondaryText()
+                                if !model.usesDuckDBAtomicCreate || model.duckDBMigrationAfterAvailable {
+                                    Text(model.usesDuckDBAtomicCreate
+                                        ? "Select any new tables referenced by this table and other required changes. Preview uses the first ready change in the list."
+                                        : "Run this object after the selected prerequisites. Preview also verifies foreign-key prerequisites and rejects cycles or missing proof.")
+                                        .font(.caption).appSecondaryText()
                                     ForEach(model.draft.objects.filter { $0.id != object.id }, id: \.id) { prerequisite in
                                         Toggle(prerequisite.target.schema + "." + prerequisite.target.table, isOn: Binding(get: { object.after.contains(prerequisite.id) }, set: {
                                             model.setPrerequisite(objectID: object.id, prerequisiteID: prerequisite.id, selected: $0)
@@ -181,6 +223,11 @@ struct MigrationComposerView: View {
             }.disabled(!model.editable).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+    private func definitionTitle(for object: StructureMigrationObject) -> String {
+        guard model.usesDuckDBAtomicCreate else { return "Prerequisites and retained typed intent" }
+        if model.duckDBMigrationAfterAvailable { return "Prerequisites and definition" }
+        return object.target.create ? "Table definition" : "Column definition"
+    }
     private func repairBinding(_ id: String) -> Binding<StructureMigrationRepair> {
         Binding(get: { model.draft.repairs.first { $0.id == id } ?? .init(id: id, target: .init(schema: "", table: "", create: false), key: "", action: "drop") }, set: { value in
             guard model.editable, let i = model.draft.repairs.firstIndex(where: { $0.id == id }) else { return }; model.draft.repairs[i] = value
@@ -193,6 +240,7 @@ struct MigrationComposerView: View {
                     ForEach(model.history) { report in
                         DisclosureGroup(report.outcome.state + " · " + report.id) {
                             MigrationExecutionReportView(report: report)
+                            inspection(report)
                             Button("Save This Report…") { saveReport(report) }.controlHover().disabled(model.isBusy || model.closing)
                         }
                     }
@@ -200,6 +248,16 @@ struct MigrationComposerView: View {
             }
         }
     }
+    @ViewBuilder private func inspection(_ document: MigrationExecutionDocument) -> some View {
+        if model.usesDuckDBAtomicCreate, let comparisons = document.comparisons {
+            DuckDBStructureInspectionView(comparisons: comparisons,
+                result: model.duckDBInspection.flatMap { $0.request.executionId == document.id ? $0 : nil },
+                canInspect: model.canInspect(document)) {
+                Task { await model.inspect(document) }
+            }
+        }
+    }
+
     private var footer: some View {
         HStack {
             if model.isBusy { ProgressView().controlSize(.small); Button("Stop") { Task { await model.stop() } }.controlHover().disabled(model.closing) }
@@ -273,14 +331,17 @@ private struct MigrationObjectIntentView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Migration Object Intent").font(.title2)
             Text(editor.target.schema + "." + editor.target.table).textSelection(.enabled)
-            Text(editor.isDuckDBCreate ? "Define one BIGINT primary key and one nullable BIGINT column."
+            Text(editor.isDuckDBCreate ? (editor.typedDuckDBCreateAvailable
+                ? "Define columns, nullability and ordered keys."
+                : "Define one BIGINT primary key and one nullable BIGINT column.")
                 : "These typed edits are staged locally. The complete migration Preview reviews every selected object and repair together.")
                 .font(.caption).appSecondaryText()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let baseline = editor.baseline {
                         DisclosureGroup(editor.isDuckDBCreate ? "Verified new table name" : "Loaded current structure") {
-                            TableStructureBaselineDetails(baseline: baseline)
+                            TableStructureBaselineDetails(baseline: baseline, limitations: editor.typedDuckDBCreateAvailable
+                                ? [DuckDBStructureCreateAdmission.typedLimitation] : nil)
                         }
                     }
                     if usesMariaDBScope && editor.target.create {
@@ -299,7 +360,9 @@ private struct MigrationObjectIntentView: View {
                 Button("Stage Object Intent") {
                     if usesMariaDBScope && !editor.target.create, let draft = mariaDBDraft { editor.draft = draft }
                     stage()
-                }.controlHover().disabled(editor.isDuckDBCreate && !DuckDBStructureCreateAdmission.validDraft(editor.draft) ||
+                }.controlHover().disabled(editor.isDuckDBCreate &&
+                    !DuckDBStructureCreateAdmission.validDraft(editor.draft, supportsTypedCreate: editor.typedDuckDBCreateAvailable) ||
+                    editor.isDuckDBColumnAppend && editor.baseline.map { !DuckDBColumnAppendAdmission.validDraft(editor.draft, for: $0) } != false ||
                     usesMariaDBScope && (editor.target.create ? editor.draft.mariaDBMigrationCreateKey == nil : mariaDBDraft == nil))
             }
         }.padding(20).frame(width: 850).interactiveDismissDisabled()
@@ -440,5 +503,36 @@ private struct MigrationRepairEditor: View {
         Binding(get: { (update ? repair.replacement?.onUpdate : repair.replacement?.onDelete) ?? "NO ACTION" }, set: {
             if update { repair.replacement?.onUpdate = $0 } else { repair.replacement?.onDelete = $0 }
         })
+    }
+}
+
+private struct DuckDBMigrationColumnFields: View {
+    @ObservedObject var model: MigrationComposerModel
+    let objectID: String
+    let index: Int
+    let column: StructureColumn
+
+    var body: some View {
+        HStack {
+            Text("\(index + 2). ADD COLUMN").font(.caption).appSecondaryText()
+            TextField("New nullable column name", text: Binding(get: { column.name }, set: {
+                model.updateDuckDBColumn(objectID, at: index, name: $0)
+            })).textFieldStyle(.roundedBorder)
+            Picker("Type", selection: Binding(get: { DuckDBAppendColumnType(rawValue: column.type.kind) ?? .bigint }, set: {
+                model.updateDuckDBColumn(objectID, at: index, type: $0.initialType)
+            })) {
+                ForEach(DuckDBAppendColumnType.allCases, id: \.self) { option in Text(option.label).tag(option) }
+            }.controlHover().fixedSize()
+            if column.type.kind == "numeric" {
+                TextField("Precision", value: Binding(get: { column.type.precision ?? 18 }, set: {
+                    model.updateDuckDBColumn(objectID, at: index, type: .init(kind: "numeric", precision: $0, scale: column.type.scale))
+                }), format: .number.grouping(.never)).frame(width: 80)
+                TextField("Scale", value: Binding(get: { column.type.scale ?? 0 }, set: {
+                    model.updateDuckDBColumn(objectID, at: index, type: .init(kind: "numeric", precision: column.type.precision, scale: $0))
+                }), format: .number.grouping(.never)).frame(width: 60)
+            }
+            ControlIconButton(systemName: "minus.circle") { model.removeDuckDBColumn(objectID, at: index) }
+                .accessibilityLabel("Remove additional column")
+        }
     }
 }

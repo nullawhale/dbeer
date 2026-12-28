@@ -45,19 +45,26 @@ extension ApplicationWorkspace {
         }
         let duckDBLocation: TableViewLocation?
         let duckDBCatalogSession: String?
+        let duckDBTargetSession: String?
         if relationship.source.engine == .duckdb {
             guard document.duckDBTableSession == session, runtime.policy.readOnly,
                   DuckDBCatalogAdmission.supportsFilters(runtime.capabilities),
-                  let catalogSession = services[profileID]?.sessionId,
+                  let catalogSession = logicalMetadataContext(relationship.source)?.sessionID,
+                  let targetSession = logicalMetadataContext(relationship.target)?.sessionID,
+                  !relationship.isCrossProfile || services[relationship.target.profileID]?.capabilities.contains(LogicalRelationship.duckDBLinkCapability) == true,
                   let location = TableViewLocation(document) else {
-                document.tableNavigationError = "Load the read-only DuckDB source table before following this local link."
+                document.tableNavigationError = relationship.isCrossProfile ?
+                    "Connect both read-only DuckDB profiles and load the source table before following this local link." :
+                    "Load the read-only DuckDB source table before following this local link."
                 return
             }
             duckDBLocation = location
             duckDBCatalogSession = catalogSession
+            duckDBTargetSession = targetSession
         } else {
             duckDBLocation = nil
             duckDBCatalogSession = nil
+            duckDBTargetSession = nil
         }
         let source: LogicalRelationshipSource
         let filters: [CatalogFilter]
@@ -111,7 +118,10 @@ extension ApplicationWorkspace {
                     _ = try? await self.cancelPostgresTypeCatalogQuery(sessionID: pending.session, queryID: pending.request.queryID)
                 } else { pending.request.task?.cancel() }
             }
-            if duckDBLocation != nil, let document, let runtime, document.runtime === runtime, runtime.sessionId == session {
+            if let linked = read.linkedRuntime {
+                linked.cancelConnection()
+                await linked.stop()
+            } else if duckDBLocation != nil, !relationship.isCrossProfile, let document, let runtime, document.runtime === runtime, runtime.sessionId == session {
                 document.stopRequested = true
                 await runtime.stop()
             } else if let target = read.targetDocument, self.ownedSQLContext(for: target) != nil { await self.stop(target) }
@@ -120,7 +130,7 @@ extension ApplicationWorkspace {
             guard current(), ContinuousClock.now < deadline else { throw CancellationError() }
             if duckDBLocation == nil, services[endpoint.profileID]?.connectionState != .connected { await connectProfile(endpoint.profileID) }
             guard current(), let context = logicalMetadataContext(endpoint),
-                  duckDBCatalogSession == nil || context.sessionID == duckDBCatalogSession else {
+                  duckDBCatalogSession == nil || context.sessionID == (endpoint.profileID == profileID ? duckDBCatalogSession : duckDBTargetSession) else {
                 throw LogicalRelationshipError.metadata("The saved connection settings changed or the selected profile is unavailable. Reconnect explicitly and retry.")
             }
             let request = CatalogMetadataRequest(); read.pending = (context.sessionID, request)
@@ -170,8 +180,16 @@ extension ApplicationWorkspace {
                   canStartOperation(document, forNavigating: true) else { throw CancellationError() }
             let location = TableViewLocation(reference: relationship.target.reference, profileID: relationship.target.profileID, filters: filters)
             if let duckDBLocation {
-                guard DuckDBCatalogAdmission.filtersMatchColumns(location.filterExpression, columns: targetFacts.1.catalogRecords) else {
+                guard DuckDBCatalogAdmission.filtersMatchColumns(location.filterExpression, columns: targetFacts.1.catalogRecords,
+                        extended: DuckDBCatalogAdmission.supportsExact(runtime.capabilities)) else {
                     throw LogicalRelationshipError.metadata("The current DuckDB table cannot apply these linked values exactly.")
+                }
+                if relationship.isCrossProfile {
+                    read.phase = "Opening related rows on the connected DuckDB target…"
+                    try await openDuckDBLinkedTable(relationship, location: location, sourceSession: session,
+                        sourceContext: sourceFacts.0, targetContext: targetFacts.0, read: read, selection: selection,
+                        current: { current() && self.canStartOperation(document, forNavigating: true) })
+                    return
                 }
                 read.phase = "Opening related rows on the original DuckDB session…"
                 await followTableLocation(document, from: duckDBLocation, to: location, columns: targetFacts.1.catalogRecords,

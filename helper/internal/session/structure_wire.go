@@ -20,6 +20,16 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 			projected.DuckDBColumnAppendTableIdentity = b.NativeTargetID
 			return &projected
 		}
+		if b.Engine == "duckdb" && b.DuckDBColumnRename {
+			projected := *b
+			projected.DuckDBColumnRenameTableIdentity = b.NativeTargetID
+			return &projected
+		}
+		if b.Engine == "duckdb" && (b.DuckDBReconstruction || b.DuckDBTableActions) {
+			projected := *b
+			projected.DuckDBReconstructionTableIdentity = b.NativeTargetID
+			return &projected
+		}
 		if b.Engine == "duckdb" && b.DuckDBPayloadWiden {
 			projected := *b
 			projected.DuckDBPayloadWidenTableIdentity = b.NativeTargetID
@@ -28,6 +38,9 @@ func structureWireReply(retained tableedit.Reply, request tableedit.Request) tab
 		if b.Engine == "duckdb" && (b.DuckDBARTIndexCreate || b.DuckDBARTIndexDrop) {
 			projected := *b
 			projected.DuckDBARTIndexTableIdentity = b.NativeTargetID
+			if !request.ObserveDuckDBARTContent {
+				projected.DuckDBARTContentDigest = ""
+			}
 			return &projected
 		}
 		capabilities := adapter.Capabilities(b.Engine)

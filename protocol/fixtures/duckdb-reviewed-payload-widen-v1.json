@@ -111,7 +111,7 @@
       "ALTER TABLE \"native widen\".\"main\".\"witness\" ALTER COLUMN \"payload\" TYPE DECIMAL(38,0) USING CAST(\"payload\" AS DECIMAL(38,0));"
     ],
     "risks": [
-      "This rewrites the payload storage. BIGINT-only Grid editing becomes unavailable for the converted table."
+      "This rewrites the payload storage."
     ],
     "destructive": false
   },

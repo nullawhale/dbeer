@@ -14,6 +14,7 @@ struct DuckDBRawExplainFormatsTests {
 
         let version: Int
         let capability: String
+        let additionalCapability: String
         let cases: [Format]
     }
 
@@ -21,7 +22,14 @@ struct DuckDBRawExplainFormatsTests {
         let file = repository.appendingPathComponent("protocol/fixtures/duckdb-raw-explain-formats-v1.json")
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: file))
         #expect(fixture.version == 1 && fixture.capability == DuckDBExplainAdmission.rawFormatsCapability)
-        #expect(fixture.cases.compactMap { $0.run.explain?.duckDBFormat } == [.text, .graphviz])
+        #expect(fixture.additionalCapability == DuckDBExplainAdmission.additionalRawFormatsCapability)
+        #expect(fixture.cases.compactMap { $0.run.explain?.duckDBFormat } == [.text, .graphviz, .html])
+        for format in DuckDBRawExplainFormat.allCases {
+            #expect(DuckDBExplainAdmission.canUseRawFormat(format, capabilities: [fixture.capability]) ==
+                [DuckDBRawExplainFormat.text, .graphviz].contains(format))
+            #expect(!DuckDBExplainAdmission.canUseRawFormat(format, capabilities: [fixture.additionalCapability]))
+            #expect(DuckDBExplainAdmission.canUseRawFormat(format, capabilities: [fixture.capability, fixture.additionalCapability]))
+        }
         for example in fixture.cases {
             let request = try #require(example.run.explain)
             let format = try #require(request.duckDBFormat)
@@ -112,6 +120,7 @@ struct DuckDBRawExplainFormatsTests {
             let initial = try #require(runtime.result)
             #expect(initial.rows == [["seed", "250"]])
             #expect(runtime.capabilities.contains(DuckDBExplainAdmission.rawFormatsCapability))
+            #expect(runtime.capabilities.contains(DuckDBExplainAdmission.additionalRawFormatsCapability))
 
             let declined = try #require(workspace.commands.perform(.analyzeDuckDBDOT, context: context))
             await declined.value
@@ -120,8 +129,12 @@ struct DuckDBRawExplainFormatsTests {
             #expect(document.explainPlan?.result == nil && document.explainPlan?.status.contains("review cancelled") == true)
             approved = true
 
+            let prefixes: [DuckDBRawExplainFormat: String] = [
+                .text: "╭", .graphviz: "digraph G {", .html: "<!DOCTYPE html>", .mermaid: "flowchart TD", .yaml: "- name:"
+            ]
             for command in AppCommandID.duckDBRawExplainCommands {
                 let selection = try #require(command.duckDBRawExplain)
+                let prefix = try #require(prefixes[selection.format])
                 let run = try #require(workspace.commands.perform(command, context: context))
                 await run.value
                 let plan = try #require(document.explainPlan)
@@ -129,10 +142,11 @@ struct DuckDBRawExplainFormatsTests {
                 #expect(plan.request.context?.sessionId == session && plan.request.duckDBFormat == selection.format)
                 #expect(result.mode == selection.mode && result.format == selection.format.rawValue && result.support.format == "json")
                 #expect(result.complete && result.status == "rawOnly" && result.nodes.isEmpty && result.roots.isEmpty && result.metrics.isEmpty)
-                #expect(result.raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(selection.format == .text ? "╭" : "digraph G {"))
+                #expect(result.raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(prefix))
                 #expect(document.runtime === runtime && runtime.sessionId == session && runtime.transactionStatus == .idle && runtime.result == initial)
             }
-            #expect(reviews.count == 3 && reviews.allSatisfy { $0.assessment.decision == "confirm" })
+            #expect(reviews.count == 1 + DuckDBRawExplainFormat.allCases.count)
+            #expect(reviews.allSatisfy { $0.assessment.decision == "confirm" })
 
             let fragment = try #require(workspace.executionFragment(document, script: false))
             await workspace.explainResolved(document, fragment: fragment, mode: .plan)

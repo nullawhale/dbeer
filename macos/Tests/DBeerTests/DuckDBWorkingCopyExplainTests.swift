@@ -4,6 +4,57 @@ import Testing
 
 @MainActor
 struct DuckDBWorkingCopyExplainTests {
+    private struct BoundFixture: Decodable {
+        struct Run: Decodable { let explain: ExplainRequest }
+        struct Review: Decodable { let operations: [Run] }
+        let version: Int
+        let capability: String
+        let run: Run
+        let assessment: Review
+        let preview: ExplainPreview
+        let result: ExplainResult
+    }
+
+    private func boundFixture() throws -> BoundFixture {
+        let file = repository.appendingPathComponent("protocol/fixtures/duckdb-working-copy-dml-v2.json")
+        return try JSONDecoder().decode(BoundFixture.self, from: Data(contentsOf: file))
+    }
+
+    @Test func boundMutationCTERequiresExplicitCapabilityAndExactSlots() throws {
+        let fixture = try boundFixture()
+        let request = fixture.run.explain
+        let parameters = try #require(request.parameters)
+        #expect(fixture.version == 2 && fixture.capability == DuckDBExplainAdmission.workingCopyDMLCapability)
+        #expect(request == fixture.assessment.operations.first?.explain)
+        #expect(request.workingCopyStatement == .updateCTE && fixture.result.duckDBWorkingCopy == .updateCTE)
+        #expect(DuckDBExplainAdmission.accepts(request, sessionID: "fixture-owner"))
+        #expect(DuckDBExplainAdmission.preparedSQL(request) == fixture.preview.sql)
+        #expect(!fixture.preview.sql.contains(":not_sql"))
+        let caps: Set<String> = [DuckDBExplainAdmission.workingCopyCapability, DuckDBExplainAdmission.workingCopyCTECapability,
+            DuckDBExplainAdmission.workingCopyDMLCapability, DuckDBQueryParameters.queryCapability,
+            DuckDBQueryParameters.explainCapability, DuckDBQueryParameters.exactCapability]
+        #expect(DuckDBExplainAdmission.canUseWorkingCopy(.updateCTE, capabilities: caps, parameters: parameters))
+        for missing in caps {
+            #expect(!DuckDBExplainAdmission.canUseWorkingCopy(.updateCTE, capabilities: caps.subtracting([missing]), parameters: parameters))
+        }
+        var foreign = request
+        foreign.context?.targetDocumentId = "other"
+        #expect(!foreign.valid)
+        let direct = "DELETE FROM main.witness WHERE id=:id"
+        let deletion = "WITH changed AS (" + direct + " RETURNING *) SELECT * FROM changed"
+        #expect(DuckDBExplainAdmission.workingCopyStatement(direct, parameters: parameters) == .delete)
+        #expect(DuckDBExplainAdmission.workingCopyStatement(deletion, parameters: parameters) == .deleteCTE)
+        for sql in [
+            deletion.replacingOccurrences(of: "WHERE id=:id", with: "USING other WHERE id=:id"),
+            deletion.replacingOccurrences(of: "id=:id", with: "id=:absent"),
+            deletion.replacingOccurrences(of: "id=:id", with: "id IN (SELECT :id)"),
+            deletion.replacingOccurrences(of: "id=:id", with: "id=:id AND id=?"),
+            deletion + "; DELETE FROM main.witness", request.sql.replacingOccurrences(of: "FROM changed", with: "FROM other"),
+        ] {
+            #expect(DuckDBExplainAdmission.workingCopyStatement(sql, parameters: parameters) == nil)
+        }
+    }
+
     private struct Fixture: Decodable {
         let version: Int
         let capability: String
@@ -114,6 +165,9 @@ struct DuckDBWorkingCopyExplainTests {
         let themes = EditorThemeStore(defaults: defaults, directory: directory.appendingPathComponent("themes"))
         var reviews: [OperationConfirmation] = []
         var approved = false
+        let bound = try boundFixture()
+        let values = try #require(bound.run.explain.parameters)
+        let definitions = values.map { SQLParameterDefinition(name: $0.name, type: $0.type) }
         let workspace = ApplicationWorkspace(connectionStore: connections, credentialStore: MemoryConnectionCredentialStore(),
             documentStore: MemorySQLDocumentStore(), commandShortcuts: AppShortcutStore(defaults: defaults),
             copySettings: ResultCopySettings(defaults: defaults), editorThemes: themes,
@@ -123,6 +177,10 @@ struct DuckDBWorkingCopyExplainTests {
             resultSnapshots: ResultSnapshotsModel(store: snapshots), planArtifacts: PlanArtifactsModel(store: planStore),
             investigations: InvestigationLibraryModel(store: MemoryInvestigationStore(), snapshotStore: snapshots, autosaveDelay: nil),
             automaticallyWatchFiles: false, executionDecision: { decision in reviews.append(decision); return approved },
+            queryParameterDecision: { requested, selected in
+                #expect(requested == definitions && selected.id == profile.id)
+                return values
+            },
             helperFactory: { BackendClient(executableURL: executable) })
         await workspace.start()
         do {
@@ -192,6 +250,26 @@ struct DuckDBWorkingCopyExplainTests {
             let persistedCTE = try PlanArtifact.decode(cteArtifact.encoded())
             #expect(persistedCTE.request.context == nil && persistedCTE.request.workingCopyStatement == .insertCTE)
 
+            document.queryParameters = definitions
+            document.text = bound.run.explain.sql
+            approved = false
+            let cancelledCopy = try #require(workspace.commands.perform(.analyzeOnWorkingCopy, context: context))
+            await cancelledCopy.value
+            #expect(document.explainPlan?.result == nil && reviews.count == 7)
+            #expect(reviews.last?.assessment.operations.first?.explain?.sql == bound.preview.sql)
+            approved = true
+            let boundCopy = try #require(workspace.commands.perform(.analyzeOnWorkingCopy, context: context))
+            await boundCopy.value
+            #expect(reviews.count == 8 && reviews.last?.assessment.decision == "confirm")
+            #expect(document.explainPlan?.request.parameters == values && document.explainPlan?.result?.duckDBWorkingCopy == .updateCTE)
+            #expect(document.explainPlan?.request.context?.sessionId == session && document.runtime === runtime)
+            document.text = "WITH changed AS (DELETE FROM main.witness WHERE id=:id RETURNING *) SELECT * FROM changed"
+            let boundDelete = try #require(workspace.commands.perform(.explainOnWorkingCopy, context: context))
+            await boundDelete.value
+            #expect(reviews.count == 9 && reviews.last?.assessment.decision == "allow")
+            #expect(document.explainPlan?.result?.duckDBWorkingCopy == .deleteCTE && runtime.transactionStatus == .idle)
+            document.queryParameters = []
+            document.text = read
             await workspace.run(document, sql: read)
             #expect(document.runtime === runtime && runtime.sessionId == session && runtime.result?.rows == initial.rows)
             #expect(try Data(contentsOf: source) == bytes)

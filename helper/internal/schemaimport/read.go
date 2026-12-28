@@ -248,10 +248,11 @@ func Read(ctx context.Context, source schemabundle.Source, workdir string, rende
 		manifest.Capture.ID != "capture" || manifest.Capture.Path != "capture.json" || !validFile(manifest.Capture) || len(manifest.Objects) > schemabundle.MaxObjects {
 		return result, ErrInvalid
 	}
-	if !inspecting && source.Engine != manifest.Engine {
+	duckDBObjects := manifest.Engine == "duckdb" && manifest.FormatVersion == schemabundle.DuckDBObjectsVersion
+	if !inspecting && (source.Engine != manifest.Engine || source.DuckDBObjects != duckDBObjects) {
 		return result, ErrChanged
 	}
-	if manifest.Engine == "duckdb" && source.AllowSQLChanges {
+	if manifest.Engine == "duckdb" && source.AllowSQLChanges && (!duckDBObjects || !manifest.Complete) {
 		return result, ErrUnsupported
 	}
 	captureBytes, err := p.read(ctx, "capture.json", manifest.Capture.Bytes)
@@ -360,8 +361,14 @@ func Read(ctx context.Context, source schemabundle.Source, workdir string, rende
 	}
 	imported, manual := capture, 0
 	if manifest.Engine == "duckdb" {
-		// DuckDB imports the verified typed capture. The regenerated baseline
-		// and byte checks above already bind every unchanged SQL file.
+		// The regenerated baseline and byte checks bind every unchanged file.
+		// Edits need a complete v3 capture and an exact typed round trip.
+		if modified > 0 {
+			imported, err = importDuckDBDefinitions(ctx, capture, files, render)
+			if err != nil {
+				return result, err
+			}
+		}
 		for _, object := range manifest.Objects {
 			if object.State != "included" {
 				manual++
@@ -395,5 +402,6 @@ func Read(ctx context.Context, source schemabundle.Source, workdir string, rende
 	}
 	result.Capture = imported
 	result.Summary = schemabundle.ImportedSource{Source: schemabundle.Source{Path: p.path, AllowSQLChanges: source.AllowSQLChanges, Engine: manifest.Engine, ManifestSHA256: hash(manifestBytes), ContentSHA256: identity}, Label: label, Schemas: schemas, ModifiedSQL: modified, ManualObjects: manual, Complete: manifest.Complete && manual == 0}
+	result.Summary.Source.DuckDBObjects = duckDBObjects
 	return result, nil
 }

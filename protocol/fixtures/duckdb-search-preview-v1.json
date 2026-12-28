@@ -1,0 +1,108 @@
+{
+  "version": 6,
+  "capability": "duckdbSearchPreviewV1",
+  "viewFilterCapability": "duckdbViewFiltersV1",
+  "connect": {
+    "type": "connect",
+    "requestId": "search",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/preview.duckdb"
+      },
+      "sessionPurpose": "valueSearch",
+      "duckdbSearchMatches": true,
+      "duckdbSearchScalarMatches": true,
+      "duckdbSearchPredicates": true,
+      "duckdbSearchRelations": true,
+      "duckdbSearchPreview": true
+    }
+  },
+  "search": {
+    "type": "catalog",
+    "requestId": "scan",
+    "sessionId": "find",
+    "queryId": "observation",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "browse",
+      "schema": "main",
+      "object": "child_view",
+      "objectKind": "view",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "ref_day",
+          "operator": "eq",
+          "value": "2024-02-29"
+        }
+      }
+    }
+  },
+  "preview": {
+    "type": "catalog",
+    "requestId": "preview",
+    "sessionId": "find",
+    "queryId": "filtered",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "duckdbSearchPreview",
+      "schema": "main",
+      "object": "child_view",
+      "objectKind": "view",
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "ref_day",
+          "operator": "eq",
+          "value": "2024-02-29"
+        }
+      },
+      "duckdbSearchSourceQueryId": "observation"
+    }
+  },
+  "reply": {
+    "type": "query.result",
+    "requestId": "preview",
+    "sessionId": "find",
+    "queryId": "filtered",
+    "transactionStatus": "idle",
+    "commandTag": "SELECT",
+    "durationMs": 0,
+    "truncated": false,
+    "columns": [
+      {"index": 0, "name": "id", "engine": "duckdb", "nativeType": "INTEGER"},
+      {"index": 1, "name": "ref_day", "engine": "duckdb", "nativeType": "DATE"},
+      {"index": 2, "name": "ref_region", "engine": "duckdb", "nativeType": "UTINYINT"},
+      {"index": 3, "name": "payload", "engine": "duckdb", "nativeType": "VARCHAR"}
+    ],
+    "rows": [["10", "2024-02-29", "1", "left"], ["11", "2024-02-29", "2", "right"]],
+    "nativeValues": [
+      [
+        {"kind": "integer", "value": "10"},
+        {"kind": "native", "value": "2024-02-29", "engine": "duckdb", "nativeType": "DATE"},
+        {"kind": "integer", "value": "1"},
+        {"kind": "text", "value": "left"}
+      ],
+      [
+        {"kind": "integer", "value": "11"},
+        {"kind": "native", "value": "2024-02-29", "engine": "duckdb", "nativeType": "DATE"},
+        {"kind": "integer", "value": "2"},
+        {"kind": "text", "value": "right"}
+      ]
+    ],
+    "rowCount": 2,
+    "displayedRowCount": 2
+  }
+}

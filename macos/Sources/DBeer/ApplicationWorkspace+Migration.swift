@@ -6,7 +6,12 @@ struct MigrationOutcomeRecord {
 }
 
 @MainActor
-private final class MigrationSessionLease { var client: BackendClient? }
+private final class MigrationSessionLease {
+    var client: BackendClient?
+    var supportsTypedDuckDBCreate: Bool?
+    var supportsDuckDBCreateGroup: Bool?
+    var supportsDuckDBCreateAppend: Bool?
+}
 
 extension ApplicationWorkspace {
     func canComposeMigration(_ node: CatalogNode) -> Bool {
@@ -69,6 +74,9 @@ extension ApplicationWorkspace {
                     throw ExecutionPolicyError(message: "The connection changed or the helper does not support migrations.")
                 }
                 lease.client = client
+                lease.supportsTypedDuckDBCreate = response.capabilities?.contains(DuckDBStructureCreateAdmission.typedCapability) == true
+                lease.supportsDuckDBCreateGroup = response.capabilities?.contains(DuckDBAtomicCreateMigrationAdmission.groupCapability) == true
+                lease.supportsDuckDBCreateAppend = response.capabilities?.contains(DuckDBAtomicCreateMigrationAdmission.createAppendCapability) == true
                 return session
             }, send: { command in
                 guard let client = lease.client else { throw BackendTransportError(.notReady) }
@@ -82,6 +90,27 @@ extension ApplicationWorkspace {
             allowsMariaDBSupportingIndex: service.capabilities.contains(structureMariaDBSupportingIndexMigrationCapability),
             allowsMariaDBOrdinaryMigration: service.capabilities.contains(structureMariaDBOrdinaryMigrationCapability),
             allowsMariaDBMigrationCreate: service.capabilities.contains(structureMariaDBMigrationCreateCapability),
+            supportsTypedDuckDBCreate: { [weak service] in
+                duckDB && service?.capabilities.contains(DuckDBStructureCreateAdmission.typedCapability) == true &&
+                    lease.supportsTypedDuckDBCreate != false
+            },
+            supportsDuckDBCreateGroup: { [weak service] in
+                duckDB && service?.capabilities.contains(DuckDBAtomicCreateMigrationAdmission.groupCapability) == true &&
+                    lease.supportsDuckDBCreateGroup != false
+            },
+            supportsDuckDBCreateAppend: { [weak service] in
+                duckDB && service?.capabilities.contains(DuckDBAtomicCreateMigrationAdmission.createAppendCapability) == true &&
+                    lease.supportsDuckDBCreateAppend != false
+            },
+            supportsDuckDBCreateAppendGroup: { [weak service] in
+                duckDB && service?.capabilities.contains(DuckDBAtomicCreateMigrationAdmission.createAppendGroupCapability) == true
+            },
+            supportsDuckDBMigrationAfter: { [weak service] in
+                duckDB && service?.capabilities.contains(DuckDBAtomicCreateMigrationAdmission.afterCapability) == true
+            },
+            supportsDuckDBMigrationColumns: { [weak service] in
+                duckDB && service?.capabilities.contains(DuckDBAtomicCreateMigrationAdmission.columnsCapability) == true
+            },
             changed: { [weak self] report in self?.recordMigrationOutcome(profile.id, report: report) })
     }
     func closeMigration() async {

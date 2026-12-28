@@ -45,13 +45,28 @@ struct AppCommandID: RawRepresentable, Codable, Hashable, Identifiable, Sendable
     static let analyzeDuckDBText = Self(rawValue: "query.analyzeDuckDBText")
     static let explainDuckDBDOT = Self(rawValue: "query.explainDuckDBDOT")
     static let analyzeDuckDBDOT = Self(rawValue: "query.analyzeDuckDBDOT")
-    static let duckDBRawExplainCommands = [explainDuckDBText, analyzeDuckDBText, explainDuckDBDOT, analyzeDuckDBDOT]
+    static let explainDuckDBHTML = Self(rawValue: "query.explainDuckDBHTML")
+    static let analyzeDuckDBHTML = Self(rawValue: "query.analyzeDuckDBHTML")
+    static let explainDuckDBMermaid = Self(rawValue: "query.explainDuckDBMermaid")
+    static let analyzeDuckDBMermaid = Self(rawValue: "query.analyzeDuckDBMermaid")
+    static let explainDuckDBYAML = Self(rawValue: "query.explainDuckDBYAML")
+    static let analyzeDuckDBYAML = Self(rawValue: "query.analyzeDuckDBYAML")
+    static let duckDBRawExplainCommands = [
+        explainDuckDBText, analyzeDuckDBText, explainDuckDBDOT, analyzeDuckDBDOT,
+        explainDuckDBHTML, analyzeDuckDBHTML, explainDuckDBMermaid, analyzeDuckDBMermaid, explainDuckDBYAML, analyzeDuckDBYAML
+    ]
     var duckDBRawExplain: (format: DuckDBRawExplainFormat, mode: ExplainMode)? {
         switch self {
         case .explainDuckDBText: (.text, .plan)
         case .analyzeDuckDBText: (.text, .analyze)
         case .explainDuckDBDOT: (.graphviz, .plan)
         case .analyzeDuckDBDOT: (.graphviz, .analyze)
+        case .explainDuckDBHTML: (.html, .plan)
+        case .analyzeDuckDBHTML: (.html, .analyze)
+        case .explainDuckDBMermaid: (.mermaid, .plan)
+        case .analyzeDuckDBMermaid: (.mermaid, .analyze)
+        case .explainDuckDBYAML: (.yaml, .plan)
+        case .analyzeDuckDBYAML: (.yaml, .analyze)
         default: nil
         }
     }
@@ -184,6 +199,12 @@ struct AppCommandDescriptor: Identifiable, Hashable, Sendable {
         .init(id: .analyzeDuckDBText, title: "Explain Analyze as Text…", scope: .sqlDocument),
         .init(id: .explainDuckDBDOT, title: "Explain as DOT", scope: .sqlDocument),
         .init(id: .analyzeDuckDBDOT, title: "Explain Analyze as DOT…", scope: .sqlDocument),
+        .init(id: .explainDuckDBHTML, title: "Explain as HTML", scope: .sqlDocument),
+        .init(id: .analyzeDuckDBHTML, title: "Explain Analyze as HTML…", scope: .sqlDocument),
+        .init(id: .explainDuckDBMermaid, title: "Explain as Mermaid", scope: .sqlDocument),
+        .init(id: .analyzeDuckDBMermaid, title: "Explain Analyze as Mermaid…", scope: .sqlDocument),
+        .init(id: .explainDuckDBYAML, title: "Explain as YAML", scope: .sqlDocument),
+        .init(id: .analyzeDuckDBYAML, title: "Explain Analyze as YAML…", scope: .sqlDocument),
         .init(id: .stop, title: "Stop", scope: .document),
         .init(id: .runToJSON, title: "Run to JSON File…", scope: .sqlDocument),
         .init(id: .runToCSV, title: "Run to CSV File…", scope: .sqlDocument),

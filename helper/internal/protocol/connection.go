@@ -14,7 +14,26 @@ func (connection Connection) CassandraConsistency() string {
 	return connection.Consistency
 }
 
+const DuckDBLogicalLinkCapability = "duckdbLogicalLinkV1"
+
 func (connection Connection) Valid() bool {
+	if connection.DuckDBScalarParameters && (connection.DatabaseEngine() != "duckdb" || connection.DuckDB == nil ||
+		connection.DuckDB.ReviewedWrites || connection.Policy == nil || !connection.Policy.ReadOnly ||
+		connection.SessionPurpose != "" || connection.DuckDBFileIdentity != nil || connection.DuckDBSearchMatchOpen != "" ||
+		connection.DuckDBLinkOwner != "" || connection.DuckDBSchemaWatchSource != "") {
+		return false
+	}
+	if connection.DuckDBLinkOwner != "" && (!ValidID(connection.DuckDBLinkOwner) || connection.DatabaseEngine() != "duckdb" ||
+		connection.DuckDB == nil || connection.DuckDB.ReviewedWrites || connection.Policy == nil || !connection.Policy.ReadOnly ||
+		connection.SessionPurpose != "" || connection.DuckDBFileIdentity != nil || connection.DuckDBSearchMatchOpen != "") {
+		return false
+	}
+	if connection.DuckDBSearchPreview && !connection.DuckDBSearchRelations ||
+		connection.DuckDBSearchRelations && !connection.DuckDBSearchPredicates ||
+		connection.DuckDBSearchPredicates && !connection.DuckDBSearchScalarMatches ||
+		connection.DuckDBSearchScalarMatches && !connection.DuckDBSearchMatches {
+		return false
+	}
 	if connection.DuckDBSearchMatches || connection.DuckDBSearchMatchOpen != "" {
 		if connection.DatabaseEngine() != "duckdb" || connection.DuckDB == nil || connection.DuckDB.ReviewedWrites ||
 			connection.DuckDBFileIdentity != nil || connection.Policy == nil || !connection.Policy.ReadOnly {
@@ -47,7 +66,7 @@ func (connection Connection) Valid() bool {
 			connection.Password == "" && connection.PasswordCommand == nil && connection.SSH == nil &&
 			connection.SSLRootCert == "" && connection.SSLMode == "disable" && len(connection.ContactPoints) == 0 &&
 			connection.LocalDatacenter == "" && connection.Consistency == "" &&
-			(connection.SessionPurpose == "" || (connection.SessionPurpose == "structure" || connection.SessionPurpose == DuckDBARTIndexPurpose || connection.SessionPurpose == DuckDBARTIndexDropPurpose || connection.SessionPurpose == DuckDBPayloadWidenPurpose || connection.SessionPurpose == DuckDBAtomicCreateMigrationPurpose || connection.SessionPurpose == DuckDBColumnAppendPurpose) && connection.DuckDB.ReviewedWrites ||
+			(connection.SessionPurpose == "" || (connection.SessionPurpose == "structure" || connection.SessionPurpose == DuckDBARTIndexPurpose || connection.SessionPurpose == DuckDBARTIndexDropPurpose || connection.SessionPurpose == DuckDBPayloadWidenPurpose || connection.SessionPurpose == DuckDBAtomicCreateMigrationPurpose || connection.SessionPurpose == DuckDBColumnAppendPurpose || connection.SessionPurpose == DuckDBColumnRenamePurpose || connection.SessionPurpose == DuckDBReconstructionPurpose || connection.SessionPurpose == DuckDBTableActionsPurpose || connection.SessionPurpose == DuckDBSequenceCreatePurpose || connection.SessionPurpose == DuckDBEnumCreatePurpose) && connection.DuckDB.ReviewedWrites ||
 				(connection.SessionPurpose == DuckDBValueSearchPurpose || connection.SessionPurpose == DuckDBSchemaWatchPurpose) &&
 					connection.Policy != nil && connection.Policy.ReadOnly && connection.DuckDBFileIdentity == nil && !connection.DuckDB.ReviewedWrites) &&
 			(connection.Policy == nil || connection.Policy.Valid()) &&

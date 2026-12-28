@@ -28,9 +28,11 @@ const (
 var errLogicalRestorePackage = errors.New("The selected DuckDB logical package is unsupported, incomplete or different from the reviewed files.")
 
 type logicalRestoreSelection struct {
+	objects    logicalObjects
 	path       string
 	directory  fileIdentity
 	manifestID [sha256.Size]byte
+	version    int
 	tables     []logicalTable
 	artifacts  []logicalPublishedArtifact
 }
@@ -90,48 +92,62 @@ func readLogicalRestoreSelection(ctx context.Context, fd int, path string) (logi
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		return selection, errLogicalRestorePackage
 	}
-	// v1 bundles use one exact encoding. This also rejects duplicate keys,
+	// Each supported format uses one exact encoding. This also rejects duplicate keys,
 	// extra fields, alternate Unicode spellings and absent zero-valued fields.
 	canonical, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil || !bytes.Equal(append(canonical, '\n'), body) || !validLogicalRestoreManifest(manifest) ||
 		!logicalRestoreEntries(fd, manifest.Artifacts) {
 		return selection, errLogicalRestorePackage
 	}
-	return logicalRestoreSelection{path, fileIdentity{device: dirStat.Dev, inode: dirStat.Ino}, sha256.Sum256(body),
-		manifest.Tables, manifest.Artifacts}, ctx.Err()
+	return logicalRestoreSelection{path: path, directory: fileIdentity{device: dirStat.Dev, inode: dirStat.Ino},
+		manifestID: sha256.Sum256(body), version: manifest.FormatVersion, objects: manifest.logicalObjects, tables: manifest.Tables, artifacts: manifest.Artifacts}, ctx.Err()
 }
 
 func validLogicalRestoreManifest(manifest logicalPublishedManifest) bool {
-	if manifest.Format != "dbeer-duckdb-parquet" || manifest.FormatVersion != 1 || len(manifest.Tables) == 0 ||
+	if manifest.Format != "dbeer-duckdb-parquet" || manifest.FormatVersion < logicalVersion1 || manifest.FormatVersion > logicalVersion4 || len(manifest.Tables) == 0 ||
 		len(manifest.Tables) > logicalMaxTables || len(manifest.Artifacts) != len(manifest.Tables)+2 {
 		return false
 	}
 	expected := map[string]bool{"schema.sql": false, "load.sql": false}
 	last := ""
 	total := 0
+	requiredVersion := logicalVersion1
+	if manifest.present() {
+		requiredVersion = logicalVersion4
+	}
 	for _, table := range manifest.Tables {
+		keys := table.keyColumns()
 		if !protocol.DuckDBLogicalIdentifier(table.Name) || table.Name <= last || len(table.Columns) == 0 ||
 			len(table.Columns) > logicalMaxColumns || table.RowCount < 0 || table.RowCount > logicalMaxRows-total ||
-			!validLogicalDigest(table.Rows) {
+			!validLogicalDigest(table.Rows) || table.Keyless != (len(keys) == 0) || len(keys) > len(table.Columns) ||
+			manifest.FormatVersion == logicalVersion1 && (table.PrimaryKey == "" || table.PrimaryKeyColumns != nil || !table.legacyShape()) ||
+			manifest.FormatVersion >= logicalVersion2 && table.PrimaryKey != "" {
 			return false
 		}
 		total += table.RowCount
 		last = table.Name
 		expected[table.Name+".parquet"] = true
-		seen := make(map[string]bool)
-		primary := false
+		columns := make(map[string]logicalColumn, len(table.Columns))
 		for _, column := range table.Columns {
-			if !protocol.DuckDBLogicalIdentifier(column.Name) || !logicalScalar(column.Type) || seen[column.Name] {
+			if !protocol.DuckDBLogicalIdentifier(column.Name) || !logicalColumnType(column.Type) || columns[column.Name].Name != "" {
 				return false
 			}
-			seen[column.Name] = true
-			if column.Name == table.PrimaryKey {
-				primary = column.Type == "BIGINT" && !column.Nullable
+			columns[column.Name] = column
+		}
+		seen := make(map[string]bool, len(keys))
+		for _, key := range keys {
+			if column, found := columns[key]; !found || column.Nullable || seen[key] {
+				return false
 			}
+			seen[key] = true
 		}
-		if !primary {
-			return false
-		}
+		requiredVersion = max(requiredVersion, table.logicalVersion())
+	}
+	if !manifest.logicalObjects.valid(manifest.Tables) {
+		return false
+	}
+	if _, err := logicalLoadOrder(manifest.Tables); err != nil || manifest.FormatVersion != requiredVersion {
+		return false
 	}
 
 	last = ""

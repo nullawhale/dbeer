@@ -23,6 +23,7 @@ type TuningInspectRequest struct {
 	Target          tableedit.Target `json:"target"`
 }
 type TuningValidationRequest struct {
+	DuckDBTrial         *DuckDBTuningTrial       `json:"duckDBTrial,omitempty"`
 	Version             int                      `json:"version"`
 	Original            ExplainRequest           `json:"original"`
 	Variant             ExplainRequest           `json:"variant"`
@@ -82,6 +83,9 @@ func (r TuningInspectRequest) Valid() bool {
 func (r TuningValidationRequest) Valid() bool {
 	if r.Version != 1 || !tuningSource(r.Original) || !tuningSource(r.Variant) || r.Original.Context.TransactionStatus != "idle" || r.Variant.Context.TransactionStatus != "idle" || r.Original.Mode != "plan" || r.Variant.Mode != "plan" || r.Original.PlanKind == "generic" || r.Variant.PlanKind == "generic" || !r.Target.Valid() || r.Target.Create || r.Target.Reconcile || !tableedit.IsDigest(r.MetadataFingerprint) || r.MaxRows < 1 || r.MaxRows > MaxTuningRows || r.MaxBytes < 1024 || r.MaxBytes > MaxTuningBytes || r.TimeoutMS < 100 || r.TimeoutMS > MaxTuningTimeoutMS || r.Comparison != "multiset" || !(len(r.Original.Parameters) == 0 && len(r.Variant.Parameters) == 0 || reflect.DeepEqual(r.Original.Parameters, r.Variant.Parameters)) || !reflect.DeepEqual(r.Original.Options, r.Variant.Options) || r.Original.PlanKind != r.Variant.PlanKind {
 		return false
+	}
+	if r.DuckDBTrial != nil {
+		return r.validDuckDBTrial()
 	}
 	if r.MariaDBOptimizer == nil && r.Original.SQL == r.Variant.SQL || r.MariaDBOptimizer != nil && (!r.MariaDBOptimizer.Valid() || r.Original.SQL != r.Variant.SQL) {
 		return false
@@ -144,15 +148,16 @@ type TuningInspection struct {
 	MariaDBOptimizer    *MariaDBOptimizerObservation `json:"mariaDBOptimizer,omitempty"`
 }
 type TuningValidation struct {
-	Version       int      `json:"version"`
-	State         string   `json:"state"`
-	Comparison    string   `json:"comparison"`
-	OriginalRows  int      `json:"originalRows"`
-	VariantRows   int      `json:"variantRows"`
-	ComparedBytes int      `json:"comparedBytes"`
-	Complete      bool     `json:"complete"`
-	Scope         string   `json:"scope"`
-	Limitations   []string `json:"limitations"`
+	DuckDBTrial   *DuckDBTuningTrialResult `json:"duckDBTrial,omitempty"`
+	Version       int                      `json:"version"`
+	State         string                   `json:"state"`
+	Comparison    string                   `json:"comparison"`
+	OriginalRows  int                      `json:"originalRows"`
+	VariantRows   int                      `json:"variantRows"`
+	ComparedBytes int                      `json:"comparedBytes"`
+	Complete      bool                     `json:"complete"`
+	Scope         string                   `json:"scope"`
+	Limitations   []string                 `json:"limitations"`
 }
 type TuningSettingPreview struct {
 	SQL        string   `json:"sql"`
@@ -185,7 +190,7 @@ func parseTuning(raw json.RawMessage, kind string) (any, bool) {
 		requiredKeys = []string{"version", "source", "capture", "target"}
 		dst = &TuningInspectRequest{}
 	case "tuning.validate":
-		allowed = "version|original|variant|target|metadataFingerprint|maxRows|maxBytes|timeoutMs|comparison|mariaDBOptimizer"
+		allowed = "version|original|variant|target|metadataFingerprint|maxRows|maxBytes|timeoutMs|comparison|mariaDBOptimizer|duckDBTrial"
 		requiredKeys = []string{"version", "original", "variant", "target", "metadataFingerprint", "maxRows", "maxBytes", "timeoutMs", "comparison"}
 		dst = &TuningValidationRequest{}
 	case "tuning.setting":
@@ -207,6 +212,11 @@ func parseTuning(raw json.RawMessage, kind string) (any, bool) {
 	if _, exists := fields["estimateQueryId"]; exists {
 		var id string
 		if !stringField(fields, "estimateQueryId", &id) || !ValidID(id) {
+			return nil, false
+		}
+	}
+	if v, exists := fields["duckDBTrial"]; exists {
+		if _, ok := changesObject(v, "estimateQueryId|column|estimatedRows", "estimateQueryId", "column", "estimatedRows"); !ok || !structureNoNull(v) {
 			return nil, false
 		}
 	}
@@ -301,6 +311,9 @@ func (r TuningInspection) Valid() bool {
 	return true
 }
 func (r TuningValidation) Valid() bool {
+	if r.DuckDBTrial != nil {
+		return r.validDuckDBTrial()
+	}
 	return r.Version == 1 && (r.State == "inconclusive" || r.State == "observedEqual" || r.State == "observedDifferent") && r.Comparison == "multiset" && r.OriginalRows >= 0 && r.OriginalRows <= MaxTuningRows && r.VariantRows >= 0 && r.VariantRows <= MaxTuningRows && r.ComparedBytes >= 0 && r.ComparedBytes <= MaxTuningBytes && r.Complete == (r.State != "inconclusive") && r.Scope == "sequentialCurrentSession" && tuningTexts(r.Limitations)
 }
 func (r TuningSettingResult) Valid() bool {

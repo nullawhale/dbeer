@@ -6,6 +6,9 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"dbeer/helper/internal/duckdb/schemadraft"
+	"dbeer/helper/internal/tableedit"
 )
 
 const Capability = "synchronizationPlanV1"
@@ -16,14 +19,16 @@ var ErrInvalid = errors.New("invalid synchronization plan")
 var ErrLimit = errors.New("synchronization plan limit")
 
 type Step struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	SQL         string   `json:"sql"`
-	Destructive bool     `json:"destructive"`
-	Manual      bool     `json:"manual"`
-	Reason      string   `json:"reason"`
-	DependsOn   []string `json:"dependsOn"`
-	Selected    bool     `json:"selected"`
+	ID           string                     `json:"id"`
+	Title        string                     `json:"title"`
+	SQL          string                     `json:"sql"`
+	Destructive  bool                       `json:"destructive"`
+	Manual       bool                       `json:"manual"`
+	Reason       string                     `json:"reason"`
+	DependsOn    []string                   `json:"dependsOn"`
+	Selected     bool                       `json:"selected"`
+	DuckDBCreate *tableedit.MigrationObject `json:"duckDBCreate,omitempty"`
+	DuckDBObject *schemadraft.Object        `json:"duckDBObject,omitempty"`
 }
 
 type Plan struct {
@@ -56,7 +61,7 @@ func DigestValid(s string) bool {
 
 func (p Plan) Validate() error {
 	if p.FormatVersion != 1 || (p.Kind != "schema" && p.Kind != "data") ||
-		(p.Engine != "postgresql" && p.Engine != "mysql" && p.Engine != "mariadb" && p.Engine != "sqlite") || !DigestValid(p.ModelDigest) ||
+		(p.Engine != "postgresql" && p.Engine != "mysql" && p.Engine != "mariadb" && p.Engine != "sqlite" && p.Engine != "duckdb") || !DigestValid(p.ModelDigest) ||
 		p.Steps == nil || p.Warnings == nil || len(p.Steps) > MaxSteps || len(p.Warnings) > 64 {
 		return ErrInvalid
 	}
@@ -86,6 +91,9 @@ func (p Plan) Validate() error {
 			deps[id] = true
 		}
 		seen[s.ID] = s
+	}
+	if !p.validDuckDBCreates() {
+		return ErrInvalid
 	}
 	data, err := json.Marshal(p)
 	if err != nil {

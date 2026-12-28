@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "capability": "duckdbTableActionsV1",
+  "purpose": "duckdbTableActions",
+  "baseline": {
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target": {
+      "schema": "main",
+      "table": "action_items",
+      "create": false
+    },
+    "engine": "duckdb",
+    "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "duckDBCatalog": "reviewed structure",
+    "duckDBReconstructionTableIdentity": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "columns": [
+      {
+        "name": "id",
+        "nativeType": "BIGINT",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "label",
+        "nativeType": "VARCHAR",
+        "nullable": true,
+        "canModify": false
+      }
+    ],
+    "keys": [
+      {
+        "kind": "primary",
+        "name": "PRIMARY",
+        "columns": [
+          "id"
+        ],
+        "supported": false
+      }
+    ],
+    "indexes": [],
+    "duckDBComments": {
+      "table": "Reviewed objects",
+      "columns": [
+        null,
+        "Display name"
+      ]
+    },
+    "dependencyProof": false,
+    "limitations": [
+      "Review one table rename or removal. DuckDB checks the original file, table definition and every row before applying the change.",
+      "Reviewed 2 rows."
+    ]
+  },
+  "rename": {
+    "draft": {
+      "columns": [],
+      "authoringVersion": 2,
+      "allowDestructive": true,
+      "renameTable": "new\"items"
+    },
+    "plan": {
+      "id": "table-plan",
+      "baselineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "target": {
+        "schema": "main",
+        "table": "action_items",
+        "create": false
+      },
+      "destructive": true,
+      "resultTarget": {
+        "schema": "main",
+        "table": "new\"items",
+        "create": false
+      },
+      "sql": [
+        "ALTER TABLE \"reviewed structure\".\"main\".\"action_items\" RENAME TO \"new\"\"items\";"
+      ],
+      "risks": [
+        "Reviewed 2 rows.",
+        "The original name will no longer resolve. Update any external queries that use it."
+      ]
+    },
+    "outcome": {
+      "executionId": "execution",
+      "planId": "table-plan",
+      "state": "applied",
+      "steps": [
+        {
+          "state": "applied"
+        }
+      ],
+      "observed": {
+        "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "target": {
+          "schema": "main",
+          "table": "new\"items",
+          "create": false
+        },
+        "engine": "duckdb",
+        "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "duckDBCatalog": "reviewed structure",
+        "duckDBReconstructionTableIdentity": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "columns": [
+          {
+            "name": "id",
+            "nativeType": "BIGINT",
+            "nullable": false,
+            "canModify": false
+          },
+          {
+            "name": "label",
+            "nativeType": "VARCHAR",
+            "nullable": true,
+            "canModify": false
+          }
+        ],
+        "keys": [
+          {
+            "kind": "primary",
+            "name": "PRIMARY",
+            "columns": [
+              "id"
+            ],
+            "supported": false
+          }
+        ],
+        "indexes": [],
+        "duckDBComments": {
+          "table": "Reviewed objects",
+          "columns": [
+            null,
+            "Display name"
+          ]
+        },
+        "dependencyProof": false,
+        "limitations": [
+          "Review one table rename or removal. DuckDB checks the original file, table definition and every row before applying the change.",
+          "Reviewed 2 rows."
+        ]
+      }
+    }
+  },
+  "drop": {
+    "draft": {
+      "columns": [],
+      "authoringVersion": 4,
+      "allowDestructive": true,
+      "dropTable": true
+    },
+    "plan": {
+      "id": "drop-plan",
+      "baselineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "target": {
+        "schema": "main",
+        "table": "action_items",
+        "create": false
+      },
+      "destructive": true,
+      "droppedTarget": true,
+      "sql": [
+        "DROP TABLE \"reviewed structure\".\"main\".\"action_items\" RESTRICT;"
+      ],
+      "risks": [
+        "Reviewed 2 rows.",
+        "This permanently removes the table, its constraints and all of its rows. DuckDB will refuse the removal if it finds dependencies."
+      ]
+    },
+    "outcome": {
+      "executionId": "execution",
+      "planId": "drop-plan",
+      "state": "applied",
+      "steps": [
+        {
+          "state": "applied"
+        }
+      ],
+      "droppedTarget": true
+    }
+  }
+}

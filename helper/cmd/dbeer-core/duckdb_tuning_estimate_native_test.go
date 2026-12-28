@@ -62,14 +62,14 @@ func TestDuckDBFramedTuningRequiresExactOrdinaryEstimate(t *testing.T) {
 				t.Fatal("headless helper reply stream closed")
 			}
 			return response
-		case <-time.After(5 * time.Second):
+		case <-time.After(45 * time.Second):
 			t.Fatal("DuckDB Estimate inspection did not settle")
 			return protocol.Response{}
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
 	if hello := read(); hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBExplainCapability) ||
-		!slices.Contains(hello.Capabilities, protocol.DuckDBTuningInspectCapability) {
+		!slices.Contains(hello.Capabilities, protocol.DuckDBTuningInspectCapability) || !slices.Contains(hello.Capabilities, protocol.DuckDBTuningTrialCapability) {
 		t.Fatal("compiled native Explain did not negotiate")
 	}
 	send(protocol.Command{Type: "duckdb.create", RequestID: "create", Connection: &settings})
@@ -95,7 +95,7 @@ func TestDuckDBFramedTuningRequiresExactOrdinaryEstimate(t *testing.T) {
 	owner := read()
 	if owner.Type != "connect.result" || owner.Engine != "duckdb" || owner.ExplainSupport == nil || !owner.ExplainSupport.Valid() ||
 		!slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || !slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
-		!slices.Contains(owner.Capabilities, protocol.DuckDBTuningInspectCapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBTuningInspectCapability) || !slices.Contains(owner.Capabilities, protocol.DuckDBTuningTrialCapability) ||
 		owner.TransactionStatus != "idle" {
 		t.Fatal("only the exact native read-only mode should be offered")
 	}
@@ -152,6 +152,38 @@ func TestDuckDBFramedTuningRequiresExactOrdinaryEstimate(t *testing.T) {
 		known.TransactionStatus != "idle" || known.TuningInspection == nil || !known.TuningInspection.Valid() ||
 		known.TuningInspection.DuckDBART == nil || known.TuningInspection.DuckDBART.Column != "lookup_key" {
 		t.Fatal("typed tuning insight lost native evidence or original context", known.Type, known.Message)
+	}
+	trial := protocol.TuningValidationRequest{Version: 1, Original: second.Source, Variant: second.Source, Target: second.Target,
+		MetadataFingerprint: known.TuningInspection.MetadataFingerprint, MaxRows: 1000, MaxBytes: 1 << 20, TimeoutMS: 30000, Comparison: "multiset",
+		DuckDBTrial: &protocol.DuckDBTuningTrial{EstimateQueryID: second.EstimateQueryID, Column: "lookup_key", EstimatedRows: known.TuningInspection.DuckDBART.EstimatedRows}}
+	trialCommand := protocol.Command{Type: "tuning.validate", RequestID: "trial", SessionID: owner.SessionID, QueryID: "trial-query", TuningValidation: &trial}
+	send(trialCommand)
+	if denied := read(); denied.Type != "error" || !denied.SQLNotExecuted {
+		t.Fatal("unreviewed copy trial", denied.Type, denied.Message)
+	}
+	send(protocol.Command{Type: "operation.assess", RequestID: "trial-assessment", QueryID: "review-trial", SessionID: owner.SessionID,
+		Operations: []protocol.OperationRequest{{Type: "tuning.validate", TuningValidation: &trial}}})
+	review := read()
+	if review.Assessment == nil || !review.Assessment.Policy.ReadOnly || review.Assessment.Decision != "confirm" || review.Assessment.Authorization == "" ||
+		len(review.Assessment.Operations) != 1 || review.Assessment.Operations[0].Kind != "read" {
+		t.Fatal("copy trial did not require a separate confirmation", review.Type, review.Message)
+	}
+	trialCommand.RequestID = "approved-trial"
+	trialCommand.QueryID = "approved-trial-query"
+	trialCommand.Authorization = review.Assessment.Authorization
+	send(trialCommand)
+	started, terminal := read(), read()
+	if started.Type != "query.started" || terminal.Type != "tuning.validate.result" || terminal.TuningValidation == nil ||
+		!terminal.TuningValidation.Valid() || terminal.TuningValidation.DuckDBTrial == nil ||
+		terminal.TuningValidation.DuckDBTrial.Trial != *trial.DuckDBTrial || terminal.TuningValidation.State != "observedEqual" ||
+		terminal.TuningValidation.DuckDBTrial.DraftDigest != "" || terminal.SessionID != owner.SessionID {
+		t.Fatal("private trial lost correlation or bypassed editor limits", started.Type, terminal.Type, terminal.Message)
+	}
+	trialCommand.RequestID = "replay-trial"
+	trialCommand.QueryID = "replay-trial-query"
+	send(trialCommand)
+	if denied := read(); denied.Type != "error" || !denied.SQLNotExecuted {
+		t.Fatal("replayed copy trial", denied.Type)
 	}
 	send(protocol.Command{Type: "connect", RequestID: "peer", Connection: &settings})
 	peer := read()

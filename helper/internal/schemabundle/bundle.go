@@ -82,8 +82,13 @@ func Supported(engine string) bool {
 	return engine == "postgresql" || engine == "mysql" || engine == "mariadb" || engine == "sqlite" || engine == "duckdb"
 }
 
+const DuckDBObjectsVersion = 3
+
 // FormatVersion is independent of the capability used to transport a bundle.
 func FormatVersion(capture sc.Capture) int {
+	if capture.IncludesDuckDBObjects() {
+		return DuckDBObjectsVersion
+	}
 	for _, inventory := range capture.Inventories {
 		if inventory.MariaDBDatabaseOptions != nil {
 			return MariaDBDatabaseOptionsVersion
@@ -93,7 +98,8 @@ func FormatVersion(capture sc.Capture) int {
 }
 
 func SupportsFormatVersion(version int, engine string) bool {
-	return version == Version || version == MariaDBDatabaseOptionsVersion && engine == "mariadb"
+	return version == Version || version == MariaDBDatabaseOptionsVersion && engine == "mariadb" ||
+		version == DuckDBObjectsVersion && engine == "duckdb"
 }
 func SchemasValid(engine string, schemas []string) bool {
 	if !Supported(engine) || len(schemas) < 1 || len(schemas) > 32 {
@@ -173,6 +179,9 @@ func Build(ctx context.Context, dir string, capture sc.Capture, schemas []string
 	if c.Context.Engine == "sqlite" {
 		r.Manifest.ExcludedObjectKinds = []string{"views", "routines", "privileges", "statistics", "physicalContents", "sequenceCounters", "autoIncrementCounters"}
 	}
+	if c.IncludesDuckDBObjects() {
+		r.Manifest.ExcludedObjectKinds = []string{"routines", "triggers", "privileges", "statistics", "physicalContents", "sequenceCounters", "autoIncrementCounters"}
+	}
 	captures, err := jsonBytes(c)
 	if err != nil {
 		return nil, err
@@ -235,7 +244,8 @@ func Build(ctx context.Context, dir string, capture sc.Capture, schemas []string
 			return nil, e
 		}
 		ref := root.ref
-		if !validRoot(ref, selected) {
+		if !validRoot(ref, selected) && !(c.IncludesDuckDBObjects() && ref.Kind == "view" && ref.Schema == "main" &&
+			sc.ValidName(ref.Name) && ref.Table == "" && !ref.RowType) {
 			return nil, ErrInvalid
 		}
 		key := refKey(ref)

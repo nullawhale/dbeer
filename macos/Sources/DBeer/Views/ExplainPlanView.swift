@@ -86,6 +86,7 @@ struct ExplainPlanView: View {
             if let dml = plan.dmlOutcome ?? plan.result?.dml { ExplainDMLStatusView(outcome: dml) }
             if let failure = plan.failure { Text(failure.message).foregroundStyle(.red).textSelection(.enabled) }
             if let result = plan.result {
+                let output = ExplainOperatorRows(result)
                 let format = plan.request.duckDBFormat?.label ?? (result.format ?? result.support.format).uppercased()
                 Text("\(result.support.engine.displayName) \(result.support.serverVersion) · \(format) · Command completed")
                     .font(.caption).foregroundStyle(.secondary)
@@ -107,7 +108,7 @@ struct ExplainPlanView: View {
                     }
                 } else if display.wrappedValue == .raw || result.status != "tree" {
                     ScrollView([.horizontal, .vertical]) {
-                        Text(result.raw).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(verbatim: result.raw).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     HStack {
@@ -123,7 +124,8 @@ struct ExplainPlanView: View {
                             Button { reveal(entry.id, in: result) } label: { Label(entry.operation, systemImage: "flame").lineLimit(1) }.controlHover()
                         }
                     }
-                    Text(engine == .sqlite ?
+                    Text(engine == .duckdb ?
+                        "DuckDB records operator totals across threads. Parallel work can exceed elapsed time." : engine == .sqlite ?
                         "SQLite EQP reports strategy and native id/parent/aux/detail fields. It does not report actual row counts, elapsed time or planner cost." :
                         "Inclusive parent and child values overlap. Do not add them; parallel work can exceed wall time.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -142,7 +144,7 @@ struct ExplainPlanView: View {
                                     }
                                     if ranking.entries.contains(where: { $0.id == row.id }) { Image(systemName: "flame").foregroundStyle(.orange) }
                                     Text(row.node.operation).lineLimit(2)
-                                    if let badge = ExplainMetricPresentation.rowBadge(row.node) {
+                                    if let badge = output.badge(row.node) {
                                         Text(badge).font(.caption).foregroundStyle(.secondary)
                                     }
                                     if result.roots.contains(row.id) { Text(engine == .sqlite ? "EQP root" : "Plan total").font(.caption).foregroundStyle(.secondary) }
@@ -158,7 +160,7 @@ struct ExplainPlanView: View {
                                 if let node = result.nodes.first(where: { $0.id == selected.wrappedValue }) ?? result.nodes.first {
                                     Text(node.operation).font(.headline)
                                     Text(node.execution == "notExecuted" ? "Not executed" : node.execution.capitalized).foregroundStyle(.secondary)
-                                    if result.support.engine != .sqlite { ExplainAdvancedMetricsView(node: node) }
+                                    if result.support.engine != .sqlite { ExplainAdvancedMetricsView(node: node, output: output) }
                                     ForEach(node.metrics.keys.sorted(), id: \.self) { key in
                                         Text("\(ExplainMetricPresentation.title(key)): \(ExplainMetricPresentation.label(node.metrics[key]!))").textSelection(.enabled)
                                     }

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"dbeer/helper/internal/duckscalar"
 	"dbeer/helper/internal/protocol"
 	"github.com/google/uuid"
 )
@@ -20,7 +21,7 @@ func (s *Session) SupportsDuckDBBrowseFilters() bool {
 	return s.conn.Ptr != nil && !s.agentIdentityVerified && s.schemaWatch == nil
 }
 
-func (s *Session) compileBrowseFilters(ctx context.Context, relation catalogRelation, root protocol.CatalogFilterExpression) (string, []any, error) {
+func (s *Session) compileBrowseFilters(ctx context.Context, relation catalogRelation, root protocol.CatalogFilterExpression, pickerType string, label bool) (string, []any, error) {
 	_, rows, err := s.catalogQuery(ctx, catalogColumns, relation.args()...)
 	if err != nil {
 		return "", nil, err
@@ -29,6 +30,19 @@ func (s *Session) compileBrowseFilters(ctx context.Context, relation catalogRela
 	for _, row := range rows {
 		if row[4] == "" {
 			columns[row[0].(string)] = row[1].(string)
+		}
+	}
+	if pickerType == "" && s.SupportsDuckDBSearchPredicates() && !s.SupportsDuckDBExactBrowse() {
+		lower, upper := root.DuckDBSearchBounds()
+		if s.valueSearch && upper != nil {
+			return duckDBSearchInterval(*lower, *upper, columns[lower.Column])
+		}
+		if lower != nil && upper == nil && protocol.DuckDBSearchKind(columns[lower.Column]) != "" {
+			predicate, arg, err := duckDBSearchCondition(*lower, columns[lower.Column], false)
+			if arg == nil || err != nil {
+				return predicate, nil, err
+			}
+			return predicate, []any{arg}, nil
 		}
 	}
 	var values []any
@@ -53,7 +67,15 @@ func (s *Session) compileBrowseFilters(ctx context.Context, relation catalogRela
 				return "", errDuckDBBrowseFilter
 			}
 		}
-		sql, arg, err := duckDBBrowseCondition(condition, columns[condition.Column])
+		compileCondition := duckDBBrowseCondition
+		if pickerType != "" && (columns[condition.Column] != pickerType || !s.SupportsDuckDBReviewedForeignKey() ||
+			condition.Operator != "eq" && !(label && pickerType == "VARCHAR" && condition.Operator == "contains")) {
+			return "", errDuckDBBrowseFilter
+		}
+		if s.SupportsDuckDBExactBrowse() || pickerType != "" {
+			compileCondition = exactBrowseCondition
+		}
+		sql, arg, err := compileCondition(condition, columns[condition.Column])
 		if err != nil {
 			return "", err
 		}
@@ -64,6 +86,36 @@ func (s *Session) compileBrowseFilters(ctx context.Context, relation catalogRela
 	}
 	sql, err := compile(root)
 	return sql, values, err
+}
+
+// Never broaden the operand set of relationship, search or write owners.
+func (s *Session) SupportsDuckDBExactBrowse() bool {
+	return s.SupportsDuckDBBrowseSort() && s.SupportsDuckDBFreshSample()
+}
+
+func exactBrowseCondition(condition protocol.CatalogFilter, nativeType string) (string, any, error) {
+	if protocol.DuckDBSearchKind(nativeType) == "" {
+		return duckDBBrowseCondition(condition, nativeType)
+	}
+	if !condition.Valid() || condition.NativeValue != nil || condition.SQLiteValue != nil {
+		return "", nil, errDuckDBBrowseFilter
+	}
+	column := quoteCatalogIdentifier(condition.Column)
+	switch condition.Operator {
+	case "isNull":
+		return column + " IS NULL", nil, nil
+	case "isNotNull":
+		return column + " IS NOT NULL", nil, nil
+	}
+	op := map[string]string{"eq": "=", "ne": "<>", "lt": "<", "lte": "<=", "gt": ">", "gte": ">="}[condition.Operator]
+	if op == "" || condition.Value == nil || nativeType == "BOOLEAN" && op != "=" && op != "<>" {
+		return "", nil, errDuckDBBrowseFilter
+	}
+	value, ok := duckscalar.Canonical(nativeType, *condition.Value)
+	if !ok {
+		return "", nil, errDuckDBBrowseFilter
+	}
+	return column + " " + op + " CAST(? AS " + nativeType + ")", value, nil
 }
 
 func duckDBBrowseCondition(condition protocol.CatalogFilter, nativeType string) (string, any, error) {

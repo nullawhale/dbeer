@@ -32,6 +32,23 @@ type DuckDBLogicalRestoreReview struct {
 	ID            string                      `json:"id"`
 	PackageSHA256 string                      `json:"packageSHA256"`
 	Tables        []DuckDBLogicalRestoreTable `json:"tables"`
+	Objects       *DuckDBLogicalObjects       `json:"objects,omitempty"`
+}
+
+// V4 carries counts only. No user expressions, default values or file
+// contents are sent to the client to prepare a restore review.
+type DuckDBLogicalObjects struct {
+	Sequences int `json:"sequences"`
+	EnumTypes int `json:"enumTypes"`
+	Views     int `json:"views"`
+	Defaults  int `json:"defaults"`
+	Generated int `json:"generated"`
+}
+
+func (o DuckDBLogicalObjects) Valid(tableCount int) bool {
+	return o.Sequences >= 0 && o.Sequences <= 16 && o.EnumTypes >= 0 && o.EnumTypes <= 16 &&
+		o.Views >= 0 && o.Views <= 16 && o.Defaults >= 0 && o.Defaults <= 16*tableCount &&
+		o.Generated >= 0 && o.Generated <= 16*tableCount-o.Defaults && o != (DuckDBLogicalObjects{})
 }
 
 type DuckDBLogicalRestoreReceipt struct {
@@ -67,7 +84,7 @@ func (r DuckDBLogicalRestoreReview) Valid() bool {
 		}
 		last, total = table.Name, total+table.RowCount
 	}
-	return true
+	return r.Objects == nil || r.Objects.Valid(len(r.Tables))
 }
 
 func (r DuckDBLogicalRestoreReceipt) Valid() bool {

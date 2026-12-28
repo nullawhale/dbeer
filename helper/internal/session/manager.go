@@ -83,7 +83,7 @@ func (manager *Manager) Submit(command protocol.Command) bool {
 }
 
 func (manager *Manager) markPending(command protocol.Command) {
-	if strings.HasPrefix(command.Type, "tuning.") || (command.Type == "monitor.snapshot" || command.Type == "monitor.schema") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "catalog" || isCatalogMetadata(command.Type) || command.Type == "changes.preview" || command.Type == "changes.apply" || isStructure(command.Type) || isImport(command.Type) || isDuckDBFileBackup(command.Type) {
+	if strings.HasPrefix(command.Type, "tuning.") || (command.Type == "monitor.snapshot" || command.Type == "monitor.schema") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "catalog" || isCatalogMetadata(command.Type) || command.Type == "changes.preview" || command.Type == "changes.apply" || isStructure(command.Type) || isImport(command.Type) || isDuckDBFileBackup(command.Type) || protocol.IsDuckDBCheckpoint(command.Type) {
 		manager.controlMu.Lock()
 		manager.pendingQueries[command.QueryID] = pendingQuery{sessionID: command.SessionID}
 		manager.controlMu.Unlock()
@@ -119,6 +119,8 @@ type duckDBStructureCreator interface {
 	SupportsReviewedARTIndexDrop() bool
 	SupportsReviewedPayloadWiden() bool
 	SupportsReviewedColumnAppend() bool
+	SupportsReviewedColumnRename() bool
+	SupportsReviewedReconstruction() bool
 	SupportsRetainedStructureStatus() bool
 }
 
@@ -127,7 +129,36 @@ type duckDBAtomicCreateMigrationOwner interface {
 	SupportsReviewedAtomicCreateMigration() bool
 }
 
+func duckDBAllowsAtomicCreateAppend(physical adapter.Session) bool {
+	supported, ok := physical.(interface{ SupportsReviewedAtomicCreateAppend() bool })
+	return ok && supported.SupportsReviewedAtomicCreateAppend()
+}
+
+func duckDBTableActionsOwner(physical adapter.Session) bool {
+	owner, ok := physical.(interface{ SupportsReviewedTableActions() bool })
+	return ok && owner.SupportsReviewedTableActions()
+}
+
+func duckDBEnumCreateOwner(physical adapter.Session) bool {
+	owner, ok := physical.(interface{ SupportsReviewedEnumCreate() bool })
+	return ok && owner.SupportsReviewedEnumCreate()
+}
+
+func duckDBSequenceCreateOwner(physical adapter.Session) bool {
+	owner, ok := physical.(interface{ SupportsReviewedSequenceCreate() bool })
+	return ok && owner.SupportsReviewedSequenceCreate()
+}
+
 func duckDBStructureCapability(physical adapter.Session) string {
+	if duckDBEnumCreateOwner(physical) {
+		return protocol.DuckDBEnumCreateCapability
+	}
+	if duckDBSequenceCreateOwner(physical) {
+		return protocol.DuckDBSequenceCreateCapability
+	}
+	if duckDBTableActionsOwner(physical) {
+		return protocol.DuckDBTableActionsCapability
+	}
 	if atomic, ok := physical.(duckDBAtomicCreateMigrationOwner); ok && atomic.SupportsReviewedAtomicCreateMigration() {
 		return protocol.DuckDBAtomicCreateMigrationCapability
 	}
@@ -147,11 +178,26 @@ func duckDBStructureCapability(physical adapter.Session) string {
 		if structure.SupportsReviewedColumnAppend() {
 			return protocol.DuckDBColumnAppendCapability
 		}
+		if structure.SupportsReviewedColumnRename() {
+			return protocol.DuckDBColumnRenameCapability
+		}
+		if structure.SupportsReviewedReconstruction() {
+			return protocol.DuckDBReconstructionCapability
+		}
 	}
 	return ""
 }
 
 func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) bool {
+	if command.Type == "structure.migration.reconcile" && command.Structure != nil &&
+		command.Structure.Migration != nil && command.Structure.Migration.DuckDBInspection != nil {
+		inspection := command.Structure.Migration.DuckDBInspection
+		if (inspection.DuckDBEnum != nil) != duckDBEnumCreateOwner(physical) ||
+			(inspection.Sequence != nil) != duckDBSequenceCreateOwner(physical) ||
+			inspection.IncludeViews && duckDBStructureCapability(physical) != protocol.DuckDBReconstructionCapability {
+			return false
+		}
+	}
 	if atomic, ok := physical.(duckDBAtomicCreateMigrationOwner); ok && atomic.DuckDBAtomicCreateMigrationOwner() {
 		switch command.Type {
 		case "operation.assess":
@@ -163,19 +209,34 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 			return true
 		default:
 			return atomic.SupportsReviewedAtomicCreateMigration() && command.Structure != nil &&
-				command.Structure.ValidDuckDBAtomicCreateMigration(command.Type)
+				(command.Structure.ValidDuckDBAtomicCreateMigration(command.Type) ||
+					duckDBAllowsAtomicCreateAppend(physical) && command.Structure.ValidDuckDBAtomicCreateAppend(command.Type))
 		}
 	}
 	if structure, ok := physical.(duckDBStructureCreator); ok && structure.SupportsRetainedStructureStatus() {
 		switch command.Type {
 		case "operation.assess":
-			return len(command.Operations) == 1 && command.Operations[0].Type == "structure.apply" && duckDBStructureCapability(physical) != ""
+			return len(command.Operations) == 1 && duckDBStructureCapability(physical) != "" &&
+				(command.Operations[0].Type == "structure.apply" || command.Operations[0].Type == "structure.validate" && structure.SupportsReviewedReconstruction())
+		case "structure.validate":
+			return structure.SupportsReviewedReconstruction() && command.Structure != nil && command.Structure.ValidDuckDBReconstruction(command.Type)
 		case "structure.load", "structure.preview", "structure.apply":
 			return command.Structure != nil &&
 				(structure.SupportsReviewedStructureCreate() && command.Structure.ValidDuckDBCreate(command.Type) ||
 					(structure.SupportsReviewedARTIndexCreate() || structure.SupportsReviewedARTIndexDrop()) && command.Structure.ValidDuckDBARTIndex(command.Type) ||
 					structure.SupportsReviewedPayloadWiden() && command.Structure.ValidDuckDBPayloadWiden(command.Type) ||
-					structure.SupportsReviewedColumnAppend() && command.Structure.ValidDuckDBColumnAppend(command.Type))
+					structure.SupportsReviewedColumnAppend() && command.Structure.ValidDuckDBColumnAppend(command.Type) ||
+					structure.SupportsReviewedColumnRename() && command.Structure.ValidDuckDBColumnRename(command.Type) ||
+					structure.SupportsReviewedReconstruction() && command.Structure.ValidDuckDBReconstruction(command.Type) ||
+					duckDBSequenceCreateOwner(physical) && command.Structure.ValidDuckDBSequenceCreate(command.Type) ||
+					duckDBEnumCreateOwner(physical) && command.Structure.ValidDuckDBEnumCreate(command.Type) ||
+					duckDBTableActionsOwner(physical) && command.Structure.ValidDuckDBTableActions(command.Type))
+		case "structure.migration.reconcile":
+			if command.Structure == nil || !command.Structure.ValidDuckDBAtomicCreateMigration(command.Type) || duckDBStructureCapability(physical) == "" {
+				return false
+			}
+			n := len(command.Structure.Migration.DuckDBInspection.Tables)
+			return n == 1 || n == 2 && duckDBTableActionsOwner(physical)
 		case "structure.status", "structure.close":
 			return command.Structure != nil && command.Structure.ValidDuckDBCreate(command.Type)
 		case "cancel", "disconnect":
@@ -187,6 +248,8 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 	switch command.Type {
 	case "execute", "operation.assess", "cancel", "disconnect":
 		return true
+	case "monitor.snapshot":
+		return duckDBLocalMonitor(physical) && command.ValidDuckDBLocalMonitor()
 	case "monitor.schema":
 		observer, ok := physical.(adapter.DuckDBSchemaObserver)
 		return ok && observer.SupportsDuckDBSchemaWatch() && command.ValidDuckDBSchemaWatchPoll()
@@ -195,27 +258,51 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 			return false
 		}
 		switch command.Catalog.Kind {
+		case "completion":
+			reader, ok := physical.(interface{ SupportsDuckDBCompletion() bool })
+			return ok && reader.SupportsDuckDBCompletion() && command.ValidDuckDBCompletion()
+		case protocol.DuckDBSearchPreviewKind:
+			preview, ok := physical.(interface{ SupportsDuckDBSearchPreview() bool })
+			return ok && preview.SupportsDuckDBSearchPreview() && command.ValidDuckDBSearchPreview()
 		case protocol.DuckDBFreshSampleCatalogKind:
 			sample, ok := physical.(interface{ SupportsDuckDBFreshSample() bool })
 			return ok && sample.SupportsDuckDBFreshSample() && command.ValidDuckDBProfileSample()
 		case protocol.DuckDBStorageInfoCatalogKind:
 			storage, ok := physical.(interface{ SupportsDuckDBStorageInfo() bool })
 			return ok && storage.SupportsDuckDBStorageInfo() && command.ValidDuckDBStorageInfo()
-		case protocol.DuckDBIncomingRelationsCatalogKind:
+		case protocol.DuckDBIncomingRelationsCatalogKind, protocol.DuckDBExactIncomingCatalogKind:
+			if command.Catalog.Kind == protocol.DuckDBExactIncomingCatalogKind {
+				reader, ok := physical.(interface{ SupportsDuckDBExactBrowse() bool })
+				if !ok || !reader.SupportsDuckDBExactBrowse() {
+					return false
+				}
+			}
 			incoming, ok := physical.(interface{ SupportsDuckDBIncomingRelations() bool })
 			return ok && incoming.SupportsDuckDBIncomingRelations() && command.ValidDuckDBIncomingRelations()
+		case protocol.DuckDBForeignKeyPickerCatalogKind:
+			picker, ok := physical.(interface{ SupportsDuckDBReviewedForeignKey() bool })
+			return ok && picker.SupportsDuckDBReviewedForeignKey() && command.ValidDuckDBForeignKeyPicker()
 		default:
 			return true
 		}
 	case "catalog.page", "catalog.batch", "catalog.close":
 		reader, ok := physical.(adapter.DuckDBCatalogMetadataReader)
-		return ok && reader.SupportsDuckDBCatalogMetadata() && command.ValidDuckDBCatalogMetadataCommand()
+		if !ok || !reader.SupportsDuckDBCatalogMetadata() || !command.ValidDuckDBCatalogMetadataCommand() {
+			return false
+		}
+		return !slices.ContainsFunc(command.CatalogMetadata.Selectors, protocol.DuckDBRelationMetadataSelector) ||
+			duckDBRelationMetadataAvailable(physical)
 	case "explain.run":
 		_, ok := duckDBExplainSupport(physical)
 		return ok && command.Explain != nil
+	case "tuning.validate":
+		trial, ok := physical.(duckDBTuningTrialOwner)
+		return ok && trial.SupportsDuckDBTuningTrial() && command.TuningValidation != nil && command.TuningValidation.DuckDBTrial != nil && command.TuningValidation.Valid()
 	case "tuning.inspect":
 		tuning, ok := physical.(duckDBTuningInspector)
 		return ok && tuning.SupportsDuckDBTuningInspect() && command.TuningInspect != nil && command.TuningInspect.Valid()
+	case protocol.DuckDBCheckpointPreview, protocol.DuckDBCheckpointApply:
+		return duckDBCheckpointAvailable(physical) && command.ValidDuckDBCheckpoint()
 	case "duckdb.backup":
 		_, ok := physical.(adapter.DuckDBBackupSession)
 		return ok && command.DuckDBBackup != nil && command.DuckDBBackup.Valid()
@@ -233,6 +320,33 @@ func duckDBAllowsCommand(physical adapter.Session, command protocol.Command) boo
 func duckDBTypedParametersSupported(physical adapter.Session) bool {
 	session, ok := physical.(interface{ SupportsDuckDBTypedParameters() bool })
 	return ok && session.SupportsDuckDBTypedParameters()
+}
+
+func duckDBScalarParametersSupported(physical adapter.Session) bool {
+	session, ok := physical.(interface{ SupportsDuckDBScalarParameters() bool })
+	return ok && session.SupportsDuckDBScalarParameters()
+}
+
+func duckDBParameterOwnerSupports(physical adapter.Session, command protocol.Command) bool {
+	if !duckDBTypedParametersSupported(physical) {
+		return false
+	}
+	if duckDBScalarParametersSupported(physical) {
+		return true
+	}
+	requiresScalars := func(parameters []protocol.QueryParameter, explain *protocol.ExplainRequest) bool {
+		return protocol.NeedsDuckDBScalarParameters(parameters) ||
+			explain != nil && protocol.NeedsDuckDBScalarParameters(explain.Parameters)
+	}
+	if requiresScalars(command.Parameters, command.Explain) {
+		return false
+	}
+	for _, operation := range command.Operations {
+		if requiresScalars(operation.Parameters, operation.Explain) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasDuckDBParameterIntent(command protocol.Command) bool {
@@ -288,7 +402,7 @@ func duckDBExplainSupport(physical adapter.Session) (protocol.ExplainSupport, bo
 // Keep them distinct from terminal failures of dispatched database commands.
 func rejectedCommand(command protocol.Command, category, message string) protocol.Response {
 	response := protocol.ErrorResponse(command, category, message)
-	response.SQLNotExecuted = strings.HasPrefix(command.Type, "tuning.") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || isImport(command.Type) ||
+	response.SQLNotExecuted = protocol.IsDuckDBCheckpoint(command.Type) || strings.HasPrefix(command.Type, "tuning.") || command.Type == "execute" || command.Type == "command.execute" || command.Type == "explain.run" || command.Type == "structure.apply" || command.Type == "structure.physical.apply" || command.Type == "structure.migration.apply" || command.Type == "structure.validate" || isImport(command.Type) ||
 		command.Catalog != nil && (command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind || command.Catalog.Kind == protocol.DuckDBStorageInfoCatalogKind)
 	return response
 }
@@ -410,12 +524,22 @@ func (manager *Manager) run() {
 					continue
 				}
 				id := hex.EncodeToString(randomID[:])
-				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure" || command.Connection.SessionPurpose == protocol.DuckDBARTIndexPurpose || command.Connection.SessionPurpose == protocol.DuckDBARTIndexDropPurpose || command.Connection.SessionPurpose == protocol.DuckDBPayloadWidenPurpose || command.Connection.SessionPurpose == protocol.DuckDBAtomicCreateMigrationPurpose || command.Connection.SessionPurpose == protocol.DuckDBColumnAppendPurpose, importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
+				owner := &owner{id: id, structureOnly: command.Connection.SessionPurpose == "structure" || command.Connection.SessionPurpose == protocol.DuckDBARTIndexPurpose || command.Connection.SessionPurpose == protocol.DuckDBARTIndexDropPurpose || command.Connection.SessionPurpose == protocol.DuckDBPayloadWidenPurpose || command.Connection.SessionPurpose == protocol.DuckDBAtomicCreateMigrationPurpose || command.Connection.SessionPurpose == protocol.DuckDBColumnAppendPurpose || command.Connection.SessionPurpose == protocol.DuckDBColumnRenamePurpose || command.Connection.SessionPurpose == protocol.DuckDBReconstructionPurpose || command.Connection.SessionPurpose == protocol.DuckDBTableActionsPurpose || command.Connection.SessionPurpose == protocol.DuckDBSequenceCreatePurpose || command.Connection.SessionPurpose == protocol.DuckDBEnumCreatePurpose, importOnly: command.Connection.SessionPurpose == "import", monitorOnly: command.Connection.SessionPurpose == "monitor" || command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose, manager: manager, commands: make(chan protocol.Command, 1), shutdown: make(chan struct{})}
+				if id := command.Connection.DuckDBLinkOwner; id != "" {
+					source := owners[id]
+					if !command.Connection.Valid() || source.duckDBLinkOrigin(command.Connection.DuckDB.Path) == nil {
+						if !emit(protocol.ErrorResponse(command, "capability", "The connected read-only DuckDB link target is unavailable.")) {
+							return
+						}
+						continue
+					}
+					owner.linkSource = source
+				}
 				if command.Connection.SessionPurpose == protocol.DuckDBSchemaWatchPurpose {
 					source := owners[command.Connection.DuckDBSchemaWatchSource]
 					identity := source.schemaWatchSourceIdentity(command.Connection.DuckDB.Path)
 					if identity == "" {
-						if !emit(protocol.ErrorResponse(command, "capability", "The original managed DuckDB observation source is unavailable.")) {
+						if !emit(protocol.ErrorResponse(command, "capability", "The original DuckDB observation source is unavailable.")) {
 							return
 						}
 						continue
@@ -486,6 +610,9 @@ type owner struct {
 	structureOnly       bool
 	importOnly          bool
 	monitorOnly         bool
+	linkSource          *owner
+	linkPath            string
+	linkOpener          adapter.OpenFunc
 	schemaWatchSource   *owner
 	schemaWatchPath     string
 	schemaWatchIdentity string
@@ -684,7 +811,15 @@ func (owner *owner) run(connectCommand protocol.Command) {
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer func() { cancel() }()
 	go func() {
-		physical, err := owner.manager.opener(ctx, connection)
+		open := owner.manager.opener
+		if connection.DuckDBLinkOwner != "" {
+			open = owner.linkSource.duckDBLinkOrigin(connection.DuckDB.Path)
+			if open == nil {
+				result <- operation{err: &adapter.ConnectionError{Category: "conflict", Message: "The original DuckDB link target disconnected."}}
+				return
+			}
+		}
+		physical, err := open(ctx, connection)
 		if physical == nil && err == nil {
 			err = errors.New("adapter returned no session")
 		}
@@ -708,6 +843,16 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						want = protocol.DuckDBAtomicCreateMigrationCapability
 					case protocol.DuckDBColumnAppendPurpose:
 						want = protocol.DuckDBColumnAppendCapability
+					case protocol.DuckDBColumnRenamePurpose:
+						want = protocol.DuckDBColumnRenameCapability
+					case protocol.DuckDBEnumCreatePurpose:
+						want = protocol.DuckDBEnumCreateCapability
+					case protocol.DuckDBSequenceCreatePurpose:
+						want = protocol.DuckDBSequenceCreateCapability
+					case protocol.DuckDBTableActionsPurpose:
+						want = protocol.DuckDBTableActionsCapability
+					case protocol.DuckDBReconstructionPurpose:
+						want = protocol.DuckDBReconstructionCapability
 					}
 					if duckDBStructureCapability(physical) != want {
 						err = &adapter.ConnectionError{Category: "capability", Message: "The dedicated native DuckDB structure operation is unavailable."}
@@ -747,8 +892,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 	transportFailed := false
 	for {
 		if stopping && !routingClosed {
-			if managedDuckDBOwner {
+			if engine == "duckdb" {
 				owner.controlMu.Lock()
+				owner.linkOpener = nil
 				owner.schemaWatchIdentity = ""
 				owner.controlMu.Unlock()
 			}
@@ -829,6 +975,12 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					pending.Connection.SSH.Password, pending.Connection.SSH.Passphrase = "", ""
 				}
 				physical, txStatus = completed.session, completed.txStatus
+				if owner.linkSource != nil {
+					if owner.linkSource.duckDBLinkOrigin(connection.DuckDB.Path) == nil {
+						completed.err = &adapter.ConnectionError{Category: "conflict", Message: "The original DuckDB link target disconnected."}
+					}
+					owner.linkSource = nil
+				}
 				if monitored, ok := physical.(interface{ TransportDone() <-chan struct{} }); ok {
 					transportDone = monitored.TransportDone()
 					select {
@@ -850,14 +1002,24 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					response := protocol.Response{Type: "connect.result", RequestID: pending.RequestID, SessionID: owner.id, Engine: engine, Capabilities: adapter.Capabilities(engine), TransactionStatus: txStatus}
 					if engine == "duckdb" {
 						if owner.structureOnly {
+							capability := duckDBStructureCapability(physical)
 							response.Capabilities = []string{"cancel", "executionPolicy", "operationAssessment", tableedit.Capability,
-								protocol.DuckDBReviewedWriteCapability, duckDBStructureCapability(physical)}
+								protocol.DuckDBReviewedWriteCapability, capability}
+							if capability == protocol.DuckDBStructureCreateCapability || capability == protocol.DuckDBAtomicCreateMigrationCapability {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBTypedStructureCreateCapability)
+							}
+							if capability == protocol.DuckDBAtomicCreateMigrationCapability {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBAtomicCreateGroupCapability)
+								if duckDBAllowsAtomicCreateAppend(physical) {
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBAtomicCreateAppendCapability)
+								}
+							}
 							outgoing = append(outgoing, response)
 							continue
 						}
 						if duckDBSchemaWatchOwner {
 							if owner.schemaWatchSource.schemaWatchSourceIdentity(connection.DuckDB.Path) != connection.DuckDBSchemaWatchIdentity {
-								outgoing = append(outgoing, protocol.ErrorResponse(pending, "conflict", "The original managed DuckDB observation source changed."))
+								outgoing = append(outgoing, protocol.ErrorResponse(pending, "conflict", "The original DuckDB observation source changed."))
 								stopping = true
 								continue
 							}
@@ -878,6 +1040,18 @@ func (owner *owner) run(connectCommand protocol.Command) {
 							if paired, ok := physical.(interface{ SupportsDuckDBSearchMatchOpen() bool }); ok &&
 								connection.DuckDBSearchMatches && paired.SupportsDuckDBSearchMatchOpen() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBSearchMatchOpenCapability)
+								if connection.DuckDBSearchScalarMatches {
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBSearchScalarMatchesCapability)
+									if ext, ok := physical.(interface{ SupportsDuckDBSearchPredicates() bool }); ok && connection.DuckDBSearchPredicates && ext.SupportsDuckDBSearchPredicates() {
+										response.Capabilities = append(response.Capabilities, protocol.DuckDBSearchPredicatesCapability)
+										if relations, ok := physical.(interface{ SupportsDuckDBSearchRelations() bool }); ok && connection.DuckDBSearchRelations && relations.SupportsDuckDBSearchRelations() {
+											response.Capabilities = append(response.Capabilities, protocol.DuckDBSearchRelationsCapability)
+											if p, ok := physical.(interface{ SupportsDuckDBSearchPreview() bool }); ok && connection.DuckDBSearchPreview && p.SupportsDuckDBSearchPreview() {
+												response.Capabilities = append(response.Capabilities, protocol.DuckDBSearchPreviewCapability)
+											}
+										}
+									}
+								}
 							}
 							outgoing = append(outgoing, response)
 							continue
@@ -893,11 +1067,45 @@ func (owner *owner) run(connectCommand protocol.Command) {
 								return capability == protocol.DuckDBReadOnlyCapability || capability == "serverReadOnly"
 							})
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, "gridEditing")
+							if typedRows, ok := physical.(interface{ SupportsDuckDBReviewedTypedRows() bool }); ok && typedRows.SupportsDuckDBReviewedTypedRows() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedTypedRowsCapability, protocol.DuckDBReviewedScalarRowsCapability, protocol.DuckDBReviewedTableRowsCapability, protocol.DuckDBForeignKeyLabelsCapability)
+							}
+							if foreignKey, ok := physical.(interface{ SupportsDuckDBReviewedForeignKey() bool }); ok &&
+								foreignKey.SupportsDuckDBReviewedForeignKey() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedForeignKeyCapability)
+							}
 							if _, ok := physical.(duckDBStructureCreator); ok {
-								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBPayloadWidenCapability, protocol.DuckDBColumnAppendCapability)
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBStructureCreateCapability, protocol.DuckDBTypedStructureCreateCapability, protocol.DuckDBColumnDefinitionsCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBARTExpressionCapability, protocol.DuckDBPayloadWidenCapability, protocol.DuckDBColumnAppendCapability, protocol.DuckDBColumnRenameCapability)
+							}
+							if rebuild, ok := physical.(interface{ SupportsDuckDBReconstruction() bool }); ok && rebuild.SupportsDuckDBReconstruction() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBReconstructionCapability, protocol.DuckDBReconstructionMetadataCapability, protocol.DuckDBReconstructionChecksCapability, protocol.DuckDBReconstructionViewsCapability, protocol.DuckDBTableActionsCapability, protocol.DuckDBSequenceCreateCapability, protocol.DuckDBEnumCreateCapability)
 							}
 							if _, ok := physical.(duckDBAtomicCreateMigrationOwner); ok {
-								response.Capabilities = append(response.Capabilities, protocol.DuckDBAtomicCreateMigrationCapability)
+								// Advertise optional migration extensions on the profile. Older
+								// clients expect exact capabilities on the dedicated connection.
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBAtomicCreateMigrationCapability,
+									protocol.DuckDBAtomicCreateGroupCapability, protocol.DuckDBAtomicMigrationAfterCapability)
+							}
+							if mixed, ok := physical.(interface{ SupportsDuckDBAtomicCreateAppend() bool }); ok && mixed.SupportsDuckDBAtomicCreateAppend() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBAtomicCreateAppendCapability,
+									protocol.DuckDBAtomicCreateAppendGroupCapability, protocol.DuckDBAtomicMigrationColumnsCapability)
+							}
+						}
+						if origin, ok := physical.(interface{ DuckDBLinkOpener() adapter.OpenFunc }); ok && ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" {
+							if open := origin.DuckDBLinkOpener(); open != nil {
+								owner.controlMu.Lock()
+								owner.linkPath, owner.linkOpener = connection.DuckDB.Path, open
+								owner.controlMu.Unlock()
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBLogicalLinkCapability)
+							}
+						}
+						if (ordinaryDuckDBOwner || managedDuckDBOwner && connection.SessionPurpose == "") && txStatus == "idle" && duckDBLocalMonitor(physical) {
+							response.Capabilities = append(response.Capabilities, protocol.DuckDBLocalMonitorCapability)
+						}
+						if managedDuckDBOwner && connection.SessionPurpose == "" && !policy.ReadOnly && txStatus == "idle" && duckDBCheckpointAvailable(physical) {
+							response.Capabilities = append(response.Capabilities, protocol.DuckDBCheckpointCapability)
+							if storage, ok := physical.(interface{ SupportsDuckDBStorageInfo() bool }); ok && storage.SupportsDuckDBStorageInfo() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBManagedStorageInfoCapability)
 							}
 						}
 						if _, ok := physical.(adapter.DuckDBBackupSession); ok && ordinaryDuckDBOwner {
@@ -920,24 +1128,49 @@ func (owner *owner) run(connectCommand protocol.Command) {
 								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && storage.SupportsDuckDBStorageInfo() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBStorageInfoCapability)
 							}
+							if reader, ok := physical.(interface{ SupportsDuckDBCompletion() bool }); ok &&
+								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && reader.SupportsDuckDBCompletion() {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBJoinCompletionCapability)
+							}
 							if incoming, ok := physical.(interface{ SupportsDuckDBIncomingRelations() bool }); ok &&
 								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && incoming.SupportsDuckDBIncomingRelations() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBIncomingRelationsCapability)
+								if reader, ok := physical.(interface{ SupportsDuckDBExactBrowse() bool }); ok && reader.SupportsDuckDBExactBrowse() {
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBExactIncomingCapability)
+								}
 							}
 							if indexes, ok := physical.(interface{ SupportsDuckDBIndexCatalog() bool }); ok && indexes.SupportsDuckDBIndexCatalog() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBIndexCatalogCapability)
 							}
 							if filters, ok := physical.(adapter.DuckDBBrowseFilterSession); ok && filters.SupportsDuckDBBrowseFilters() {
 								response.Capabilities = append(response.Capabilities, protocol.BrowseFilterTreeCapability, protocol.DuckDBBrowseFiltersCapability)
+								if ext, ok := physical.(interface{ SupportsDuckDBSearchPredicates() bool }); ok && ordinaryDuckDBOwner && ext.SupportsDuckDBSearchPredicates() {
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBSearchPredicatesCapability)
+								}
 							}
 							if sorting, ok := physical.(interface{ SupportsDuckDBBrowseSort() bool }); ok &&
 								ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && sorting.SupportsDuckDBBrowseSort() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBBrowseSortCapability)
+								if exact, ok := physical.(interface{ SupportsDuckDBExactBrowse() bool }); ok && exact.SupportsDuckDBExactBrowse() {
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBExactBrowseCapability, protocol.DuckDBBrowseCursorCapability, protocol.DuckDBProfileRepresentationsCapability, protocol.DuckDBViewFiltersCapability)
+								}
 							}
 						}
 						if reader, ok := physical.(adapter.DuckDBCatalogMetadataReader); ok &&
 							ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && reader.SupportsDuckDBCatalogMetadata() {
-							response.Capabilities = append(response.Capabilities, protocol.CatalogMetadataCapability, protocol.DuckDBCatalogMetadataCapability)
+							response.Capabilities = append(response.Capabilities, protocol.CatalogMetadataCapability, protocol.DuckDBCatalogMetadataCapability,
+								protocol.DuckDBERDiscoveryCapability, protocol.DuckDBKeyMetadataCapability)
+							if duckDBRelationMetadataAvailable(physical) {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBRelationMetadataCapability)
+							}
+							if source, ok := physical.(interface{ DuckDBReadOnlySchemaWatchIdentity() string }); ok {
+								if identity := source.DuckDBReadOnlySchemaWatchIdentity(); identity != "" {
+									owner.controlMu.Lock()
+									owner.schemaWatchPath, owner.schemaWatchIdentity = connection.DuckDB.Path, identity
+									owner.controlMu.Unlock()
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBReadOnlySchemaWatchCapability)
+								}
+							}
 						}
 						if ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBRunToFileSupported(physical) {
 							response.Capabilities = append(response.Capabilities, protocol.DuckDBRunToFileCapability)
@@ -947,22 +1180,35 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						}
 						typedParameters := ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" && duckDBTypedParametersSupported(physical)
 						if typedParameters {
-							response.Capabilities = append(response.Capabilities, protocol.QueryParametersCapability)
+							response.Capabilities = append(response.Capabilities, protocol.QueryParametersCapability, protocol.DuckDBExactParametersCapability)
+							if connection.DuckDBScalarParameters && duckDBScalarParametersSupported(physical) {
+								response.Capabilities = append(response.Capabilities, protocol.DuckDBScalarParametersCapability)
+							}
 						}
 						if support, ok := duckDBExplainSupport(physical); ok && ordinaryDuckDBOwner && policy.ReadOnly && txStatus == "idle" {
 							response.ExplainSupport = &support
 							response.Capabilities = append(response.Capabilities,
-								protocol.VisualExplainCapability, protocol.DuckDBExplainCapability, protocol.DuckDBRawExplainFormatsCapability)
+								protocol.VisualExplainCapability, protocol.DuckDBExplainCapability,
+								protocol.DuckDBRawExplainFormatsCapability, protocol.DuckDBAdditionalRawExplainFormatsCapability)
 							if tuning, ok := physical.(duckDBTuningInspector); ok && tuning.SupportsDuckDBTuningInspect() {
 								response.Capabilities = append(response.Capabilities, protocol.DuckDBTuningInspectCapability)
+								if trial, ok := physical.(duckDBTuningTrialOwner); ok && trial.SupportsDuckDBTuningTrial() {
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBTuningTrialCapability)
+								}
 							}
 							if copyOwner, ok := physical.(interface{ SupportsDuckDBWorkingCopyExplain() bool }); ok && copyOwner.SupportsDuckDBWorkingCopyExplain() {
 								response.Capabilities = append(response.Capabilities,
 									protocol.DuckDBWorkingCopyExplainCapability, protocol.DuckDBWorkingCopyExplainCTECapability)
+								if typedParameters {
+									response.Capabilities = append(response.Capabilities, protocol.DuckDBWorkingCopyDMLCapability)
+								}
 							}
 							if typedParameters {
 								response.Capabilities = append(response.Capabilities, protocol.ExplainParametersCapability)
 							}
+						}
+						if pending.ValidDuckDBOperationSupportRequest() && txStatus == "idle" {
+							attachDuckDBSessionOperations(&response, policy)
 						}
 						outgoing = append(outgoing, response)
 						continue
@@ -1060,10 +1306,11 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				outgoing = append(outgoing, response)
 				continue
 			}
-			if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBIncomingRelationsCatalogKind &&
-				(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") {
+			if command.Catalog != nil && (protocol.IsDuckDBIncomingCatalog(command.Catalog.Kind) &&
+				(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") || command.Catalog.Kind == protocol.DuckDBSearchPreviewKind &&
+				(!duckDBValueSearchOwner || !policy.ReadOnly || txStatus != "idle")) {
 				owner.manager.forgetPending(command)
-				response := rejectedCommand(command, "capability", "DuckDB incoming relations require the original read-only table session.")
+				response := rejectedCommand(command, "capability", "This read requires the original DuckDB owner.")
 				response.Connected, response.TransactionStatus = physical != nil, txStatus
 				outgoing = append(outgoing, response)
 				continue
@@ -1076,6 +1323,22 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				outgoing = append(outgoing, response)
 				continue
 			}
+			if command.Catalog != nil && command.Catalog.Kind == protocol.DuckDBForeignKeyPickerCatalogKind &&
+				(!managedDuckDBOwner || connection.SessionPurpose != "" || policy.ReadOnly || txStatus != "idle") {
+				owner.manager.forgetPending(command)
+				response := rejectedCommand(command, "capability", "The DuckDB related key picker requires its original managed table session.")
+				response.Connected, response.TransactionStatus = physical != nil, txStatus
+				outgoing = append(outgoing, response)
+				continue
+			}
+			if protocol.IsDuckDBCheckpoint(command.Type) && (!managedDuckDBOwner || connection.SessionPurpose != "" || policy.ReadOnly || txStatus != "idle") {
+				owner.manager.forgetPending(command)
+				owner.invalidateGrant()
+				response := rejectedCommand(command, "capability", "Checkpoint requires the original idle managed DuckDB owner.")
+				response.Connected, response.TransactionStatus = physical != nil, txStatus
+				outgoing = append(outgoing, response)
+				continue
+			}
 			if isDuckDBFileBackup(command.Type) && (!ordinaryDuckDBOwner || txStatus != "idle") {
 				owner.manager.forgetPending(command)
 				response := rejectedCommand(command, "capability", "DuckDB file backup requires an ordinary idle local file owner.")
@@ -1084,12 +1347,13 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				continue
 			}
 			if engine == "duckdb" && (duckDBSchemaWatchOwner && command.Type != "cancel" && command.Type != "disconnect" && !command.ValidDuckDBSchemaWatchPoll() ||
-				duckDBValueSearchOwner && !command.ValidDuckDBValueSearchCommand() ||
+				duckDBValueSearchOwner && !command.ValidDuckDBScopedSearch(connection.DuckDBSearchPredicates, connection.DuckDBSearchRelations, connection.DuckDBSearchPreview) ||
 				!duckDBAllowsCommand(physical, command) ||
+				command.Catalog != nil && command.Catalog.Kind == "completion" && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
 				hasDuckDBParameterIntent(command) &&
-					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" || !duckDBTypedParametersSupported(physical) || command.Export != nil) ||
-				(command.Type == "explain.run" || command.Type == "tuning.inspect") && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
-				command.Type == "operation.assess" && len(command.Operations) == 1 && command.Operations[0].Export != nil &&
+					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle" || !duckDBParameterOwnerSupports(physical, command) || command.Export != nil) ||
+				(command.Type == "explain.run" || command.Type == "tuning.inspect" || command.Type == "tuning.validate") && (!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle") ||
+				command.Type == "operation.assess" && len(command.Operations) == 1 && (command.Operations[0].Export != nil || command.Operations[0].Type == "tuning.validate") &&
 					(!ordinaryDuckDBOwner || !policy.ReadOnly || txStatus != "idle")) {
 				owner.manager.forgetPending(command)
 				owner.invalidateGrant()
@@ -1115,14 +1379,15 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				} else {
 					response = owner.assess(command, engine, policy, physical)
 				}
-			case "duckdb.backup", "duckdb.logicalBackup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply":
+			case protocol.DuckDBCheckpointPreview, protocol.DuckDBCheckpointApply, "duckdb.backup", "duckdb.logicalBackup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "changes.preview", "changes.apply":
 				if active != nil || len(outgoing) != 0 {
 					owner.manager.forgetPending(command)
 					response = rejectedCommand(command, "busy", "Another operation is in progress in this session.")
 				} else if owner.manager.pendingWasCancelled(command) {
 					owner.manager.forgetPending(command)
 					response = rejectedCommand(command, "cancelled", "Execution was cancelled before it started.")
-				} else if owner.monitorOnly && command.Type != "monitor.snapshot" && command.Type != "monitor.schema" || !owner.monitorOnly && (command.Type == "monitor.snapshot" || command.Type == "monitor.schema") {
+				} else if owner.monitorOnly && command.Type != "monitor.snapshot" && command.Type != "monitor.schema" ||
+					!owner.monitorOnly && (command.Type == "monitor.snapshot" && engine != "duckdb" || command.Type == "monitor.schema") {
 					owner.manager.forgetPending(command)
 					response = rejectedCommand(command, "policy", "Open a dedicated readonly monitor session to collect session activity.")
 				} else if owner.importOnly && !isImport(command.Type) || !owner.importOnly && isImport(command.Type) {
@@ -1166,7 +1431,8 @@ func (owner *owner) run(connectCommand protocol.Command) {
 					if command.Type == "structure.physical.apply" || isDuckDBFileBackup(command.Type) {
 						duration = 30 * time.Minute
 					} else if command.Catalog != nil && (command.Catalog.Kind == protocol.DuckDBFreshSampleCatalogKind ||
-						command.Catalog.Kind == protocol.DuckDBIncomingRelationsCatalogKind) {
+						protocol.IsDuckDBIncomingCatalog(command.Catalog.Kind) || command.Catalog.Kind == protocol.DuckDBSearchPreviewKind ||
+						command.Catalog.Kind == protocol.DuckDBForeignKeyPickerCatalogKind) {
 						duration = min(duration, 30*time.Second)
 					}
 					ctx, cancel = context.WithTimeout(context.Background(), duration)
@@ -1198,7 +1464,9 @@ func (owner *owner) run(connectCommand protocol.Command) {
 						case <-begin:
 						case <-ctx.Done():
 						}
-						if command.Type == "duckdb.backup" {
+						if protocol.IsDuckDBCheckpoint(command.Type) {
+							result <- operation{response: physical.(duckDBCheckpointOwner).DuckDBCheckpoint(ctx, command)}
+						} else if command.Type == "duckdb.backup" {
 							result <- operation{response: runDuckDBBackup(ctx, physical, command)}
 						} else if command.Type == "duckdb.logicalBackup" {
 							result <- operation{response: runDuckDBLogicalBackup(ctx, physical, command)}
@@ -1218,7 +1486,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 								response = runSchemaObservation(ctx, physical, command, engine)
 							}
 							if !isOriginal() {
-								response = protocol.ErrorResponse(command, "conflict", "The original managed DuckDB observation source changed.")
+								response = protocol.ErrorResponse(command, "conflict", "The original DuckDB observation source changed.")
 							}
 							result <- operation{response: response}
 						} else if command.Type == "monitor.snapshot" {
@@ -1233,7 +1501,7 @@ func (owner *owner) run(connectCommand protocol.Command) {
 				}
 			case "cancel":
 				status := "alreadyFinished"
-				if active != nil && (strings.HasPrefix(pending.Type, "tuning.") || (pending.Type == "monitor.snapshot" || pending.Type == "monitor.schema") || pending.Type == "execute" || pending.Type == "command.execute" || pending.Type == "explain.run" || pending.Type == "catalog" || isCatalogMetadata(pending.Type) || pending.Type == "changes.preview" || pending.Type == "changes.apply" || isStructure(pending.Type) || isImport(pending.Type) || isDuckDBFileBackup(pending.Type)) && pending.QueryID == command.QueryID {
+				if active != nil && (strings.HasPrefix(pending.Type, "tuning.") || (pending.Type == "monitor.snapshot" || pending.Type == "monitor.schema") || pending.Type == "execute" || pending.Type == "command.execute" || pending.Type == "explain.run" || pending.Type == "catalog" || isCatalogMetadata(pending.Type) || pending.Type == "changes.preview" || pending.Type == "changes.apply" || isStructure(pending.Type) || isImport(pending.Type) || isDuckDBFileBackup(pending.Type) || protocol.IsDuckDBCheckpoint(pending.Type)) && pending.QueryID == command.QueryID {
 					cancel()
 					status = "accepted"
 				}

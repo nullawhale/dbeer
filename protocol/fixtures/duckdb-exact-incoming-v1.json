@@ -1,0 +1,29 @@
+{
+  "version": 6,
+  "capability": "duckdbExactIncomingRelationsV1",
+  "command": {
+    "type": "catalog",
+    "requestId": "refs",
+    "sessionId": "parent-owner",
+    "queryId": "discovery",
+    "catalog": {
+      "kind": "duckdbExactIncomingRelations",
+      "schema": "main",
+      "object": "parents",
+      "objectKind": "table",
+      "duckdbIncomingSourceQueryId": "original-parent"
+    }
+  },
+  "orderedTypes": [
+    "UTINYINT",
+    "DATE"
+  ],
+  "targetKey": [
+    "region",
+    "born"
+  ],
+  "sourceKey": [
+    "ref_region",
+    "ref_day"
+  ]
+}

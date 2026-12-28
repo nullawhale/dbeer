@@ -7,13 +7,16 @@ import (
 	"strconv"
 	"strings"
 
+	"dbeer/helper/internal/duckscalar"
 	"dbeer/helper/internal/protocol"
 )
 
 type loadedBrowseLease struct {
 	sessionID, queryID, schema, table string
+	sourceIdentity                    string
 	relation                          catalogRelation
 	columns                           []protocol.Column
+	next                              *browseCursor
 }
 
 // SupportsDuckDBFreshSample admits only an ordinary local owner. A dedicated
@@ -42,7 +45,7 @@ func (s *Session) readProfileSample(ctx context.Context, c protocol.Command) pro
 			break
 		}
 	}
-	if expected.Name == "" || !profileSampleScalar(expected.NativeType) {
+	if expected.Name == "" || !profileSampleScalar(expected.NativeType, s.SupportsDuckDBExactBrowse()) {
 		return s.failure(ctx, c, "capability", "The selected DuckDB column type has no exact fresh-sample codec.", false)
 	}
 
@@ -52,6 +55,18 @@ func (s *Session) readProfileSample(ctx context.Context, c protocol.Command) pro
 	}
 	if err != nil || !sameLoadedBrowseRelation(relation, lease.relation) {
 		return stale()
+	}
+	if s.SupportsDuckDBExactBrowse() {
+		_, rows, err := s.catalogQuery(ctx, catalogColumns, relation.args()...)
+		stored := false
+		for _, row := range rows {
+			if row[0] == expected.Name && row[1] == expected.NativeType && row[4] == "" {
+				stored = true
+			}
+		}
+		if err != nil || !stored {
+			return s.failure(ctx, c, "capability", "Select an available stored DuckDB column for a fresh sample.", false)
+		}
 	}
 	sql := "SELECT " + quoteCatalogIdentifier(expected.Name) + " FROM " + relation.name(request.Schema, request.Object, true)
 	if relation.primaryKey {
@@ -79,6 +94,29 @@ func (s *Session) readProfileSample(ctx context.Context, c protocol.Command) pro
 		result.Rows = result.Rows[:sample.RowLimit]
 		result.NativeValues = result.NativeValues[:sample.RowLimit]
 	}
+	if profileRepresentationKind(expected.NativeType) != "" {
+		for _, row := range result.NativeValues {
+			if len(row) != 1 || !exactProfileRepresentation(expected.NativeType, row[0]) {
+				return s.failure(ctx, c, "capability", "This sample contains a DuckDB value outside the exact representation range.", true)
+			}
+		}
+	} else if kind := duckscalar.ValueKind(expected.NativeType); kind != "" {
+		for _, row := range result.NativeValues {
+			if len(row) != 1 {
+				return stale()
+			}
+			cell := row[0]
+			if cell.Kind == "null" {
+				continue
+			}
+			if cell.Kind != kind || cell.Value == nil {
+				return stale()
+			}
+			if canonical, ok := duckscalar.Canonical(expected.NativeType, *cell.Value); !ok || canonical != *cell.Value {
+				return s.failure(ctx, c, "capability", "This sample contains a DuckDB value outside the exact scalar range.", true)
+			}
+		}
+	}
 	result.DisplayedRowCount = len(result.Rows)
 	if result.RowCount > int64(len(result.Rows)) {
 		result.Truncated = true
@@ -87,11 +125,12 @@ func (s *Session) readProfileSample(ctx context.Context, c protocol.Command) pro
 	return result
 }
 
-func profileSampleScalar(nativeType string) bool {
+func profileSampleScalar(nativeType string, extended bool) bool {
 	switch nativeType {
-	case "TINYINT", "SMALLINT", "INTEGER", "BOOLEAN":
+	case "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "BOOLEAN", "BLOB", "VARCHAR":
 		return true
 	default:
-		return logicalScalar(nativeType)
+		precision, _ := duckDBDecimalFilterType(nativeType)
+		return precision != 0 || extended && (nativeType == "UUID" || protocol.DuckDBSearchKind(nativeType) != "" || profileRepresentationKind(nativeType) != "")
 	}
 }

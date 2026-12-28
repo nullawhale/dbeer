@@ -40,9 +40,9 @@ func TestDuckDBWorkingCopyExplainRetainsExactMainAndWAL(t *testing.T) {
 			t.Fatal("private working-copy files remained after completion", err)
 		}
 	}
-	run := func(ctx context.Context, sql, mode string) protocol.Response {
+	run := func(ctx context.Context, sql, mode string, parameters ...protocol.QueryParameter) protocol.Response {
 		t.Helper()
-		request := protocol.ExplainRequest{SQL: sql, Mode: mode, DuckDBWorkingCopy: true,
+		request := protocol.ExplainRequest{SQL: sql, Mode: mode, DuckDBWorkingCopy: true, Parameters: parameters,
 			Context: &protocol.ExplainContext{DocumentID: "doc", TargetDocumentID: "doc", ProfileID: "profile",
 				SessionID: "owner", TransactionStatus: "idle", RangeLength: len(sql)}}
 		prepared, err := owner.PrepareExplain(request)
@@ -53,6 +53,25 @@ func TestDuckDBWorkingCopyExplainRetainsExactMainAndWAL(t *testing.T) {
 			Explain: &request, Authorization: "assessed", PreparedExplainSQL: prepared.Preview.SQL})
 	}
 	const table = `"source"."main"."items"`
+	id, blob := "2", "AP8="
+	for _, sample := range []struct{ kind, sql string }{
+		{"insert", "INSERT INTO main.items VALUES (:n + 10, :amount, :blob) RETURNING id"},
+		{"update", "UPDATE main.items SET payload=:blob WHERE id=:n"},
+		{"delete", "DELETE FROM main.items WHERE id=:n"},
+		{"insertCTE", "WITH changed AS (INSERT INTO main.items VALUES (:n + 10, :amount, :blob) RETURNING *) SELECT * FROM changed"},
+	} {
+		for _, mode := range []string{"plan", "analyze"} {
+			response := run(t.Context(), sample.sql, mode,
+				protocol.QueryParameter{Name: "blob", Type: "binary", Value: &blob},
+				protocol.QueryParameter{Name: "amount", Type: "decimal"},
+				protocol.QueryParameter{Name: "n", Type: "integer", Value: &id})
+			if response.Type != "explain.result" || response.Explain == nil || response.Explain.DuckDBWorkingCopy != sample.kind ||
+				response.Explain.Status != "tree" || !response.SQLCompleted || !response.Connected || response.OutcomeUnknown {
+				t.Fatalf("bound %s %s failed: %s", sample.kind, mode, response.Category)
+			}
+			witness()
+		}
+	}
 	for _, item := range []struct{ kind, sql string }{
 		{"insert", "INSERT INTO " + table + " VALUES (9,nextval('ticket'),from_hex(''))"},
 		{"update", "UPDATE " + table + " SET amount=-42.2500,payload=NULL WHERE id=2 RETURNING id"},
@@ -76,7 +95,7 @@ func TestDuckDBWorkingCopyExplainRetainsExactMainAndWAL(t *testing.T) {
 		"VALUES (9,nextval('ticket'),from_hex('')), (10,-42.2500,NULL) RETURNING *) SELECT * FROM added"
 	for _, mode := range []string{"plan", "analyze"} {
 		if err := owner.withExplainWorkingCopy(t.Context(), func(conn db.Connection, verify func() error) error {
-			if !workingCopyNativeDML(conn, cte, "insertCTE") || workingCopyNativeDML(conn, cte, "insert") {
+			if !workingCopyNativeDML(conn, cte, "insertCTE", nil) || workingCopyNativeDML(conn, cte, "insert", nil) {
 				t.Fatal("the native outer SELECT was confused with direct INSERT")
 			}
 			prefix := "EXPLAIN (FORMAT JSON)\n"
@@ -119,6 +138,11 @@ func TestDuckDBWorkingCopyExplainRetainsExactMainAndWAL(t *testing.T) {
 		if refused.Type != "error" || !refused.SQLNotExecuted || !refused.Connected || refused.OutcomeUnknown {
 			t.Fatal("unselected file access acquired native authority")
 		}
+		refused = run(t.Context(), "INSERT INTO "+table+" SELECT 10,1,encode(content) FROM read_text(:path)", mode,
+			protocol.QueryParameter{Name: "path", Type: "text", Value: &external})
+		if refused.Type != "error" || refused.Category != "sql" || refused.SQLCompleted || !refused.Connected || refused.OutcomeUnknown {
+			t.Fatal("a bound parameter enabled external file access")
+		}
 		witness()
 	}
 
@@ -155,7 +179,8 @@ func TestDuckDBWorkingCopyExplainRetainsExactMainAndWAL(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
-	cancelled := run(ctx, "UPDATE "+table+" SET amount=(SELECT sum(a.i::HUGEINT*b.i) FROM range(150000) a(i),range(150000) b(i)) WHERE id=2", "analyze")
+	cancelled := run(ctx, "UPDATE "+table+" SET amount=(SELECT sum(a.i::HUGEINT*b.i) FROM range(150000) a(i),range(150000) b(i)) WHERE id=:n", "analyze",
+		protocol.QueryParameter{Name: "n", Type: "integer", Value: &id})
 	if cancelled.Type != "error" || cancelled.Category != "timeout" || !cancelled.Connected || cancelled.OutcomeUnknown {
 		t.Fatal("copy cancellation failed to preserve the original owner", cancelled.Type, cancelled.Category)
 	}
@@ -199,5 +224,70 @@ func TestDuckDBWorkingCopyExplainRefusesReplacedOriginal(t *testing.T) {
 	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 ||
 		!bytes.Equal(before, snapshotBytes(t, path)) || !bytes.Equal(before, snapshotBytes(t, moved)) {
 		t.Fatal("working-copy refusal changed or staged one of the source files", err)
+	}
+}
+
+func TestDuckDBWorkingCopyBoundCTEChangesOnlyDisposableRows(t *testing.T) {
+	path := backupFixture(t, true)
+	before, wal := snapshotBytes(t, path), snapshotBytes(t, path+backupWAL)
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	owner := open(t, path)
+	defer owner.Close()
+	amount, id := "-1234567890123456.7891", "2"
+	for _, test := range []struct {
+		kind       string
+		body       string
+		parameters []protocol.QueryParameter
+		want       [][]any
+	}{
+		{"updateCTE", "UPDATE main.items SET amount=:amount, payload=:blob WHERE id=:id",
+			[]protocol.QueryParameter{{Name: "amount", Type: "decimal", Value: &amount}, {Name: "blob", Type: "binary"}, {Name: "id", Type: "ubigint", Value: &id}},
+			[][]any{{amount, nil}}},
+		{"deleteCTE", "DELETE FROM main.items WHERE id=:id", []protocol.QueryParameter{{Name: "id", Type: "ubigint", Value: &id}}, nil},
+	} {
+		for _, mode := range []string{"plan", "analyze"} {
+			t.Run(test.kind+"-"+mode, func(t *testing.T) {
+				sql := "WITH changed AS (" + test.body + " RETURNING *) SELECT * FROM changed"
+				request := protocol.ExplainRequest{SQL: sql, Mode: mode, DuckDBWorkingCopy: true, Parameters: test.parameters,
+					Context: &protocol.ExplainContext{DocumentID: "doc", TargetDocumentID: "doc", ProfileID: "profile", SessionID: "owner", TransactionStatus: "idle", RangeLength: len(sql)}}
+				prepared, err := owner.PrepareExplain(request)
+				if err != nil || prepared.Preview.DuckDBWorkingCopy != test.kind || len(prepared.Bound.Parameters) != len(test.parameters) {
+					t.Fatal("missing bound CTE admission", err)
+				}
+				response := owner.ExecuteExplain(t.Context(), protocol.Command{Type: "explain.run", SessionID: "owner", QueryID: "copy",
+					Explain: &request, Authorization: "assessed", PreparedExplainSQL: prepared.Preview.SQL})
+				if response.Type != "explain.result" || response.Explain == nil || !response.Explain.Valid() || response.Explain.DuckDBWorkingCopy != test.kind ||
+					!response.SQLCompleted || !response.Connected || response.OutcomeUnknown {
+					t.Fatal("bound CTE terminal changed", response.Category)
+				}
+				original := [][]any{{"-9007199254740993.0001", "00FF"}}
+				want := original
+				if mode == "analyze" {
+					want = test.want
+				}
+				witness := func(session *Session, expected [][]any) {
+					t.Helper()
+					_, rows, err := session.catalogQuery(t.Context(), "SELECT amount::VARCHAR,system.main.hex(payload) FROM main.items WHERE id=2")
+					if err != nil || !reflect.DeepEqual(rows, expected) {
+						t.Fatal("unexpected working-copy row or source changed")
+					}
+				}
+				if err := owner.withExplainWorkingCopy(t.Context(), func(conn db.Connection, verify func() error) error {
+					capture, receipt, err := collectDuckDBExplain(t.Context(), conn, prepared.Preview.SQL, mode, prepared.Bound.Parameters, verify)
+					if err != nil || !receipt.completed || capture.Limited {
+						t.Fatal("native writable CTE unsupported", err)
+					}
+					witness(&Session{conn: conn}, want)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				witness(owner, original)
+				if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 || !bytes.Equal(before, snapshotBytes(t, path)) || !bytes.Equal(wal, snapshotBytes(t, path+backupWAL)) {
+					t.Fatal("source changed or temporary staging directory survived")
+				}
+			})
+		}
 	}
 }

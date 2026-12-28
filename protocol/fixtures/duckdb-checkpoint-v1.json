@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "capability": "duckdbCheckpointV1",
+  "preview": {
+    "type": "duckdb.checkpoint.preview",
+    "requestId": "preview",
+    "queryId": "q-preview",
+    "sessionId": "managed"
+  },
+  "review": {
+    "type": "duckdb.checkpoint.preview.result",
+    "requestId": "preview",
+    "queryId": "q-preview",
+    "sessionId": "managed",
+    "connected": true,
+    "transactionStatus": "idle",
+    "duckdbCheckpoint": {
+      "reviewId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "catalog": "example",
+      "fileBytes": 536576,
+      "walBytes": 8192
+    }
+  },
+  "assess": {
+    "type": "operation.assess",
+    "requestId": "assess",
+    "queryId": "q-assess",
+    "sessionId": "managed",
+    "operations": [
+      {
+        "type": "duckdb.checkpoint.apply",
+        "duckdbCheckpointReview": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    ]
+  },
+  "grant": {
+    "type": "operation.assessment",
+    "requestId": "assess",
+    "queryId": "q-assess",
+    "sessionId": "managed",
+    "assessment": {
+      "decision": "confirm",
+      "policy": {
+        "environment": "development",
+        "readOnly": false
+      },
+      "operations": [
+        {
+          "kind": "write",
+          "statements": []
+        }
+      ],
+      "authorization": "2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  },
+  "apply": {
+    "type": "duckdb.checkpoint.apply",
+    "requestId": "apply",
+    "queryId": "q-apply",
+    "sessionId": "managed",
+    "duckdbCheckpointReview": "1111111111111111111111111111111111111111111111111111111111111111",
+    "authorization": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "receipt": {
+    "type": "duckdb.checkpoint.apply.result",
+    "requestId": "apply",
+    "queryId": "q-apply",
+    "sessionId": "managed",
+    "connected": true,
+    "transactionStatus": "idle",
+    "duckdbCheckpoint": {
+      "reviewId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "catalog": "example",
+      "fileBytes": 536576,
+      "walBytes": 8192,
+      "afterFileBytes": 798720,
+      "afterWALBytes": 0
+    }
+  }
+}

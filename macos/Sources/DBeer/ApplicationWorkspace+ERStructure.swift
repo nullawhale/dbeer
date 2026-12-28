@@ -18,7 +18,50 @@ extension ApplicationWorkspace {
         let node = CatalogNode(profileID: action.profileID, name: action.table?.name ?? action.schema,
             kind: action.createsTable ? .schema : .object, schema: action.schema,
             object: action.table?.name ?? "", objectKind: action.createsTable ? "" : "table", engine: source.engine)
-        guard structureEditor == nil, action.createsTable ? canCreateTableStructure(node) : canEditTableStructure(node) else {
+        let admitted: Bool
+        if let scope = action.duckDBStructureEdit(engine: source.engine), let table = action.table {
+            let canStart = switch scope {
+            case .columnAppend: canAppendDuckDBColumn(node)
+            case .columnRename: canRenameDuckDBColumn(node)
+            case .reconstruction: canReconstructDuckDBTable(node)
+            default: false
+            }
+            guard canStart else {
+                throw ERDiagramFailure("Editing this table requires the corresponding reviewed DuckDB operation on a connected table in main.")
+            }
+            let state = model.sourceState(table.profileID)
+            guard state.context == context, !state.loading, let facts = model.metadata[table], facts.columnState.isAvailable else {
+                throw ERDiagramFailure("Build this card on the connected DuckDB source before editing the table.")
+            }
+            if scope == .reconstruction {
+                if case .createForeignKey(let edge) = action, edge.target.schema != table.schema || edge.target == table {
+                    throw ERDiagramFailure("Choose a different table in main with a matching DuckDB primary or unique key.")
+                }
+                let maximum = DuckDBReconstructionAdmission.maximumSecondaryKeys
+                if facts.foreignKeys.count >= maximum {
+                    guard case .rebuildDuckDBTable = action, facts.foreignKeys.count == maximum else {
+                        throw ERDiagramFailure("Rebuild supports up to 16 foreign and unique keys in addition to the primary key.")
+                    }
+                }
+                let positions = facts.columns.map { $0.primaryKeyPosition ?? 0 }
+                guard (1...DuckDBReviewedWriteAdmission.maximumColumns).contains(facts.columns.count),
+                      positions.allSatisfy({ $0 == 0 }) || DuckDBReviewedWriteAdmission.orderedKeyColumns(positions) != nil,
+                      facts.relationshipState.isAvailable,
+                      facts.columns.allSatisfy({ DuckDBAppendColumnType.admitsNativeType($0.nativeType) }) else {
+                    throw ERDiagramFailure("Rebuilding requires a supported scalar table with known key metadata.")
+                }
+            } else {
+                guard facts.columns.count == 2, facts.columns.allSatisfy({ $0.nativeType == "BIGINT" }),
+                      facts.columns.contains(where: { $0.primaryKeyPosition == 1 && !$0.nullable }),
+                      facts.columns.contains(where: { $0.primaryKeyPosition == nil && $0.nullable }) else {
+                    throw ERDiagramFailure("This column edit requires a BIGINT primary key and one nullable BIGINT column.")
+                }
+            }
+            admitted = true
+        } else {
+            admitted = action.createsTable ? canCreateTableStructure(node) : canEditTableStructure(node)
+        }
+        guard structureEditor == nil, admitted else {
             throw ERDiagramFailure("Close the current structure draft or finish the active profile operation before editing this table.")
         }
         return .init(documentID: document.id, source: source, context: context, action: action, model: model)
@@ -48,10 +91,10 @@ extension ApplicationWorkspace {
             let node = CatalogNode(profileID: action.profileID, name: action.table?.name ?? action.schema,
                 kind: action.createsTable ? .schema : .object, schema: action.schema,
                 object: action.table?.name ?? "", objectKind: action.createsTable ? "" : "table", engine: invocation.source.engine)
-            await openTableStructure(node, create: action.createsTable, bindingIsCurrent: { [weak self, weak document, weak model] in
+            await openTableStructure(node, create: action.createsTable, duckDBEdit: action.duckDBStructureEdit(engine: invocation.source.engine), bindingIsCurrent: { [weak self, weak document, weak model] in
                 guard let self, let document, let model else { return false }
                 return self.erStructureInvocationIsCurrent(invocation, document: document, model: model)
-            }, initialDraft: action.initialDraft, changed: { [weak self] review in
+            }, initialDraft: action.initialStructureDraft(engine: invocation.source.engine), changed: { [weak self] review in
                 invocation.acknowledge(review)
                 Task { @MainActor [weak self] in await self?.refreshERStructureResult(invocation, review: review) }
             })
@@ -62,18 +105,39 @@ extension ApplicationWorkspace {
     /// Unknown/in-progress evidence never becomes an automatic replay or reconcile.
     func refreshERStructureResult(_ invocation: ERStructureInvocation, review: TableStructureExecutionReview) async {
         let id = invocation.source.profileID
-        guard !["outcomeUnknown", "applying"].contains(review.outcome.state) else {
+        let structureEdit = invocation.action.duckDBStructureEdit(engine: invocation.source.engine)
+        let editedTable = structureEdit.flatMap { _ in invocation.action.table }
+        if let table = editedTable {
+            guard invocation.source.engine == .duckdb,
+                  review.plan.target == StructureTarget(schema: table.schema, table: table.name, create: false) else { return }
+        }
+        let uncertain = ["outcomeUnknown", "applying"].contains(review.outcome.state)
+        let editUnobserved = structureEdit.map { scope in
+            review.outcome.state == "applied" && review.outcome.observed.map {
+                scope.observes($0, target: review.plan.target, draft: review.draft)
+            } != true
+        } ?? false
+        if uncertain || editUnobserved {
+            let reason = uncertain
+                ? "Structure execution has no terminal acknowledgement. Inspect the database and reconcile explicitly before another edit; diagram facts remain stale."
+                : "DuckDB acknowledged the edit. Build explicitly to inspect the current table structure."
             for document in documents {
                 guard let model = document.erDiagramModel, model.source(id)?.fingerprint == invocation.source.fingerprint else { continue }
-                stopERDiagramSource(model, profileID: id, reason: "Structure execution has no terminal acknowledgement. Inspect the database and reconcile explicitly before another edit; diagram facts remain stale.")
+                if let editedTable {
+                    guard model.stored.tables.contains(editedTable),
+                          erDiagramBindingIsCurrent(document, model: model, context: invocation.context) else { continue }
+                }
+                stopERDiagramSource(model, profileID: id, reason: reason)
             }
             return
         }
         if invocation.source.engine == .duckdb {
-            guard invocation.action.createsTable, review.plan.target.create, review.outcome.state == "applied",
-                  StructureTarget.sameIdentifier(review.plan.target.schema, invocation.action.schema),
-                  let observed = review.outcome.observed,
-                  DuckDBStructureCreateAdmission.observes(observed, target: review.plan.target, draft: review.draft) else { return }
+            guard review.outcome.state == "applied", let observed = review.outcome.observed else { return }
+            if editedTable == nil {
+                guard invocation.action.createsTable, review.plan.target.create,
+                      StructureTarget.sameIdentifier(review.plan.target.schema, invocation.action.schema),
+                      DuckDBStructureCreateAdmission.observes(observed, target: review.plan.target, draft: review.draft) else { return }
+            }
         }
         // Capture the owners before the first read; unrelated navigation cannot redirect a refresh.
         let owners = documents.compactMap { document -> (SQLDocument, ERDiagramModel, UInt64)? in

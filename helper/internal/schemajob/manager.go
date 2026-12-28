@@ -209,7 +209,7 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 	out.SchemaComparison.Summary = nil
 	switch c.Type {
 	case "schema.plan":
-		if j.result.Report.Summary.Engine == "duckdb" || r.ModelDigest != j.result.Report.Summary.ModelDigest || !syncplan.DigestValid(r.ModelDigest) || m.options.RenderPlan == nil {
+		if r.ModelDigest != j.result.Report.Summary.ModelDigest || !syncplan.DigestValid(r.ModelDigest) || m.options.RenderPlan == nil {
 			return fail(c)
 		}
 		plan, e := m.options.RenderPlan(j.ctx, j.result.Report)
@@ -296,7 +296,7 @@ func (m *Manager) run(j *job, r protocol.SchemaComparisonRequest) {
 		if i == 1 {
 			name = "target"
 		}
-		spec := schemacompare.CaptureSpec{Limits: schemacompare.DefaultLimits(), MariaDBDatabaseOptions: r.MariaDBDatabaseOptions}
+		spec := schemacompare.CaptureSpec{Limits: schemacompare.DefaultLimits(), MariaDBDatabaseOptions: r.MariaDBDatabaseOptions, DuckDBObjects: r.DuckDBObjects}
 		for _, p := range r.Mappings.Schemas {
 			schema := p.Source
 			if i == 1 {
@@ -422,7 +422,7 @@ func (m *Manager) runBundle(j *job, r protocol.SchemaComparisonRequest) {
 		j.cleanup()
 		return
 	}
-	capture, err := m.capture(ctx, *r.Source, schemacompare.CaptureSpec{Schemas: r.Schemas, Limits: schemacompare.DefaultLimits(), MariaDBDatabaseOptions: r.MariaDBDatabaseOptions})
+	capture, err := m.capture(ctx, *r.Source, schemacompare.CaptureSpec{Schemas: r.Schemas, Limits: schemacompare.DefaultLimits(), MariaDBDatabaseOptions: r.MariaDBDatabaseOptions, DuckDBObjects: r.DuckDBObjects})
 	var result *schemabundle.Result
 	if err == nil {
 		result, err = schemabundle.Build(ctx, j.dir, capture, r.Schemas, m.options.RenderDefinition)

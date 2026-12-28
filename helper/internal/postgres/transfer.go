@@ -137,7 +137,17 @@ func (s *Session) TransferCapture(ctx context.Context, schema, table, digest str
 			name += "::double precision"
 		}
 		if column.Type == "timestampTZ" {
-			name = "pg_catalog.to_char(" + name + " AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
+			if dt.DuckDBScalars(ctx) {
+				// For the reviewed DuckDB codec, prove the UTC date range before
+				// formatting. YYYY omits the era and to_char(infinity) is NULL.
+				name = "CASE WHEN " + name + " IS NULL THEN NULL WHEN " +
+					name + " OPERATOR(pg_catalog.>=) '0001-01-01 00:00:00+00'::pg_catalog.timestamptz AND " +
+					name + " OPERATOR(pg_catalog.<=) '9999-12-31 23:59:59.999999+00'::pg_catalog.timestamptz THEN " +
+					"pg_catalog.to_char(pg_catalog.timezone('UTC'," + name + "),'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') " +
+					"ELSE 'unsupported-instant' END"
+			} else {
+				name = "pg_catalog.to_char(" + name + " AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
+			}
 		}
 		names = append(names, name)
 	}
@@ -163,6 +173,9 @@ func (s *Session) TransferCapture(ctx context.Context, schema, table, digest str
 				return d, dt.ErrInvalid
 			}
 			text := string(value)
+			if d.Columns[index].Type == "timestampTZ" && dt.DuckDBScalars(ctx) && text == "unsupported-instant" {
+				return d, dt.ErrInvalid
+			}
 			kind := "text"
 			if d.Columns[index].Type == "binary" {
 				decoded, e := decodeBytea(value)

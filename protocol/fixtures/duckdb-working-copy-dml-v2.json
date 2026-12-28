@@ -1,0 +1,120 @@
+{
+  "version": 2,
+  "capability": "duckdbWorkingCopyDMLV2",
+  "assessment": {
+    "type": "operation.assess",
+    "requestId": "fixture-review",
+    "sessionId": "fixture-owner",
+    "queryId": "fixture-review-query",
+    "operations": [
+      {
+        "type": "explain.run",
+        "explain": {
+          "sql": "WITH changed AS (UPDATE main.witness SET label=:label WHERE id=:id AND :label IS NOT NULL RETURNING *) SELECT * FROM changed",
+          "mode": "analyze",
+          "context": {
+            "documentId": "doc",
+            "targetDocumentId": "doc",
+            "rangeLocation": 0,
+            "rangeLength": 124,
+            "profileId": "fixture-profile",
+            "sessionId": "fixture-owner",
+            "transactionStatus": "idle"
+          },
+          "duckDBWorkingCopy": true,
+          "parameters": [
+            {
+              "name": "id",
+              "type": "ubigint",
+              "value": "2"
+            },
+            {
+              "name": "label",
+              "type": "text",
+              "value": "copy ' :not_sql"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "run": {
+    "type": "explain.run",
+    "requestId": "fixture-copy",
+    "sessionId": "fixture-owner",
+    "queryId": "fixture-query",
+    "authorization": "one-use",
+    "explain": {
+      "sql": "WITH changed AS (UPDATE main.witness SET label=:label WHERE id=:id AND :label IS NOT NULL RETURNING *) SELECT * FROM changed",
+      "mode": "analyze",
+      "context": {
+        "documentId": "doc",
+        "targetDocumentId": "doc",
+        "rangeLocation": 0,
+        "rangeLength": 124,
+        "profileId": "fixture-profile",
+        "sessionId": "fixture-owner",
+        "transactionStatus": "idle"
+      },
+      "duckDBWorkingCopy": true,
+      "parameters": [
+        {
+          "name": "id",
+          "type": "ubigint",
+          "value": "2"
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "value": "copy ' :not_sql"
+        }
+      ]
+    }
+  },
+  "preview": {
+    "duckDBWorkingCopy": "updateCTE",
+    "sql": "EXPLAIN (ANALYZE, FORMAT JSON)\nWITH changed AS (UPDATE main.witness SET label=CAST($1 AS VARCHAR) WHERE id=CAST($2 AS UBIGINT) AND CAST($1 AS VARCHAR) IS NOT NULL RETURNING *) SELECT * FROM changed",
+    "mode": "analyze",
+    "format": "json",
+    "support": {
+      "engine": "duckdb",
+      "serverVersion": "v2.0.0",
+      "format": "json",
+      "modes": [
+        "plan",
+        "analyze"
+      ]
+    }
+  },
+  "result": {
+    "duckDBWorkingCopy": "updateCTE",
+    "support": {
+      "engine": "duckdb",
+      "serverVersion": "v2.0.0",
+      "format": "json",
+      "modes": [
+        "plan",
+        "analyze"
+      ]
+    },
+    "mode": "analyze",
+    "status": "tree",
+    "format": "json",
+    "raw": "{\"operator\":[{\"type\":\"RESULT_COLLECTOR\"}]}",
+    "complete": true,
+    "roots": [
+      "1"
+    ],
+    "nodes": [
+      {
+        "id": "1",
+        "children": [],
+        "operation": "RESULT_COLLECTOR",
+        "details": {},
+        "execution": "executed",
+        "metrics": {}
+      }
+    ],
+    "metrics": {}
+  }
+}

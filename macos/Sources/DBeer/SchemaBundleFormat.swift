@@ -42,12 +42,14 @@ struct SchemaBundleSummary: Codable, Equatable, Sendable {
 }
 struct SchemaBundleManifest: Codable, Equatable, Sendable {
     static let mariaDBDatabaseOptionsVersion = 2
+    static let duckDBObjectsVersion = 3
     static let maximumBytes: Int64 = 128 * 1_024 * 1_024
     static let maximumManifestBytes: Int64 = 8 * 1_024 * 1_024
     var formatVersion: Int; var engine: String; var schemas: [String]; var scope: String; var excludedObjectKinds: [String]
     var capture: SchemaBundleFile; var objects: [SchemaBundleObject]; var issues: [SchemaBundleIssue]; var complete: Bool
     static func supportsFormatVersion(_ version: Int, engine: String) -> Bool {
-        version == 1 || (version == mariaDBDatabaseOptionsVersion && engine == "mariadb")
+        version == 1 || (version == mariaDBDatabaseOptionsVersion && engine == "mariadb") ||
+            (version == duckDBObjectsVersion && engine == "duckdb")
     }
     static func schemasValid(_ schemas: [String], engine: String) -> Bool {
         ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"].contains(engine) && (1...32).contains(schemas.count) &&
@@ -93,11 +95,15 @@ struct SchemaBundleManifest: Codable, Equatable, Sendable {
               Self.schemasValid(schemas, engine: engine), scope == "supportedSchemaDefinitions", objects.count <= 10_000, issues.count <= 100_000,
               excludedObjectKinds.count <= 32, excludedObjectKinds.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }),
               capture.valid, capture.id == "capture", capture.path == "capture.json" else { throw SchemaBundleFailure.invalid }
+        if formatVersion == Self.duckDBObjectsVersion {
+            guard schemas == ["main"], !excludedObjectKinds.contains("views") else { throw SchemaBundleFailure.invalid }
+        }
         var ids: Set<String> = ["capture", "manifest"], paths: Set<String> = ["capture.json", "manifest.json"], refs: Set<Data> = []
         var bytes = capture.bytes + summary.manifest.bytes, included = 0, omitted = 0, incomplete = 0, members = 0
         for object in objects {
             let ref = object.ref, file = object.file
-            guard ref.valid, ["schema", "table", "type", "sequence"].contains(ref.kind), ref.rowType != true, ref.table == nil || ref.table == "",
+            guard ref.valid, ["schema", "table", "type", "sequence"].contains(ref.kind) ||
+                    formatVersion == Self.duckDBObjectsVersion && ref.kind == "view", ref.rowType != true, ref.table == nil || ref.table == "",
                   (ref.kind == "schema" ? ref.schema.isEmpty && schemas.contains(where: { $0.utf8.elementsEqual(ref.name.utf8) }) : schemas.contains(where: { $0.utf8.elementsEqual(ref.schema.utf8) })),
                   refs.insert(ref.key).inserted, file.valid, DataComparisonRequest.digestValid(file.id), ids.insert(file.id).inserted,
                   file.path.hasPrefix(ref.kind + "-"), file.path.hasSuffix("-" + file.id + ".sql"), file.path.utf8.count <= 100,

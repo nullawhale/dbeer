@@ -45,12 +45,15 @@ enum SessionMonitorSort: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Observations are ephemeral and belong to a dedicated monitor-only session.
+/// Server monitors own their sessions. Local DuckDB observations borrow a
+/// connected catalog owner, which remains usable after the monitor closes.
 @MainActor
 final class SessionMonitorModel: ObservableObject, Identifiable {
     let id = UUID()
     let profile: SavedConnection
     let isOffline: Bool
+    var isDuckDB: Bool { profile.engine == .duckdb }
+    var hasCurrentBinding: Bool { bindingIsCurrent() }
     @Published private(set) var snapshot: SessionMonitorSnapshot? { didSet { indexRelationships() } }
     @Published private(set) var isBusy = false
     @Published private(set) var isClosing = false
@@ -101,7 +104,8 @@ final class SessionMonitorModel: ObservableObject, Identifiable {
             send: { _ in throw ExecutionPolicyError(message: "Saved diagnostics are offline.") },
             bindingIsCurrent: { false }, savedSnapshot: snapshot)
         model.isStale = value.sourceWasStale
-        model.notice = "Saved offline observation. Session identifiers are historical labels; no live status is requested."
+        model.notice = model.isDuckDB ? "Saved offline observation. The original file is not opened." :
+            "Saved offline observation. Session identifiers are historical labels; no live status is requested."
         return model
     }
 
@@ -209,7 +213,7 @@ final class SessionMonitorModel: ObservableObject, Identifiable {
             if sessionID == nil {
                 let opened = try await connect()
                 guard current(token) else {
-                    _ = try? await send(.disconnect(sessionId: opened))
+                    if !isDuckDB { _ = try? await send(.disconnect(sessionId: opened)) }
                     return
                 }
                 sessionID = opened
@@ -221,7 +225,8 @@ final class SessionMonitorModel: ObservableObject, Identifiable {
             guard current(token) else { return }
             guard reply.type == "monitor.result", reply.sessionId == sessionID, reply.queryId == query,
                   reply.connected == true, reply.transactionStatus == .idle,
-                  let observation = reply.monitor, observation.valid, observation.engine == profile.engine else {
+                  let observation = reply.monitor, observation.valid, observation.engine == profile.engine,
+                  !isDuckDB || observation.duckdb?.reviewedWrites == profile.duckdb?.reviewedWrites else {
                 throw BackendTransportError(.invalidMessage)
             }
             snapshot = observation
@@ -236,13 +241,14 @@ final class SessionMonitorModel: ObservableObject, Identifiable {
             if error is BackendTransportError {
                 let failedSession = sessionID
                 sessionID = nil
-                if let failedSession { _ = try? await send(.disconnect(sessionId: failedSession)) }
+                if let failedSession, !isDuckDB { _ = try? await send(.disconnect(sessionId: failedSession)) }
             }
             guard generation == token, !closed else { return }
             isStale = snapshot != nil
             if !bindingIsCurrent() { invalidateBinding(); return }
-            notice = error is CancellationError ? "Refresh stopped. The previous observation is stale." :
-                "Refresh failed. \(error.localizedDescription)\(snapshot == nil ? "" : " The previous observation is stale.")"
+            let reason = isDuckDB ? "Verify the original DuckDB connection and refresh when it is idle." : error.localizedDescription
+            notice = (error is CancellationError ? "Refresh stopped." : "Refresh failed. \(reason)") +
+                (snapshot == nil ? "" : " The previous observation is stale.")
             autoRefresh = false
         }
     }
@@ -268,7 +274,8 @@ final class SessionMonitorModel: ObservableObject, Identifiable {
         snapshot = nil
         selectedSessionID = nil
         isStale = false
-        notice = "The saved connection changed. Close this monitor and open it again."
+        notice = isDuckDB ? "The original DuckDB connection changed. Open the monitor again from the connected profile." :
+            "The saved connection changed. Close this monitor and open it again."
     }
 
     func helperDidFail() {
@@ -279,7 +286,8 @@ final class SessionMonitorModel: ObservableObject, Identifiable {
         cancelPreparation()
         sessionID = nil
         isStale = snapshot != nil
-        notice = "The helper connection ended. Refresh explicitly to reconnect.\(snapshot == nil ? "" : " The previous observation is stale.")"
+        let recovery = isDuckDB ? "Reconnect the profile and reopen the monitor." : "Refresh explicitly to reconnect."
+        notice = "The helper connection ended. \(recovery)\(snapshot == nil ? "" : " The previous observation is stale.")"
     }
 
     func close() async {
@@ -299,7 +307,7 @@ final class SessionMonitorModel: ObservableObject, Identifiable {
         if let sessionID, let queryID { _ = try? await send(.cancel(sessionId: sessionID, queryId: queryID)) }
         await operation?.value
         operation = nil
-        if let sessionID { _ = try? await send(.disconnect(sessionId: sessionID)) }
+        if let sessionID, !isDuckDB { _ = try? await send(.disconnect(sessionId: sessionID)) }
         sessionID = nil
         snapshot = nil
         selectedSessionID = nil

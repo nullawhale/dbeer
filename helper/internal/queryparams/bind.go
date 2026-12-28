@@ -50,13 +50,20 @@ func bind(engine, sql string, parameters []protocol.QueryParameter, generic bool
 	if len(parameters) == 0 {
 		return Bound{SQL: sql, AssessmentSQL: sql}, nil
 	}
+	if engine != "duckdb" {
+		for _, parameter := range parameters {
+			if parameter.Type == "uuid" || parameter.Type == "binary" || protocol.DuckDBExtendedParameterType(parameter.Type) != "" {
+				return Bound{}, ErrInvalid
+			}
+		}
+	}
 	if engine == "duckdb" {
 		if len(sql) > 1<<20 {
 			return Bound{}, ErrInvalid
 		}
 		for _, parameter := range parameters {
 			if parameter.Type == "decimal" && parameter.Value != nil {
-				precision, _ := decimalShape(*parameter.Value)
+				precision, _, _ := protocol.DuckDBDecimalParameterShape(*parameter.Value)
 				if precision > 38 {
 					return Bound{}, ErrInvalid
 				}
@@ -296,13 +303,10 @@ func scan(engine, sql string, parameters []protocol.QueryParameter, escapes, gen
 func asciiStart(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
 func identifier(c byte) bool { return asciiStart(c) || c >= '0' && c <= '9' || c == '$' || c >= 128 }
 
-func decimalShape(value string) (precision, scale int) {
-	integer, fraction, _ := strings.Cut(strings.TrimLeft(value, "+-"), ".")
-	return len(integer) + len(fraction), len(fraction)
-}
-
 func duckDBParameterType(parameter protocol.QueryParameter) string {
 	switch parameter.Type {
+	case "text":
+		return "VARCHAR"
 	case "integer":
 		return "BIGINT"
 	case "boolean":
@@ -311,13 +315,17 @@ func duckDBParameterType(parameter protocol.QueryParameter) string {
 		return "DATE"
 	case "timestamp":
 		return "TIMESTAMP"
+	case "uuid":
+		return "UUID"
+	case "binary":
+		return "BLOB"
 	case "decimal":
 		precision, scale := 38, 0
 		if parameter.Value != nil {
-			precision, scale = decimalShape(*parameter.Value)
+			precision, scale, _ = protocol.DuckDBDecimalParameterShape(*parameter.Value)
 		}
 		return "DECIMAL(" + strconv.Itoa(precision) + "," + strconv.Itoa(scale) + ")"
 	default:
-		return "VARCHAR"
+		return protocol.DuckDBExtendedParameterType(parameter.Type)
 	}
 }

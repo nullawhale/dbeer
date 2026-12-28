@@ -142,8 +142,15 @@ struct ProfileCatalogRow: View {
             }
         }
         if profile.engine == .duckdb {
+            menu.addCatalogAction("Session Monitor…", enabled: workspace.canShowSessionMonitor(profile)) {
+                workspace.showSessionMonitor(profile)
+            }
             if DuckDBTransferTargetAdmission.allows(profile.settings(password: "")) {
-                menu.addCatalogAction("Create Table from CSV…", enabled: workspace.canManageWorkspace) { workspace.showDataTransfer(profile) }
+                menu.addCatalogAction("Import CSV or TSV…", enabled: workspace.canManageWorkspace) { workspace.showDataTransfer(profile) }
+                menu.addCatalogAction("Review Checkpoint…", enabled: workspace.canCheckpointDuckDB(profile)) {
+                    Task { await workspace.reviewDuckDBCheckpoint(profile) }
+                }
+                menu.addCatalogAction("Import Parquet…", enabled: workspace.canManageWorkspace) { workspace.showDataTransfer(profile, mode: "parquet") }
             }
             if DuckDBTransferSourceAdmission.allows(profile.settings(password: "")) {
                 menu.addCatalogAction("Copy Table to Connection…", enabled: workspace.canManageWorkspace) {
@@ -210,7 +217,27 @@ struct CatalogBranchView: View {
         }
         if workspace.canCreateTableStructure(node) {
             menu.addCatalogAction("Create Table…") { Task { await workspace.openTableStructure(node, create: true) } }
+            if let compared = workspace.comparedDuckDBTable(for: node) {
+                menu.addCatalogAction("Review Table from Comparison…") {
+                    Task { await workspace.reviewComparedDuckDBTable(node, expectedID: compared.id) }
+                }
+            }
+            if workspace.canCreateDuckDBSequenceTable(node) {
+                menu.addCatalogAction("Create Table with Sequence…") {
+                    Task { await workspace.openTableStructure(node, create: true, duckDBEdit: .sequenceCreate) }
+                }
+            }
+            if workspace.canCreateDuckDBEnumTable(node) {
+                menu.addCatalogAction("Create Table with ENUM…") {
+                    Task { await workspace.openTableStructure(node, create: true, duckDBEdit: .enumCreate) }
+                }
+            }
         } else if workspace.canCreateDuckDBARTIndex(node) {
+            if workspace.canReviewDuckDBTuningProposal(node) {
+                menu.addCatalogAction("Review Tested ART Index…") {
+                    Task { await workspace.reviewDuckDBTuningProposal(node) }
+                }
+            }
             menu.addCatalogAction("Create ART Index…") {
                 Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .artIndex) }
             }
@@ -231,8 +258,23 @@ struct CatalogBranchView: View {
             menu.addCatalogAction("Inspect Storage…") { Task { await workspace.inspectDuckDBStorage(node) } }
         }
         if workspace.canAppendDuckDBColumn(node) {
-            menu.addCatalogAction("Append Nullable BIGINT Column…") {
+            menu.addCatalogAction("Append Column…") {
                 Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .columnAppend) }
+            }
+        }
+        if workspace.canRenameDuckDBColumn(node) {
+            menu.addCatalogAction("Rename Payload Column…") {
+                Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .columnRename) }
+            }
+        }
+        if workspace.canChangeDuckDBTable(node) {
+            menu.addCatalogAction("Rename or Drop Table…") {
+                Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .tableActions) }
+            }
+        }
+        if workspace.canReconstructDuckDBTable(node) {
+            menu.addCatalogAction("Rebuild Table…") {
+                Task { await workspace.openTableStructure(node, create: false, duckDBEdit: .reconstruction) }
             }
         }
         if workspace.canManagePhysicalStructure(node) {
@@ -329,6 +371,9 @@ struct CatalogInspectionView: View {
             }
             if let result = inspection.structure {
                 Text(inspection.showsStorageInfo ? "Storage Segments" : "Columns").font(.headline).padding(.horizontal, 20)
+                if inspection.showsStorageInfo, let summary = DuckDBStorageInfoAdmission.summary(result) {
+                    Text(summary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(.horizontal, 20)
+                }
                 ResultTableView(columns: inspection.showsStorageInfo ? DuckDBStorageInfoAdmission.displayColumns : result.columns ?? [],
                     rows: result.rows ?? [], sqliteValues: result.sqliteValues, nativeValues: result.nativeValues).frame(minHeight: 180)
                 if inspection.showsStorageInfo, let notice = result.displayNotice {

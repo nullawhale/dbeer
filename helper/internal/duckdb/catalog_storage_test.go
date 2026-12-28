@@ -153,3 +153,38 @@ func TestDuckDBNativeStorageInfoDistinguishesCommittedWALSegments(t *testing.T) 
 		t.Fatal("storage inspection checkpointed or changed the original file")
 	}
 }
+
+func TestDuckDBManagedStorageInfoBeforeAndAfterCheckpoint(t *testing.T) {
+	s, _ := checkpointFixture(t)
+	managedFixtureSQL(t, s.conn, "CREATE TABLE profile_storage(i BIGINT)")
+	managedFixtureSQL(t, s.conn, "INSERT INTO profile_storage VALUES(42)")
+	c := storageCommand("main", "profile_storage")
+	verify := func(persistent string) {
+		t.Helper()
+		main, wal, err := s.transferRevision()
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := s.Catalog(t.Context(), c)
+		if reply.Type != "query.result" || reply.Truncated || len(reply.Rows) == 0 ||
+			!slices.ContainsFunc(reply.Rows, func(row []*string) bool {
+				return len(row) == 11 && *row[1] == "i" && *row[5] == "BIGINT" && *row[7] == "1" && *row[10] == persistent
+			}) {
+			t.Fatal("storage observation does not match the current physical state", reply.Type, len(reply.Rows), reply.Message)
+		}
+		after, log, err := s.transferRevision()
+		if err != nil || main != after || wal != log || s.TransactionStatus() != "idle" {
+			t.Fatal("storage observation changed the managed file or WAL")
+		}
+	}
+	verify("false")
+	preview := s.DuckDBCheckpoint(t.Context(), checkpointCommand(""))
+	if preview.DuckDBCheckpoint == nil {
+		t.Fatal("missing checkpoint review", preview.Message)
+	}
+	result := s.DuckDBCheckpoint(t.Context(), checkpointCommand(preview.DuckDBCheckpoint.ReviewID))
+	if result.DuckDBCheckpoint == nil {
+		t.Fatal("missing receipt", result.Message)
+	}
+	verify("true")
+}

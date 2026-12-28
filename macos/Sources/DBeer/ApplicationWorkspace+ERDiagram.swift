@@ -262,8 +262,9 @@ extension ApplicationWorkspace {
 
     func supportsERSchemaObservation(_ engine: DatabaseEngine, profileID: UUID) -> Bool {
         if [.postgresql, .mysql, .mariadb].contains(engine) { return true }
-        return library.savedConnections.first(where: { $0.id == profileID })
-            .map { $0.engine == engine && DuckDBSchemaWatchAdmission.allows($0) } == true
+        guard let profile = library.savedConnections.first(where: { $0.id == profileID }),
+              profile.engine == engine, DuckDBSchemaWatchAdmission.allows(profile) else { return false }
+        return !profile.policy.readOnly || DuckDBSchemaWatchAdmission.allowsReadOnlySource(services[profileID]?.capabilities ?? [])
     }
 
     private func makeERSchemaObservation(_ document: SQLDocument, profileID: UUID) -> ERSchemaObservation? {
@@ -273,6 +274,8 @@ extension ApplicationWorkspace {
               let binding = SessionMonitorProfileBinding(profile) else { return nil }
         let tables = model.stored.tables.filter { $0.profileID == context.profileID }
         guard !tables.isEmpty else { return nil }
+        let sourceLifetime = model.sourceBindingLifetime(context.profileID)
+        let tableLifetimes = tables.map { model.tableBindingLifetime($0) }
         let selection = tables.map { SchemaObservationTable(schema: $0.schema, name: $0.name) }
         let attempt = UUID()
         let reviewID = "schema-observation:\(attempt.uuidString)"
@@ -280,6 +283,8 @@ extension ApplicationWorkspace {
         let current: @MainActor () -> Bool = { [weak self, weak document, weak model] in
             guard let self, let document, let model else { return false }
             return self.erDiagramBindingIsCurrent(document, model: model, context: context) &&
+                model.sourceBindingLifetime(context.profileID) == sourceLifetime &&
+                tables.map({ model.tableBindingLifetime($0) }) == tableLifetimes &&
                 model.stored.tables.filter { $0.profileID == context.profileID } == tables && binding.matches(in: self.library.savedConnections)
         }
         return ERSchemaObservation(engine: profile.engine, tables: selection, connect: { [weak self] in
@@ -317,6 +322,14 @@ extension ApplicationWorkspace {
             SSHConnectionReview.cancel(profileId: reviewID)
             SSHConnectionReview.cancel(profileId: DataComparisonCredentials.promptID(profile.id, attempt))
         }, metadataChanged: { [weak model] reason in model?.markObservedSchemaStale(reason, profileID: context.profileID) },
+            invalidated: { [weak self, weak model] reason in
+                guard let self, let model, current() else { return }
+                if context.engine == .duckdb {
+                    self.invalidateObservedDuckDBMetadata(context, tables: Set(tables), reason: reason)
+                } else {
+                    model.markObservedSchemaStale(reason, profileID: context.profileID)
+                }
+            },
             changed: { [weak model] in model?.objectWillChange.send() })
     }
     func invalidateERDiagrams(profileID: UUID? = nil, includePreparing: Bool = false,

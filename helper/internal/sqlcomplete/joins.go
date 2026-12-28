@@ -72,6 +72,13 @@ func aliasFor(name string, sources []source) string {
 // joinEdges enumerates both referencing and referenced directions. Foreign-key
 // names are descriptive only: they never enter executable SQL.
 func joinEdges(left, right Relation, leftAlias, rightAlias, engine string, logicalIdentityProven bool, add func(string, string, string)) {
+	if engine == "duckdb" {
+		if logicalIdentityProven && sqliteIdentifierFold(leftAlias) != sqliteIdentifierFold(rightAlias) {
+			duckDBJoinEdges(left, right, leftAlias, rightAlias, add)
+			duckDBJoinEdges(right, left, rightAlias, leftAlias, add)
+		}
+		return
+	}
 	for _, key := range left.ForeignKeys {
 		if key.Origin == "logical" && !logicalIdentityProven {
 			continue
@@ -92,6 +99,28 @@ func joinEdges(left, right Relation, leftAlias, rightAlias, engine string, logic
 			}
 		}
 	}
+}
+
+func (r *request) joinSources() []source {
+	if r.context.Engine != "duckdb" {
+		return r.visible()
+	}
+	// A JOIN is between relations in this query block. A correlated
+	// outer reference or a duplicate alias cannot identify either side.
+	seen := map[string]bool{}
+	var result []source
+	for _, src := range r.scope.sources {
+		if src.start >= r.start {
+			continue
+		}
+		name := sqliteIdentifierFold(src.name.value)
+		if name == "" || seen[name] {
+			return nil
+		}
+		seen[name] = true
+		result = append(result, src)
+	}
+	return result
 }
 
 func (r *request) joinTables(schema *token) {
@@ -127,7 +156,7 @@ func (r *request) joinTables(schema *token) {
 		break
 	}
 	sources := []source{}
-	for _, src := range r.visible() {
+	for _, src := range r.joinSources() {
 		if src.end <= r.before[joinIndex].start {
 			sources = append(sources, src)
 		}
@@ -161,7 +190,7 @@ func (r *request) joinConditions() {
 	if !word(last, "ON") && !word(last, "AND") && !word(last, "OR") {
 		return
 	}
-	sources := r.visible()
+	sources := r.joinSources()
 	if len(sources) < 2 {
 		return
 	}

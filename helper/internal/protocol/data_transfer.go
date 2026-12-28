@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -11,6 +12,9 @@ import (
 const DataTransferCapability = "dataTransferV1"
 const DuckDBTransferSourceCapability = "duckdbTransferSourceV1"
 const DuckDBTransferTargetCapability = "duckdbTransferTargetV1"
+const DuckDBTransferBooleanTargetCapability = "duckdbTransferBooleanTargetV1"
+const DuckDBTransferAppendCapability = "duckdbTransferAppendV1"
+const DuckDBTransferParquetCapability = "duckdbTransferParquetV1"
 const MaxDuckDBTransferTargetColumns = 16
 const MaxDuckDBTransferTargetBytes = 8 << 20
 const MaxTransferColumns = 256
@@ -24,12 +28,13 @@ type TransferEndpoint struct {
 	Table      string     `json:"table"`
 }
 type TransferColumn struct {
-	SourceIndex int    `json:"sourceIndex"`
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Nullable    bool   `json:"nullable"`
-	Precision   int    `json:"precision,omitempty"`
-	Scale       int    `json:"scale,omitempty"`
+	DuckDBInteger32 bool   `json:"duckDBInteger32,omitempty"`
+	SourceIndex     int    `json:"sourceIndex"`
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	Nullable        bool   `json:"nullable"`
+	Precision       int    `json:"precision,omitempty"`
+	Scale           int    `json:"scale,omitempty"`
 }
 type TransferDiagnostic struct {
 	Row     int    `json:"row"`
@@ -37,33 +42,114 @@ type TransferDiagnostic struct {
 	Message string `json:"message"`
 }
 type TransferRequest struct {
-	Mode         string            `json:"mode,omitempty"`
-	Source       *TransferEndpoint `json:"source,omitempty"`
-	Target       *TransferEndpoint `json:"target,omitempty"`
-	Headers      []string          `json:"headers,omitempty"`
-	Rows         [][]CellValue     `json:"rows,omitempty"`
-	Columns      []TransferColumn  `json:"columns,omitempty"`
-	JobID        string            `json:"jobId,omitempty"`
-	PlanDigest   string            `json:"planDigest,omitempty"`
-	SourceDigest string            `json:"sourceDigest,omitempty"`
-	Confirmed    bool              `json:"confirmed,omitempty"`
+	DuckDBFilePair bool                         `json:"duckDBFilePair,omitempty"`
+	DuckDBScalars  bool                         `json:"duckDBScalars,omitempty"`
+	DuckDBParquet  *DuckDBParquetPreviewRequest `json:"duckDBParquet,omitempty"`
+	Mode           string                       `json:"mode,omitempty"`
+	DuckDBAppend   bool                         `json:"duckDBAppend,omitempty"`
+	TargetDigest   string                       `json:"targetDigest,omitempty"`
+	Source         *TransferEndpoint            `json:"source,omitempty"`
+	Target         *TransferEndpoint            `json:"target,omitempty"`
+	Headers        []string                     `json:"headers,omitempty"`
+	Rows           [][]CellValue                `json:"rows,omitempty"`
+	Columns        []TransferColumn             `json:"columns,omitempty"`
+	JobID          string                       `json:"jobId,omitempty"`
+	PlanDigest     string                       `json:"planDigest,omitempty"`
+	SourceDigest   string                       `json:"sourceDigest,omitempty"`
+	Confirmed      bool                         `json:"confirmed,omitempty"`
 }
 type TransferReply struct {
-	JobID          string               `json:"jobId"`
-	State          string               `json:"state"`
-	Phase          string               `json:"phase"`
-	Code           string               `json:"code,omitempty"`
-	Message        string               `json:"message,omitempty"`
-	Columns        []TransferColumn     `json:"columns,omitempty"`
-	Diagnostics    []TransferDiagnostic `json:"diagnostics,omitempty"`
-	SQL            string               `json:"sql,omitempty"`
-	PlanDigest     string               `json:"planDigest,omitempty"`
-	SourceDigest   string               `json:"sourceDigest,omitempty"`
-	RowsRead       int64                `json:"rowsRead"`
-	RowsWritten    int64                `json:"rowsWritten"`
-	Notices        []string             `json:"notices"`
-	TableCreated   bool                 `json:"tableCreated"`
-	OutcomeUnknown bool                 `json:"outcomeUnknown"`
+	JobID          string                `json:"jobId"`
+	State          string                `json:"state"`
+	Phase          string                `json:"phase"`
+	Code           string                `json:"code,omitempty"`
+	Message        string                `json:"message,omitempty"`
+	Columns        []TransferColumn      `json:"columns,omitempty"`
+	Diagnostics    []TransferDiagnostic  `json:"diagnostics,omitempty"`
+	SQL            string                `json:"sql,omitempty"`
+	PlanDigest     string                `json:"planDigest,omitempty"`
+	SourceDigest   string                `json:"sourceDigest,omitempty"`
+	RowsRead       int64                 `json:"rowsRead"`
+	RowsWritten    int64                 `json:"rowsWritten"`
+	Notices        []string              `json:"notices"`
+	TableCreated   bool                  `json:"tableCreated"`
+	OutcomeUnknown bool                  `json:"outcomeUnknown"`
+	DuckDBAppend   *DuckDBTransferAppend `json:"duckDBAppend,omitempty"`
+}
+
+// Columns are in native order. Their sourceIndex is the destination ordinal
+// until the user supplies an explicit source mapping in the preview request.
+type DuckDBTransferAppend struct {
+	Catalog     string           `json:"catalog"`
+	Table       string           `json:"table"`
+	Columns     []TransferColumn `json:"columns"`
+	NativeTypes []string         `json:"nativeTypes"`
+	PrimaryKey  []int            `json:"primaryKey"`
+	Rows        int              `json:"rows"`
+	Digest      string           `json:"digest"`
+}
+
+func (a DuckDBTransferAppend) Valid() bool {
+	if !changeNameValid(a.Catalog) || !changeNameValid(a.Table) || !transferDigest(a.Digest) ||
+		a.Rows < 0 || a.Rows > MaxTransferInputRows || len(a.Columns) == 0 || len(a.Columns) > MaxDuckDBTransferTargetColumns ||
+		len(a.NativeTypes) != len(a.Columns) || a.PrimaryKey == nil {
+		return false
+	}
+	seen := map[int]bool{}
+	for _, key := range a.PrimaryKey {
+		if key < 0 || key >= len(a.Columns) || seen[key] || a.Columns[key].Nullable {
+			return false
+		}
+		seen[key] = true
+	}
+	names := map[string]bool{}
+	for i, column := range a.Columns {
+		name := strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + 32
+			}
+			return r
+		}, column.Name)
+		if column.DuckDBInteger32 || column.SourceIndex != i || !column.ValidDuckDBTarget() || names[name] ||
+			a.NativeTypes[i] != column.DuckDBNativeType() && !(column.Type == "integer" && a.NativeTypes[i] == "INTEGER") {
+			return false
+		}
+		names[name] = true
+	}
+	return true
+}
+
+func (a DuckDBTransferAppend) Matches(columns []TransferColumn) bool {
+	if len(columns) != len(a.Columns) {
+		return false
+	}
+	for i, column := range columns {
+		column.SourceIndex = i
+		if column != a.Columns[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (column TransferColumn) DuckDBNativeType() string {
+	switch column.Type {
+	case "text":
+		return "VARCHAR"
+	case "integer":
+		if column.DuckDBInteger32 {
+			return "INTEGER"
+		}
+		return "BIGINT"
+	case "boolean":
+		return "BOOLEAN"
+	case "binary":
+		return "BLOB"
+	case "decimal":
+		return fmt.Sprintf("DECIMAL(%d,%d)", column.Precision, column.Scale)
+	default:
+		return duckDBTransferNative(column.Type)
+	}
 }
 
 func TransferTypeValid(kind string) bool {
@@ -74,7 +160,10 @@ func TransferTypeValid(kind string) bool {
 	return false
 }
 func (column TransferColumn) Valid() bool {
-	if column.SourceIndex < 0 || column.SourceIndex >= MaxTransferColumns || !changeNameValid(column.Name) || !TransferTypeValid(column.Type) {
+	if column.DuckDBInteger32 && column.Type != "integer" {
+		return false
+	}
+	if column.SourceIndex < 0 || column.SourceIndex >= MaxTransferColumns || !changeNameValid(column.Name) || !TransferTypeValid(column.Type) && !column.DuckDBScalar() {
 		return false
 	}
 	if column.Type == "decimal" {
@@ -112,8 +201,14 @@ func transferDigest(value string) bool {
 	return true
 }
 func (request TransferRequest) Valid(kind string) bool {
+	if request.DuckDBFilePair && (request.Mode != "table" || !request.DuckDBScalars) {
+		return false
+	}
+	if (request.Mode == "parquet") != (request.DuckDBParquet != nil) {
+		return false
+	}
 	if kind == "transfer.status" || kind == "transfer.cancel" || kind == "transfer.close" || kind == "transfer.apply" {
-		if !ValidID(request.JobID) || request.Source != nil || request.Target != nil || request.Mode != "" || request.Headers != nil || request.Rows != nil || request.Columns != nil || request.SourceDigest != "" {
+		if !ValidID(request.JobID) || request.Source != nil || request.Target != nil || request.Mode != "" || request.Headers != nil || request.Rows != nil || request.Columns != nil || request.SourceDigest != "" || request.DuckDBAppend || request.TargetDigest != "" || request.DuckDBScalars {
 			return false
 		}
 		if kind == "transfer.apply" {
@@ -126,7 +221,26 @@ func (request TransferRequest) Valid(kind string) bool {
 	}
 	width := 0
 	duckDBTarget := request.Target.Connection.DatabaseEngine() == "duckdb"
+	if request.DuckDBScalars && !duckDBTarget && (request.Source == nil || request.Source.Connection.DatabaseEngine() != "duckdb") {
+		return false
+	}
+	if request.DuckDBAppend && !duckDBTarget {
+		return false
+	}
+	if request.DuckDBAppend && kind == "transfer.preview" {
+		if !transferDigest(request.TargetDigest) {
+			return false
+		}
+	} else if request.TargetDigest != "" {
+		return false
+	}
 	switch request.Mode {
+	case "parquet":
+		if !duckDBTarget || !request.DuckDBParquet.Valid() || request.Source != nil || request.Headers != nil || request.Rows != nil ||
+			kind == "transfer.preview" && !transferDigest(request.SourceDigest) || kind == "transfer.describe" && request.SourceDigest != "" {
+			return false
+		}
+		width = MaxDuckDBTransferTargetColumns
 	case "csv":
 		if request.Source != nil || request.SourceDigest != "" || len(request.Headers) == 0 || len(request.Headers) > MaxTransferColumns || len(request.Rows) > MaxTransferInputRows {
 			return false
@@ -164,7 +278,10 @@ func (request TransferRequest) Valid(kind string) bool {
 		if request.Source == nil || !request.Source.ValidSource() || request.Headers != nil || request.Rows != nil {
 			return false
 		}
-		if duckDBTarget && request.Source.Connection.DatabaseEngine() == "duckdb" {
+		if request.DuckDBFilePair != (duckDBTarget && request.Source.Connection.DatabaseEngine() == "duckdb") {
+			return false
+		}
+		if request.DuckDBFilePair && strings.EqualFold(request.Source.Connection.DuckDB.Path, request.Target.Connection.DuckDB.Path) {
 			return false
 		}
 		width = MaxTransferColumns
@@ -182,8 +299,11 @@ func (request TransferRequest) Valid(kind string) bool {
 		return false
 	}
 	names, sources := map[string]bool{}, map[int]bool{}
-	for _, column := range request.Columns {
-		if !column.Valid() || duckDBTarget && !column.ValidDuckDBTarget() ||
+	for i, column := range request.Columns {
+		if !column.Valid() || column.DuckDBInteger32 && (request.Mode != "parquet" && !request.DuckDBFilePair || request.DuckDBAppend) ||
+			request.DuckDBFilePair && column.SourceIndex != i ||
+			!duckDBTarget && column.DuckDBOnly() ||
+			duckDBTarget && (!column.ValidDuckDBTarget() || !request.DuckDBScalars && column.DuckDBScalar()) ||
 			column.SourceIndex >= width || names[column.Name] || sources[column.SourceIndex] {
 			return false
 		}
@@ -194,12 +314,12 @@ func (request TransferRequest) Valid(kind string) bool {
 
 func (column TransferColumn) ValidDuckDBTarget() bool {
 	switch column.Type {
-	case "integer", "text", "binary":
+	case "integer", "text", "binary", "boolean":
 		return column.Valid()
 	case "decimal":
 		return column.Valid() && column.Precision <= 38
 	default:
-		return false
+		return column.Valid() && column.DuckDBScalar()
 	}
 }
 
@@ -213,9 +333,9 @@ func ParseTransfer(raw json.RawMessage, kind string) (*TransferRequest, bool) {
 		requiredNames = append(requiredNames, "planDigest", "confirmed")
 	}
 	if kind == "transfer.describe" || kind == "transfer.preview" {
-		allowed = "mode|source|target|headers|rows"
+		allowed = "mode|source|target|headers|rows|duckDBAppend|duckDBParquet|duckDBScalars|duckDBFilePair"
 		if kind == "transfer.preview" {
-			allowed += "|columns|sourceDigest"
+			allowed += "|columns|sourceDigest|targetDigest"
 		}
 		requiredNames = []string{"mode", "target"}
 	}
@@ -227,6 +347,30 @@ func ParseTransfer(raw json.RawMessage, kind string) (*TransferRequest, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&request) != nil {
+		return nil, false
+	}
+	if selection, present := fields["duckDBParquet"]; present {
+		if _, ok := ParseDuckDBParquetSelection(selection); !ok || request.Mode != "parquet" {
+			return nil, false
+		}
+	}
+	if request.Mode == "parquet" {
+		for _, name := range []string{"source", "headers", "rows"} {
+			if _, present := fields[name]; present {
+				return nil, false
+			}
+		}
+	}
+	if _, exists := fields["duckDBAppend"]; exists && !request.DuckDBAppend {
+		return nil, false
+	}
+	if _, exists := fields["duckDBScalars"]; exists && !request.DuckDBScalars {
+		return nil, false
+	}
+	if _, exists := fields["duckDBFilePair"]; exists && !request.DuckDBFilePair {
+		return nil, false
+	}
+	if _, exists := fields["targetDigest"]; exists && !request.DuckDBAppend {
 		return nil, false
 	}
 	for _, pair := range []struct {
@@ -253,8 +397,11 @@ func ParseTransfer(raw json.RawMessage, kind string) (*TransferRequest, bool) {
 			return nil, false
 		}
 		for _, value := range values {
-			parts, ok := changesObject(value, "sourceIndex|name|type|nullable|precision|scale", "sourceIndex", "name", "type", "nullable")
+			parts, ok := changesObject(value, "sourceIndex|name|type|nullable|precision|scale|duckDBInteger32", "sourceIndex", "name", "type", "nullable")
 			if !ok {
+				return nil, false
+			}
+			if marker, present := parts["duckDBInteger32"]; present && string(marker) != "true" {
 				return nil, false
 			}
 			for _, name := range []string{"sourceIndex", "nullable", "precision", "scale"} {
@@ -289,6 +436,13 @@ func ParseTransfer(raw json.RawMessage, kind string) (*TransferRequest, bool) {
 }
 
 func (reply TransferReply) Valid() bool {
+	if a := reply.DuckDBAppend; a != nil {
+		if !a.Valid() || reply.TableCreated || reply.RowsRead > MaxTransferInputRows ||
+			(reply.State == "ready" || reply.State == "completed") &&
+				(!a.Matches(reply.Columns) || reply.RowsRead < 1 || int64(a.Rows)+reply.RowsRead > MaxTransferInputRows) {
+			return false
+		}
+	}
 	if !ValidID(reply.JobID) || reply.RowsRead < 0 || reply.RowsWritten < 0 || reply.RowsWritten > reply.RowsRead || len(reply.Columns) > MaxTransferColumns || len(reply.Diagnostics) > MaxTransferDiagnostics || len(reply.SQL) > 1<<20 || len(reply.Notices) > 32 || len(reply.Message) > 4096 || len(reply.Code) > 128 {
 		return false
 	}

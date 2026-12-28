@@ -80,7 +80,8 @@ extension ApplicationWorkspace {
             operationEpoch: { [weak runtime] in runtime?.tuningOperationEpoch ?? UUID() },
             transaction: { [weak runtime] in runtime?.transactionStatus }, send: send,
             authorize: { [weak self] operation, preview in
-                guard !duckDB, let self, current() else { throw CancellationError() }
+                guard let self, current(), !duckDB || operation.tuningValidation?.duckDBTrial != nil &&
+                      runtime.policy.readOnly && runtime.capabilities.contains(DuckDBTuningTrial.capability) else { throw CancellationError() }
                 let client = try await self.ensureHelper()
                 guard current(), await client.supportsTuning() else { throw CancellationError() }
                 let grant = try await self.authorizeOperations([operation], sessionID: session, profile: profile,
@@ -170,6 +171,13 @@ extension ApplicationWorkspace {
                 ]
             }, persistConfiguration: { [weak document] configuration in
                 if configuration.valid { document?.explainCollectorConfiguration = configuration }
+            }, supportsDuckDBTrial: { [weak runtime] in
+                duckDB && runtime?.capabilities.contains(DuckDBTuningTrial.capability) == true
+            }, retainDuckDBProposal: { [weak self] proposal in
+                guard let self, duckDB, current(), runtime.transactionStatus == .idle, runtime.policy.readOnly,
+                      runtime.capabilities.contains(DuckDBTuningTrial.capability) else { return false }
+                self.duckDBTuningProposal = proposal
+                return true
             })
     }
 }

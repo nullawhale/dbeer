@@ -25,6 +25,10 @@ final class TuningPanelModel: ObservableObject, Identifiable {
     private var observedEpoch: UUID?
     private var settingEpoch: UUID?
     private var optimizerInspectionEpoch: UUID?
+    private var duckDBInspectionEpoch: UUID?
+    private var duckDBTrialEpoch: UUID?
+    private let supportsDuckDBTrial: @MainActor () -> Bool
+    private let retainDuckDBProposal: @MainActor (DuckDBTuningProposal) -> Bool
     private let operationEpoch: @MainActor () -> UUID
     private let transaction: @MainActor () -> TransactionStatus?
     private let send: @MainActor (BackendCommand) async throws -> BackendMessage
@@ -43,12 +47,16 @@ final class TuningPanelModel: ObservableObject, Identifiable {
          editIndex: @escaping @MainActor (StructureTarget, StructureIndexEdit) async -> Void,
          cancel: @escaping @MainActor () async -> Void,
          startCollector: @escaping @MainActor (ExplainCollectorConfiguration) -> Void,
-         persistConfiguration: @escaping @MainActor (ExplainCollectorConfiguration) -> Void) {
+         persistConfiguration: @escaping @MainActor (ExplainCollectorConfiguration) -> Void,
+         supportsDuckDBTrial: @escaping @MainActor () -> Bool = { false },
+         retainDuckDBProposal: @escaping @MainActor (DuckDBTuningProposal) -> Bool = { _ in false }) {
+        self.supportsDuckDBTrial = supportsDuckDBTrial
+        self.retainDuckDBProposal = retainDuckDBProposal
         self.plan = plan; self.collector = collector; self.configuration = configuration
         self.current = current; self.readOnly = readOnly; self.operationEpoch = operationEpoch; self.transaction = transaction; self.send = send; self.authorize = authorize
         self.adopt = adopt; self.editIndex = editIndex; self.cancel = cancel
         self.startCollector = startCollector; self.persistConfiguration = persistConfiguration
-        status = duckDBInspectionOnly ? "Inspect an existing Estimate for a simple BIGINT equality lookup." :
+        status = duckDBInspectionOnly ? "Inspect an Estimate for a single projected column and one or more equality filters joined by AND." :
             "Choose an explicit action. Captured evidence is untrusted advice input."
     }
     var currentReason: String? {
@@ -67,7 +75,7 @@ final class TuningPanelModel: ObservableObject, Identifiable {
     }
     var duckDBInspectionOnly: Bool { plan.result?.support.engine == .duckdb }
     var collectorReason: String? {
-        if duckDBInspectionOnly { return "DuckDB tuning accepts only explicit inspection of an existing Estimate." }
+        if duckDBInspectionOnly { return "DuckDB tuning requires explicit inspection of an existing Estimate." }
         return inspectReason ?? (plan.request.mode != .plan || plan.request.writeIntent != nil || ExplainDMLAdmission.possibleDML(plan.request.sql, engine: plan.result?.support.engine ?? .postgresql) ? "Background collection accepts estimated read plans only. Each capture needs a fresh allow assessment; writes and review-required queries stop collection." : nil)
     }
     private func context() throws -> ExplainContext {
@@ -87,6 +95,7 @@ final class TuningPanelModel: ObservableObject, Identifiable {
     }
     func inspect(schema: String, table: String) async {
         await perform { token in
+            if duckDBInspectionOnly { inspection = nil; validation = nil; duckDBInspectionEpoch = nil; duckDBTrialEpoch = nil }
             guard inspectReason == nil, let capture = plan.result else { throw ExecutionPolicyError(message: inspectReason ?? "Captured evidence is unavailable.") }
             var source = plan.request; source.context = try context()
             let target = StructureTarget(schema: schema, table: table, create: false)
@@ -96,11 +105,82 @@ final class TuningPanelModel: ObservableObject, Identifiable {
             inspection = nil; validation = nil; optimizerInspectionEpoch = nil
             let reply = try await send(.tuningInspect(sessionId: source.context!.sessionId, request: request))
             try valid(token); inspection = reply.tuningInspection
+            if duckDBInspectionOnly { duckDBInspectionEpoch = operationEpoch() }
             if inspection?.mariaDBOptimizer != nil { optimizerInspectionEpoch = operationEpoch() }
             status = duckDBInspectionOnly ? "Original Estimate and current native metadata inspected." :
                 "Metadata inspected. Recommendations predict neither equivalence nor speedup."
         }
     }
+    var canRunDuckDBTrial: Bool {
+        duckDBInspectionOnly && inspectReason == nil && readOnly() && supportsDuckDBTrial() &&
+            duckDBInspectionEpoch == operationEpoch() && inspection?.duckDBART != nil
+    }
+
+    private var currentDuckDBProposal: DuckDBTuningProposal? {
+        guard !isBusy, inspectReason == nil, readOnly(), supportsDuckDBTrial(),
+              duckDBTrialEpoch == operationEpoch(), let inspection, let validation,
+              let estimate = plan.captureQueryID else { return nil }
+        return DuckDBTuningProposal(inspection: inspection, validation: validation, estimateQueryId: estimate)
+    }
+
+    var canKeepDuckDBProposal: Bool { currentDuckDBProposal != nil }
+
+    func keepDuckDBProposal() {
+        guard let proposal = currentDuckDBProposal, retainDuckDBProposal(proposal) else { return }
+        duckDBTrialEpoch = nil
+        status = "Draft kept in this workspace. Choose Review Tested ART Index on the matching table in a connected reviewed-writes profile. To use the original file, disconnect its read-only sessions first."
+    }
+
+    func runDuckDBTrial() async {
+        await perform { token in
+            guard canRunDuckDBTrial, let inspection, let advice = inspection.duckDBART,
+                  let capture = plan.result, let estimate = plan.captureQueryID else {
+                throw ExecutionPolicyError(message: "Inspect the current DuckDB Estimate for a selective equality first.")
+            }
+            var original = plan.request
+            original.context = try context()
+            let evidence = TuningInspectRequest(version: 1, source: original, capture: capture,
+                                                target: inspection.target, estimateQueryId: estimate)
+            let trial = DuckDBTuningTrial(estimateQueryId: estimate, column: advice.column, estimatedRows: advice.estimatedRows)
+            let request = TuningValidationRequest(version: 1, original: original, variant: original,
+                target: inspection.target, metadataFingerprint: inspection.metadataFingerprint,
+                maxRows: 1_000, maxBytes: 1_048_576, timeoutMs: 30_000, comparison: "multiset", duckDBTrial: trial)
+            guard request.valid, evidence.valid, TuningTransportAdmission.matchesDuckDBAdvice(advice, request: evidence) else {
+                throw BackendRequestError.invalidCommand
+            }
+            let preview = """
+                Test a nonunique ART index on a private copy of \(inspection.target.schema).\(inspection.target.table) (\(advice.column))?
+
+                \(original.sql)
+
+                Copy up to 256 MiB including the WAL to a private local folder. Analyze the lookup and compare its exact output before and after building the index on that copy. Roll back the copy transaction and remove the copy. The original owner stays read-only.
+
+                Limits are 30 seconds, 1,000 matches per read and 1 MiB combined. A transferable draft also requires a complete table of 3–16 columns and at most 1,000 rows within 8 MiB. No changes will be applied to a managed connection.
+                """
+            validation = nil
+            duckDBTrialEpoch = nil
+            guard let grant = try await authorize(.init(type: "tuning.validate", tuningValidation: request), preview) else {
+                status = "Private ART trial cancelled."
+                return
+            }
+            try valid(token)
+            guard canRunDuckDBTrial, let session = original.context?.sessionId else { throw CancellationError() }
+            duckDBInspectionEpoch = nil
+            var command = BackendCommand.tuningValidate(sessionId: session, request: request)
+            command.authorization = grant
+            let epoch = operationEpoch()
+            let reply = try await send(command)
+            try valid(token)
+            guard epoch == operationEpoch(), readOnly(), supportsDuckDBTrial(), transaction() == .idle,
+                  let result = reply.tuningValidation, result.valid, result.duckDBTrial?.trial == trial else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            validation = result
+            duckDBTrialEpoch = epoch
+            status = "Private ART trial completed. Inspect again before another trial."
+        }
+    }
+
     func validateOptimizer() async {
         await perform { token in
             guard optimizerReason == nil, let inspection, let observed = inspection.mariaDBOptimizer else {
@@ -200,6 +280,8 @@ final class TuningPanelModel: ObservableObject, Identifiable {
     }
     func close() async {
         generation = UUID()
+        duckDBInspectionEpoch = nil
+        duckDBTrialEpoch = nil
         if isBusy { await cancel() }
         isBusy = false
     }

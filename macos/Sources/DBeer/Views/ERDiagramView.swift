@@ -358,7 +358,11 @@ private final class ERCanvasView: NSView {
         })?.table else { return nil }
         model.select(table)
         let menu = NSMenu(); menu.autoenablesItems = false
-        for (title, action) in [("Edit Structure…", ERStructureAction.edit(table)), ("Add Foreign Key…", .addForeignKey(table))] {
+        let actions: [(String, ERStructureAction)] = model.source(table.profileID)?.engine == .duckdb
+            ? [("Append Column…", .appendDuckDBColumn(table)), ("Rename Payload Column…", .renameDuckDBColumn(table)),
+               ("Rebuild Table…", .rebuildDuckDBTable(table)), ("Add Foreign Key…", .addForeignKey(table))]
+            : [("Edit Structure…", .edit(table)), ("Add Foreign Key…", .addForeignKey(table))]
+        for (title, action) in actions {
             let item = NSMenuItem(title: title, action: #selector(openStructureAction(_:)), keyEquivalent: "")
             item.target = self; item.representedObject = action
             let reason = structureReason?(action)

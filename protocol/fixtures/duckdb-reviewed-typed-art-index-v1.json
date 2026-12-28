@@ -1,0 +1,337 @@
+{
+  "version": 1,
+  "create": {
+    "baseline": {
+      "id": "baseline",
+      "target": {
+        "schema": "main",
+        "table": "ordered_items",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native art",
+      "duckDBARTIndexTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111",
+      "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "shard",
+          "nativeType": "INTEGER",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "label",
+          "nativeType": "VARCHAR",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "amount",
+          "nativeType": "DECIMAL(38,9)",
+          "nullable": true,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "kind": "primary",
+          "name": "PRIMARY",
+          "columns": [
+            "shard",
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "by_label",
+          "columns": [
+            "label"
+          ],
+          "unique": false,
+          "supported": false
+        }
+      ],
+      "dependencyProof": false,
+      "limitations": [
+        "Choose ordered columns for one ART index. The table, its other indexes and up to 1,000 rows within 8 MiB are verified."
+      ]
+    },
+    "draft": {
+      "columns": [],
+      "indexes": [
+        {
+          "action": "add",
+          "name": "amount_idx",
+          "columns": [
+            "amount",
+            "label"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "plan": {
+      "id": "plan",
+      "baselineId": "baseline",
+      "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "target": {
+        "schema": "main",
+        "table": "ordered_items",
+        "create": false
+      },
+      "sql": [
+        "CREATE UNIQUE INDEX \"amount_idx\" ON \"native art\".\"main\".\"ordered_items\" USING ART (\"amount\", \"label\");"
+      ],
+      "risks": [
+        "Choose ordered columns for one ART index. The table, its other indexes and up to 1,000 rows within 8 MiB are verified.",
+        "UNIQUE rejects repeated combinations of non-NULL index values. Rows with a NULL index value can repeat."
+      ],
+      "destructive": false
+    },
+    "observed": {
+      "id": "observed",
+      "target": {
+        "schema": "main",
+        "table": "ordered_items",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native art",
+      "duckDBARTIndexTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111",
+      "fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "shard",
+          "nativeType": "INTEGER",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "label",
+          "nativeType": "VARCHAR",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "amount",
+          "nativeType": "DECIMAL(38,9)",
+          "nullable": true,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "kind": "primary",
+          "name": "PRIMARY",
+          "columns": [
+            "shard",
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "amount_idx",
+          "columns": [
+            "amount",
+            "label"
+          ],
+          "unique": true,
+          "supported": false
+        },
+        {
+          "name": "by_label",
+          "columns": [
+            "label"
+          ],
+          "unique": false,
+          "supported": false
+        }
+      ],
+      "dependencyProof": false,
+      "limitations": [
+        "Choose ordered columns for one ART index. The table, its other indexes and up to 1,000 rows within 8 MiB are verified."
+      ]
+    }
+  },
+  "drop": {
+    "baseline": {
+      "id": "baseline",
+      "target": {
+        "schema": "main",
+        "table": "ordered_items",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native art",
+      "duckDBARTIndexTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111",
+      "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "shard",
+          "nativeType": "INTEGER",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "label",
+          "nativeType": "VARCHAR",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "amount",
+          "nativeType": "DECIMAL(38,9)",
+          "nullable": true,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "kind": "primary",
+          "name": "PRIMARY",
+          "columns": [
+            "shard",
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "amount_idx",
+          "columns": [
+            "amount",
+            "label"
+          ],
+          "unique": true,
+          "supported": false
+        },
+        {
+          "name": "by_label",
+          "columns": [
+            "label"
+          ],
+          "unique": false,
+          "supported": false
+        }
+      ],
+      "dependencyProof": false,
+      "limitations": [
+        "Select one ART index to remove. The table, its other indexes and up to 1,000 rows within 8 MiB are verified."
+      ]
+    },
+    "draft": {
+      "columns": [],
+      "indexes": [
+        {
+          "action": "drop",
+          "name": "amount_idx"
+        }
+      ],
+      "allowDestructive": true
+    },
+    "plan": {
+      "id": "plan",
+      "baselineId": "baseline",
+      "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "target": {
+        "schema": "main",
+        "table": "ordered_items",
+        "create": false
+      },
+      "sql": [
+        "DROP INDEX \"native art\".\"main\".\"amount_idx\";"
+      ],
+      "risks": [
+        "Select one ART index to remove. The table, its other indexes and up to 1,000 rows within 8 MiB are verified.",
+        "Removing this UNIQUE index allows duplicate combinations of its indexed values."
+      ],
+      "destructive": true
+    },
+    "observed": {
+      "id": "observed",
+      "target": {
+        "schema": "main",
+        "table": "ordered_items",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native art",
+      "duckDBARTIndexTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111",
+      "fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "shard",
+          "nativeType": "INTEGER",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "label",
+          "nativeType": "VARCHAR",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "amount",
+          "nativeType": "DECIMAL(38,9)",
+          "nullable": true,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "kind": "primary",
+          "name": "PRIMARY",
+          "columns": [
+            "shard",
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "by_label",
+          "columns": [
+            "label"
+          ],
+          "unique": false,
+          "supported": false
+        }
+      ],
+      "dependencyProof": false,
+      "limitations": [
+        "Select one ART index to remove. The table, its other indexes and up to 1,000 rows within 8 MiB are verified."
+      ]
+    }
+  }
+}

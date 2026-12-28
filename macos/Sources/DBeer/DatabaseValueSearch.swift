@@ -33,19 +33,60 @@ enum DatabaseSearchColumnKind: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum DatabaseSearchMode: String, CaseIterable, Identifiable, Sendable {
-    case exact, contains
+    case exact, contains, prefix, interval
     var id: String { rawValue }
-    var title: String { self == .exact ? "Exact value" : "Contains text" }
+    var title: String {
+        switch self {
+        case .exact: "Exact value"
+        case .contains: "Contains text"
+        case .prefix: "Starts with"
+        case .interval: "Inclusive range"
+        }
+    }
+
+    static func available(_ engine: DatabaseEngine) -> [Self] {
+        engine == .duckdb ? allCases : [.exact, .contains]
+    }
 }
 
 enum DatabaseSearchValueKind: String, CaseIterable, Identifiable, Sendable {
-    case text, number, binary, null, sqliteInteger, sqliteReal
+    case text, number, binary, null, sqliteInteger, sqliteReal, boolean, date, time, timestamp
     var id: String { rawValue }
     var title: String {
-        switch self { case .text: "Text"; case .number: "Exact number"; case .binary: "Binary (Base64)"; case .null: "SQL NULL"; case .sqliteInteger: "SQLite INTEGER"; case .sqliteReal: "SQLite REAL" }
+        switch self { case .text: "Text"; case .number: "Exact number"; case .binary: "Binary (Base64)"; case .null: "SQL NULL"; case .sqliteInteger: "SQLite INTEGER"; case .sqliteReal: "SQLite REAL"
+        case .boolean: "Boolean"
+        case .date: "Date"
+        case .time: "Time"
+        case .timestamp: "Timestamp"
+        }
     }
     static func available(_ engine: DatabaseEngine) -> [Self] {
-        engine == .sqlite ? [.text, .sqliteInteger, .sqliteReal, .binary, .null] : [.text, .number, .binary, .null]
+        switch engine {
+        case .sqlite: [.text, .sqliteInteger, .sqliteReal, .binary, .null]
+        case .duckdb: [.text, .number, .boolean, .date, .time, .timestamp, .binary, .null]
+        default: [.text, .number, .binary, .null]
+        }
+    }
+
+    var inputHint: String {
+        switch self {
+        case .binary: "Canonical Base64 value"
+        case .boolean: "true or false"
+        case .date: "YYYY-MM-DD"
+        case .time: "HH:MM:SS[.fraction]"
+        case .timestamp: "YYYY-MM-DD HH:MM:SS[.fraction]"
+        default: "Search value"
+        }
+    }
+
+    var duckDBType: String? {
+        switch self {
+        case .boolean: "BOOLEAN"
+        case .date: "DATE"
+        case .time: "TIME_NS"
+        case .timestamp: "TIMESTAMP_NS"
+        default: nil
+        }
     }
 }
 
@@ -55,10 +96,12 @@ struct DatabaseSearchQuery: Sendable, Equatable {
     var valueKind: DatabaseSearchValueKind = .text
     var columnKinds = Set(DatabaseSearchColumnKind.allCases)
     var timeoutSeconds = 60
+    var upperBound = ""
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         Data(lhs.text.utf8) == Data(rhs.text.utf8) && lhs.mode == rhs.mode && lhs.valueKind == rhs.valueKind &&
-            lhs.columnKinds == rhs.columnKinds && lhs.timeoutSeconds == rhs.timeoutSeconds
+            lhs.columnKinds == rhs.columnKinds && lhs.timeoutSeconds == rhs.timeoutSeconds &&
+            (lhs.mode != .interval || lhs.upperBound.utf8.elementsEqual(rhs.upperBound.utf8))
     }
 
     func validate(engine: DatabaseEngine) throws {
@@ -66,7 +109,33 @@ struct DatabaseSearchQuery: Sendable, Equatable {
               (15...300).contains(timeoutSeconds), valueKind == .null || text.utf8.count <= 4_096 else {
             throw DatabaseSearchFailure("Choose column types and a supported value of at most 4 KiB, with a deadline from 15 to 300 seconds.")
         }
-        guard mode == .exact || valueKind == .text else { throw DatabaseSearchFailure("Contains searches accept text. Choose Exact value for other storage types.") }
+        guard DatabaseSearchMode.available(engine).contains(mode) else { throw DatabaseSearchFailure("Choose a supported search mode.") }
+        if mode == .interval {
+            guard [.number, .date, .time, .timestamp].contains(valueKind) else {
+                throw DatabaseSearchFailure("Choose Exact number, Date, Time or Timestamp for an inclusive range.")
+            }
+            var bound = self
+            bound.mode = .exact
+            try bound.validate(engine: engine)
+            bound.text = upperBound
+            try bound.validate(engine: engine)
+            if valueKind == .number {
+                if DuckDBSearchPredicates.numberLess(upperBound, text) { throw DatabaseSearchFailure("The upper bound must be at least the lower bound.") }
+            } else if let type = valueKind.duckDBType {
+                let a = DuckDBSearchPredicates.canonical(text, as: type) ?? text
+                let b = DuckDBSearchPredicates.canonical(upperBound, as: type) ?? upperBound
+                if b < a { throw DatabaseSearchFailure("The upper bound must be at least the lower bound.") }
+            }
+            return
+        }
+        guard mode == .exact || valueKind == .text else { throw DatabaseSearchFailure("Contains and Starts with require a text value.") }
+        if mode == .prefix && DuckDBSearchPredicates.prefixEnd(text) == nil {
+            throw DatabaseSearchFailure("Choose a nonempty prefix with a representable upper bound.")
+        }
+        if let type = valueKind.duckDBType, DuckDBSearchPredicates.canonical(text, as: type) == nil,
+           type != "TIMESTAMP_NS" || DuckDBSearchPredicates.canonical(text, as: "TIMESTAMP") == nil {
+            throw DatabaseSearchFailure("Enter " + valueKind.inputHint + " without a time zone.")
+        }
         if valueKind != .null, text.contains("\0"), !(engine == .sqlite && valueKind == .text && mode == .exact) {
             throw DatabaseSearchFailure("This search mode cannot represent a NUL character.")
         }
@@ -74,6 +143,9 @@ struct DatabaseSearchQuery: Sendable, Equatable {
             throw DatabaseSearchFailure("Enter canonical Base64 bytes for a binary search.")
         }
         if valueKind == .number {
+            if engine == .duckdb, text.range(of: #"^-?(?:0|[1-9][0-9]*)(?:[.][0-9]+)?\z"#, options: .regularExpression) == nil {
+                throw DatabaseSearchFailure("Enter decimal digits with an optional leading minus and fraction.")
+            }
             guard text.range(of: #"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?$"#, options: .regularExpression) != nil else {
                 throw DatabaseSearchFailure("Enter an exact decimal number. Its text is passed directly to the database adapter.")
             }
@@ -84,15 +156,39 @@ struct DatabaseSearchQuery: Sendable, Equatable {
 
     func predicate(column: String, nativeType: String, engine: DatabaseEngine, typedSQLite: Bool) throws -> CatalogFilterExpression {
         try validate(engine: engine)
-        let category = DatabaseSearchColumnKind.classify(nativeType)
+        let searchKind = engine == .duckdb ? DuckDBSearchPredicates.kind(nativeType) : nil
+        let category: DatabaseSearchColumnKind = searchKind == "integer" ? .number : DatabaseSearchColumnKind.classify(nativeType)
         guard columnKinds.contains(category) else { throw DatabaseSearchFailure("The column type is outside the selected scope.") }
-        if mode == .contains, category != .text { throw DatabaseSearchFailure("Contains currently searches declared textual columns.") }
+        if mode == .contains || mode == .prefix, category != .text { throw DatabaseSearchFailure("Contains currently searches declared textual columns.") }
         if valueKind == .null { return .init(kind: "condition", condition: .init(column: column, operator: "isNull")) }
+        if engine == .duckdb {
+            let expected: DatabaseSearchValueKind?
+            switch nativeType {
+            case "BOOLEAN": expected = .boolean
+            case "DATE": expected = .date
+            case "TIME", "TIME_NS": expected = .time
+            case "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS": expected = .timestamp
+            default: expected = nil
+            }
+            guard expected == nil && valueKind.duckDBType == nil || expected == valueKind else {
+                throw DatabaseSearchFailure("Choose the matching DuckDB value type for this column.")
+            }
+        }
         if engine != .sqlite {
             if category == .binary && valueKind != .binary { throw DatabaseSearchFailure("Choose Binary (Base64) to search this column.") }
             if category == .number && valueKind == .text { throw DatabaseSearchFailure("Choose Exact number to search numeric columns.") }
             if valueKind == .binary && category != .binary { throw DatabaseSearchFailure("Binary search is limited to binary columns on this engine.") }
             if valueKind == .number && category != .number { throw DatabaseSearchFailure("Exact-number search is limited to numeric columns.") }
+        }
+        if mode == .interval || mode == .prefix {
+            let end = mode == .interval ? upperBound : DuckDBSearchPredicates.prefixEnd(text)
+            guard let end else { throw DatabaseSearchFailure("The selected prefix is unavailable.") }
+            let expression = CatalogFilterExpression.group("and", [
+                .predicate(.init(column: column, operator: "gte", value: text)),
+                .predicate(.init(column: column, operator: mode == .interval ? "lte" : "lt", value: end))
+            ])
+            guard expression.isValid else { throw DatabaseSearchFailure("Check both search bounds.") }
+            return expression
         }
         let condition: CatalogFilter
         if engine == .sqlite && mode == .exact {
@@ -123,6 +219,10 @@ struct DatabaseSearchObservation: Identifiable, Sendable {
     let notice: String?
     let predicate: CatalogFilterExpression?
     var duckDBMatch: String? = nil
+    var duckDBKeyType: String? = nil
+    var duckDBCompoundAllowed = false
+    var duckDBPreviewSource: String? = nil
+    var duckDBPreviewType: String? = nil
     var hasMatches: Bool { returnedRows > 0 && predicate != nil }
 }
 
@@ -158,6 +258,8 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     @Published private(set) var capturedQuery: DatabaseSearchQuery?
     @Published private(set) var capturedTables: Set<Data> = []
     @Published private(set) var startedAt: Date?
+    @Published private(set) var preview: DuckDBSearchPreview?
+    @Published private(set) var previewTitle = ""
     private let connect: @MainActor () async throws -> (String, [String])
     private let send: @MainActor (BackendCommand) async throws -> BackendMessage
     private let isCurrent: @MainActor () -> Bool
@@ -210,9 +312,55 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
 
     func canOpenMatch(_ match: DatabaseSearchObservation) -> Bool {
         canStartAction && match.hasMatches && (profile.engine != .duckdb ||
-            sessionID != nil && capabilities.contains(DuckDBValueSearchAdmission.reopenCapability) &&
-            match.duckDBMatch != nil && !openedMatches.contains(match.id))
+            match.table.kind == "table" && sessionID != nil && capabilities.contains(DuckDBValueSearchAdmission.reopenCapability) &&
+            !match.limited && match.returnedRows == 1 && match.predicate?.condition?.operator == "eq" &&
+            match.duckDBMatch != nil && match.duckDBKeyType != nil && !openedMatches.contains(match.id))
     }
+
+    func canPreview(_ match: DatabaseSearchObservation) -> Bool {
+        canStartAction && profile.engine == .duckdb && sessionID != nil &&
+            capabilities == DuckDBValueSearchAdmission.previewOwnerCapabilities &&
+            match.hasMatches && match.duckDBMatch == nil && match.duckDBPreviewSource != nil &&
+            match.duckDBPreviewType != nil && !openedMatches.contains(match.id) &&
+            observations.contains { $0.id == match.id && $0.duckDBPreviewSource == match.duckDBPreviewSource }
+    }
+
+    func dismissPreview() {
+        preview = nil
+        previewTitle = ""
+    }
+
+    func previewRows(_ match: DatabaseSearchObservation) async {
+        guard let original = observations.first(where: { $0.id == match.id }), canPreview(original),
+              let owner = sessionID, let source = original.duckDBPreviewSource,
+              let filters = original.predicate, let timeout = capturedQuery?.timeoutSeconds else { return }
+        dismissPreview()
+        await perform(cancelWithCaller: true) { token in
+            try self.requireCurrent(token)
+            guard self.sessionID == owner else { throw CancellationError() }
+            self.openedMatches.insert(original.id)
+            self.deadline = Task { @MainActor [weak self] in
+                do { try await self?.deadlineSleep(.seconds(timeout)) } catch { return }
+                guard let self, self.generation == token, self.isBusy else { return }
+                await self.stop(deadlineReached: true)
+            }
+            defer { self.deadline?.cancel(); self.deadline = nil }
+            let request = CatalogRequest(kind: DuckDBSearchPreview.kind, schema: original.table.schema, object: original.table.name,
+                objectKind: original.table.kind, filterExpression: filters, duckDBSearchSourceQueryId: source)
+            let result = try await self.read(request, token: token)
+            try self.requireCurrent(token)
+            guard self.sessionID == owner, let preview = DuckDBSearchPreview(result, request: request),
+                  preview.rows.count == original.returnedRows,
+                  preview.columns.contains(where: {
+                      $0.name.utf8.elementsEqual(original.column.utf8) && $0.nativeType == original.duckDBPreviewType
+                  }) else { throw DatabaseSearchFailure("The matching rows changed. Run Find Data again.") }
+            self.previewTitle = original.table.schema + "." + original.table.name + " · " + original.column
+            self.preview = preview
+            self.notice = original.limited ? "Showing the first 200 matching rows. More rows may match." :
+                "Showing a fresh read of the matching rows on the original search connection."
+        }
+    }
+
     var canSearch: Bool { canStartAction && !selectedTables.isEmpty && selectedTables.count <= Self.maximumTables }
 
     func loadSchemas() async {
@@ -231,7 +379,9 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         await perform { token in
             var found: [DatabaseSearchTable] = []
             var issues: [String] = []
-            for kind in self.profile.engine == .duckdb ? ["table"] : ["table", "view"] {
+            for kind in ["table", "view"] {
+                if kind == "view", self.profile.engine == .duckdb,
+                   !self.capabilities.contains(DuckDBValueSearchAdmission.relationCapability) { continue }
                 let reply = try await self.read(.init(kind: "objects", schema: selectedSchema, objectKind: kind), token: token)
                 if reply.truncated == true { issues.append("The loaded object list is incomplete. Only explicitly selected loaded objects will be searched.") }
                 if let issue = reply.displayNotice { issues.append(issue) }
@@ -253,6 +403,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
 
     func clearScope() {
         guard !isBusy else { return }
+        dismissPreview()
         objects = []; selectedTables = []; inventoryNotice = nil
     }
 
@@ -262,6 +413,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         do { try captured.validate(engine: profile.engine) } catch { self.error = error.localizedDescription; return }
         let tables = objects.filter { selectedTables.contains($0.id) }
         guard tables.count == selectedTables.count else { error = "The selected objects changed. Load and select them again."; return }
+        dismissPreview()
         observations = []; openedMatches = []; tableReports = tables.map { .init(table: $0) }; startedAt = Date()
         capturedQuery = captured; capturedTables = selectedTables
         await perform { [self] token in
@@ -298,9 +450,14 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
                         do {
                             predicate = try captured.predicate(column: name, nativeType: nativeType, engine: self.profile.engine,
                                 typedSQLite: self.capabilities.contains(TableCellFilters.sqliteCapability))
-                            if self.profile.engine == .duckdb,
-                               !DuckDBCatalogAdmission.filtersMatchColumns(predicate, columns: [record]) {
-                                throw DatabaseSearchFailure("This DuckDB column is generated or its native type cannot compare the selected value exactly.")
+                            if self.profile.engine == .duckdb {
+                                let extended = self.capabilities.contains(DuckDBSearchPredicates.capability)
+                                if !extended && (captured.mode == .interval || captured.mode == .prefix || DuckDBSearchPredicates.kind(nativeType) != nil) {
+                                    throw DatabaseSearchFailure("This helper does not support the selected DuckDB predicate.")
+                                }
+                                guard DuckDBSearchPredicates.accepts(predicate, columns: [record], enabled: extended) else {
+                                    throw DatabaseSearchFailure("This DuckDB column is generated or its native type cannot compare the selected value exactly.")
+                                }
                             }
                         } catch {
                             self.observations.append(.init(table: table, column: name, state: .skipped, returnedRows: 0,
@@ -323,7 +480,12 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
                             let limited = result.truncated == true || count >= 200
                             self.observations.append(.init(table: table, column: name, state: count > 0 ? .matched : limited ? .limited : .checked,
                                 returnedRows: count, limited: limited, notice: result.displayNotice, predicate: predicate,
-                                duckDBMatch: result.duckdbSearchMatch))
+                                duckDBMatch: result.duckdbSearchMatch,
+                                duckDBKeyType: result.duckdbSearchMatch == nil ? nil : nativeType,
+                                duckDBCompoundAllowed: self.capabilities.contains(DuckDBValueSearchAdmission.relationCapability),
+                                duckDBPreviewSource: result.truncated == true || result.duckdbSearchMatch != nil ||
+                                    !self.capabilities.contains(DuckDBSearchPreview.capability) ? nil : result.queryId,
+                                duckDBPreviewType: self.profile.engine == .duckdb ? nativeType : nil))
                             self.tableReports[tableIndex].checkedColumns += 1
                         } catch {
                             try self.requireCurrent(token)
@@ -340,7 +502,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
                 }
             }
             self.notice = self.profile.engine == .duckdb ?
-                "Selected table checks finished. Each column reports up to 200 matching rows. Results at that limit are incomplete. DuckDB search reports observations for the selected file." :
+                "Each column reports up to 200 matching rows. Only an exact, verified primary key can open a separate table tab." :
                 "Selected object checks finished. Match counts describe at most the first 200 rows returned per column; they are not database-wide row counts."
         }
     }
@@ -371,8 +533,8 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         return Int(count)
     }
 
-    private func perform(_ body: @escaping @MainActor (UInt64) async throws -> Void) async {
-        guard canStartAction else { return }
+    private func perform(cancelWithCaller: Bool = false, _ body: @escaping @MainActor (UInt64) async throws -> Void) async {
+        guard canStartAction, !cancelWithCaller || !Task.isCancelled else { return }
         generation &+= 1
         let token = generation
         isBusy = true; error = nil; notice = nil
@@ -384,7 +546,16 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
             self.isBusy = false; self.operation = nil
         }
         operation = task
-        await task.value
+        guard cancelWithCaller else { await task.value; return }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token, self.isBusy else { return }
+                await self.stop()
+            }
+        }
     }
 
     private func requireCurrent(_ token: UInt64) throws {
@@ -408,8 +579,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         if sessionID == nil {
             let (opened, supported) = try await connect()
             do { try requireCurrent(token) } catch { _ = try? await send(.disconnect(sessionId: opened)); throw error }
-            if profile.engine == .duckdb, ![DuckDBValueSearchAdmission.ownerCapabilities,
-                DuckDBValueSearchAdmission.reopenOwnerCapabilities].contains(Set(supported)) {
+            if profile.engine == .duckdb, !DuckDBValueSearchAdmission.validOwner(supported) {
                 _ = try? await send(.disconnect(sessionId: opened))
                 throw DatabaseSearchFailure("The helper does not support a dedicated DuckDB search connection.")
             }
@@ -427,7 +597,9 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
             let query = UUID().uuidString; queryID = query
             defer { queryID = nil }
             var command = BackendCommand.catalog(sessionId: sessionID, queryId: query, request: selector)
-            if profile.engine == .duckdb, selector.kind == "browse" { command.resultValues = NativeValue.format }
+            if profile.engine == .duckdb, selector.kind == "browse" || selector.kind == DuckDBSearchPreview.kind {
+                command.resultValues = NativeValue.format
+            }
             reply = try await send(command)
             guard reply.sessionId == sessionID, reply.queryId == query, reply.type == "query.result" else { throw BackendTransportError(.invalidMessage) }
         }
@@ -452,6 +624,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
     func helperDidFail() {
         guard !closed else { return }
         generation &+= 1; operation?.cancel(); deadline?.cancel(); cancelPreparation(); sessionID = nil
+        dismissPreview()
         openedMatches.formUnion(observations.map(\.id))
         for index in tableReports.indices where ["Reading columns", "Searching"].contains(tableReports[index].state) {
             tableReports[index].state = "Connection lost"
@@ -472,6 +645,7 @@ final class DatabaseValueSearchModel: ObservableObject, Identifiable {
         closed = true; generation &+= 1
         await operation?.value
         if let sessionID { _ = try? await send(.disconnect(sessionId: sessionID)) }
+        dismissPreview()
         sessionID = nil; observations = []; tableReports = []; isBusy = false
     }
 }

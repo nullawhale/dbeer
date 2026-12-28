@@ -42,6 +42,7 @@ type job struct {
 	result         *resultcompare.Result
 	source, target resultcompare.Source
 	planning       *syncplan.DataInput
+	duckDB         *duckDBSyncState
 }
 type Manager struct {
 	mu        sync.Mutex
@@ -109,6 +110,7 @@ func (j *job) cleanup() {
 		j.target = nil
 	}
 	j.planning = nil
+	j.duckDB = nil
 	_ = os.RemoveAll(j.dir)
 }
 func response(c protocol.Command, j *job) protocol.Response {
@@ -120,7 +122,7 @@ func fail(c protocol.Command) protocol.Response {
 }
 func (m *Manager) Handle(c protocol.Command) protocol.Response {
 	r := c.DataComparison
-	if r == nil {
+	if r == nil || (r.DuckDBScalarKeys || r.DuckDBExtended || r.DuckDBSync) && c.Type != "data.start" && c.Type != "data.describe" {
 		return fail(c)
 	}
 	m.mu.Lock()
@@ -133,7 +135,8 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 			m.mu.Unlock()
 			return protocol.ErrorResponse(c, "busy", "Close the current data comparison before starting another.")
 		}
-		if r.Source.Connection.DatabaseEngine() == "duckdb" && !protocol.DuckDBComparisonSides(r.Source, r.Target, c.Type == "data.describe", r.Columns) {
+		engine := r.Source.Connection.DatabaseEngine()
+		if engine == "duckdb" && !r.ValidDuckDBComparisonSides(c.Type == "data.describe") || (r.DuckDBScalarKeys || r.DuckDBExtended || r.DuckDBSync) && engine != "duckdb" {
 			m.mu.Unlock()
 			return fail(c)
 		}
@@ -196,6 +199,8 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 	}
 	out := protocol.Response{Type: c.Type + ".result", RequestID: c.RequestID, DataComparison: &protocol.DataComparisonResponse{JobID: j.id, State: "completed"}}
 	switch c.Type {
+	case "data.duckdbPreview", "data.duckdbApply":
+		return m.duckDBReview(c, j, out)
 	case "data.plan":
 		summary := j.state.Load().summary
 		if summary == nil || r.ModelDigest != summary.ModelDigest || j.planning == nil || m.options.RenderData == nil {
@@ -248,7 +253,14 @@ type captureResult struct {
 	outcome    tc.Outcome
 	writer     *tc.Writer
 	side       string
+	duckDBFile string
 	err        error
+}
+
+type duckDBScalarDataReader interface {
+	DescribeTableScalarKeys(context.Context, tc.Table) (tc.Descriptor, error)
+	CaptureTableScalarKeys(context.Context, tc.Spec, tc.Sink) (tc.Descriptor, tc.Outcome, error)
+	DuckDBDataComparisonFileIdentity() string
 }
 type captureSink struct {
 	writer  *tc.Writer
@@ -300,7 +312,11 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 					duration += 15 * time.Second
 				}
 				opening, stop := context.WithTimeout(captureCtx, duration)
-				session, e := m.open(opening, side.Connection)
+				settings := side.Connection
+				if r.DuckDBSync && name == "target" {
+					settings = settings.DuckDBComparisonReader()
+				}
+				session, e := m.open(opening, settings)
 				stop()
 				if session != nil {
 					defer session.Close()
@@ -319,6 +335,25 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 				if !ok {
 					return tc.ErrUnsupported
 				}
+				describeTable, captureTable := reader.DescribeTable, reader.CaptureTable
+				if r.DuckDBScalarKeys {
+					scalar, supported := session.(duckDBScalarDataReader)
+					if !supported {
+						return tc.ErrUnsupported
+					}
+					describeTable, captureTable = scalar.DescribeTableScalarKeys, scalar.CaptureTableScalarKeys
+					if r.DuckDBExtended {
+						extended, ok := session.(duckDBExtendedDataReader)
+						if !ok {
+							return tc.ErrUnsupported
+						}
+						describeTable, captureTable = extended.DescribeTableExtended, extended.CaptureTableExtended
+					}
+					out.duckDBFile = scalar.DuckDBDataComparisonFileIdentity()
+					if out.duckDBFile == "" {
+						return tc.ErrChanged
+					}
+				}
 				// Cassandra has no server read-only transaction mode. Its capture
 				// adapter accepts only catalog-validated, generated SELECT reads.
 				if side.Connection.DatabaseEngine() != "cassandra" {
@@ -330,7 +365,7 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 						return e
 					}
 				}
-				out.descriptor, e = reader.DescribeTable(readCtx, side.Table)
+				out.descriptor, e = describeTable(readCtx, side.Table)
 				if e != nil || describe {
 					return e
 				}
@@ -346,7 +381,7 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 					return e
 				}
 				defer out.writer.Close()
-				_, out.outcome, e = reader.CaptureTable(readCtx, spec, captureSink{out.writer, &limited, cancel})
+				_, out.outcome, e = captureTable(readCtx, spec, captureSink{out.writer, &limited, cancel})
 				return e
 			}()
 			results <- out
@@ -386,6 +421,11 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 		j.cleanup()
 		return
 	}
+	if r.DuckDBScalarKeys && source.duckDBFile != "" && source.duckDBFile == target.duckDBFile {
+		j.state.CompareAndSwap(running, &status{state: "failed", code: "sameFile", message: "Select two different DuckDB database files."})
+		j.cleanup()
+		return
+	}
 	if describe {
 		descriptors := &protocol.DataDescriptors{Source: source.descriptor, Target: target.descriptor}
 		j.state.CompareAndSwap(running, &status{state: "completed", descriptors: descriptors})
@@ -394,6 +434,12 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 	}
 	if source.writer == nil || target.writer == nil {
 		j.state.CompareAndSwap(running, &status{state: "failed", code: "captureLimit", message: "The capture limit was reached before both inputs were available."})
+		j.cleanup()
+		return
+	}
+	if r.DuckDBScalarKeys && !sameDuckDBKeyTypes(source.descriptor, target.descriptor, r.Columns) {
+		j.state.CompareAndSwap(running, &status{state: "failed", code: "unsupportedKeyMapping",
+			message: "Map all primary key columns in order with matching native DuckDB types."})
 		j.cleanup()
 		return
 	}
@@ -477,7 +523,11 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 		}
 	}
 	summary := &protocol.DataComparisonSummary{FormatVersion: 1, Comparison: sum, Source: source.outcome, Target: target.outcome, MappedColumns: len(r.Columns), KeyColumns: keyCount, ModelDigest: hex.EncodeToString(digest[:])}
-	if r.Source.Connection.DatabaseEngine() != "duckdb" {
+	if r.DuckDBSync && eligibleDuckDBSync(summary, source.descriptor, target.descriptor, r.Columns) {
+		j.mu.Lock()
+		j.duckDB = &duckDBSyncState{source: r.Source.Connection, target: r.Target.Connection, columns: target.descriptor.Columns}
+		j.mu.Unlock()
+	} else if r.Source.Connection.DatabaseEngine() != "duckdb" {
 		j.mu.Lock()
 		j.planning = &syncplan.DataInput{
 			Source:   syncplan.DataSide{Descriptor: source.descriptor, Outcome: source.outcome, Filters: *r.Source.Filters},
@@ -489,6 +539,32 @@ func (m *Manager) run(j *job, r protocol.DataComparisonRequest, describe bool) {
 	if !j.state.CompareAndSwap(running, &status{state: "completed", summary: summary}) {
 		j.cleanup()
 	}
+}
+
+func sameDuckDBKeyTypes(source, target tc.Descriptor, mappings []tc.Mapping) bool {
+	left, right := map[string]tc.Column{}, map[string]tc.Column{}
+	for _, column := range source.Columns {
+		if column.PrimaryKey != 0 {
+			left[column.Name] = column
+		}
+	}
+	for _, column := range target.Columns {
+		if column.PrimaryKey != 0 {
+			right[column.Name] = column
+		}
+	}
+	position := 0
+	for _, mapping := range mappings {
+		if !mapping.Key {
+			continue
+		}
+		position++
+		a, b := left[mapping.Source], right[mapping.Target]
+		if a.PrimaryKey != position || b.PrimaryKey != position || a.NativeType == "" || a.NativeType != b.NativeType || a.Encoding != b.Encoding {
+			return false
+		}
+	}
+	return position != 0 && position == len(left) && position == len(right)
 }
 
 type captureProvenance struct {

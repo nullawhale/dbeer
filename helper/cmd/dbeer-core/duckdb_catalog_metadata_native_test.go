@@ -32,7 +32,7 @@ func TestDuckDBFramedCatalogMetadataKeysPagesAndRetiresOriginalFile(t *testing.T
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "CREATE SCHEMA capped; CREATE VIEW visible_view AS SELECT 1"); err != nil {
+	if _, err := tx.ExecContext(ctx, "CREATE SCHEMA capped"); err != nil {
 		t.Fatal(err)
 	}
 	var declaration []string
@@ -41,6 +41,12 @@ func TestDuckDBFramedCatalogMetadataKeysPagesAndRetiresOriginalFile(t *testing.T
 	}
 	declaration[199], declaration[200] = `"é" VARCHAR DEFAULT 'NULL'`, `"é" VARCHAR`
 	if _, err := tx.ExecContext(ctx, "CREATE TABLE wide("+strings.Join(declaration, ",")+")"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE VIEW visible_view AS SELECT * FROM wide;
+		CREATE UNIQUE INDEX idx_a ON wide(c1004);
+		CREATE INDEX idx_b ON wide(c1003,c1002);
+		COMMENT ON INDEX idx_b IS 'NULL'`); err != nil {
 		t.Fatal(err)
 	}
 	for index := range 10001 {
@@ -104,7 +110,10 @@ func TestDuckDBFramedCatalogMetadataKeysPagesAndRetiresOriginalFile(t *testing.T
 		}
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if reply := read(); !slices.Contains(reply.Capabilities, protocol.DuckDBCatalogMetadataCapability) {
+	if reply := read(); !slices.Contains(reply.Capabilities, protocol.DuckDBCatalogMetadataCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBRelationMetadataCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBKeyMetadataCapability) ||
+		!slices.Contains(reply.Capabilities, protocol.DuckDBReadOnlySchemaWatchCapability) {
 		t.Fatal("helper does not advertise its dedicated catalog scope")
 	}
 	connect := func(id, purpose string) protocol.Response {
@@ -120,6 +129,9 @@ func TestDuckDBFramedCatalogMetadataKeysPagesAndRetiresOriginalFile(t *testing.T
 	}
 	first := connect("first", "")
 	if !slices.Contains(first.Capabilities, protocol.CatalogMetadataCapability) ||
+		!slices.Contains(first.Capabilities, protocol.DuckDBRelationMetadataCapability) ||
+		!slices.Contains(first.Capabilities, protocol.DuckDBReadOnlySchemaWatchCapability) ||
+		!slices.Contains(first.Capabilities, protocol.DuckDBKeyMetadataCapability) ||
 		!slices.Contains(first.Capabilities, protocol.DuckDBCatalogMetadataCapability) ||
 		slices.Contains(first.Capabilities, protocol.DuckDBValueSearchCapability) {
 		t.Fatal("ordinary DuckDB owner lacks exactly scoped catalog admission")
@@ -127,6 +139,8 @@ func TestDuckDBFramedCatalogMetadataKeysPagesAndRetiresOriginalFile(t *testing.T
 	second := connect("second", "")
 	search := connect("search", protocol.DuckDBValueSearchPurpose)
 	if slices.Contains(search.Capabilities, protocol.CatalogMetadataCapability) ||
+		slices.Contains(search.Capabilities, protocol.DuckDBRelationMetadataCapability) ||
+		slices.Contains(search.Capabilities, protocol.DuckDBReadOnlySchemaWatchCapability) ||
 		slices.Contains(search.Capabilities, protocol.DuckDBCatalogMetadataCapability) {
 		t.Fatal("dedicated search owner acquired general catalog observations")
 	}
@@ -145,6 +159,36 @@ func TestDuckDBFramedCatalogMetadataKeysPagesAndRetiresOriginalFile(t *testing.T
 		}
 		return reply
 	}
+	watch := func(id, owner, selected string) protocol.Response {
+		send(protocol.Command{Type: "connect", RequestID: id, Connection: &protocol.Connection{
+			Engine: "duckdb", SSLMode: "disable", DuckDB: &protocol.DuckDBSettings{Path: selected},
+			Policy:         &protocol.ExecutionPolicy{Environment: "unspecified", ReadOnly: true},
+			SessionPurpose: protocol.DuckDBSchemaWatchPurpose, DuckDBSchemaWatchSource: owner,
+		}})
+		return read()
+	}
+	if watch("wrong-source", search.SessionID, alias).Type != "error" || watch("wrong-path", second.SessionID, path).Type != "error" {
+		t.Fatal("schema observation accepted a dedicated source or different selected path")
+	}
+	source := connect("observe", "")
+	observer := watch("attach", source.SessionID, alias)
+	if observer.Type != "connect.result" || !slices.Equal(observer.Capabilities,
+		[]string{"cancel", protocol.SchemaObservationCapability, protocol.DuckDBSchemaWatchCapability}) {
+		t.Fatal("observer was not limited to polling")
+	}
+	poll := protocol.Command{Type: "monitor.schema", RequestID: "poll", SessionID: observer.SessionID, QueryID: "poll",
+		SchemaObservation: &protocol.SchemaObservationRequest{Action: "poll", Tables: []protocol.SchemaObservationTable{{Schema: "capped", Name: "t00001"}}}}
+	if r := execute(poll); r.SchemaObservation == nil || !r.SchemaObservation.Complete || r.SchemaObservation.SQL != "" {
+		t.Fatal("read-only observer failed to verify a selected table")
+	}
+	send(protocol.Command{Type: "disconnect", RequestID: "retire", SessionID: source.SessionID})
+	if read().Type != "disconnect.ack" {
+		t.Fatal("cannot retire original read-only source")
+	}
+	poll.RequestID, poll.QueryID = "after-retire", "after-retire"
+	if r := execute(poll); r.Type != "error" || r.Category != "conflict" || r.SchemaObservation != nil {
+		t.Fatal("another local connection kept the old observation alive")
+	}
 	columns := protocol.CatalogRequest{Kind: "columns", Schema: "main", Object: "wide", ObjectKind: "table"}
 	tables := protocol.CatalogRequest{Kind: "objects", Schema: "main", ObjectKind: "table"}
 	batch := protocol.CatalogMetadataRequest{Selectors: []protocol.CatalogRequest{columns, tables}, PageSize: 200}
@@ -153,11 +197,45 @@ func TestDuckDBFramedCatalogMetadataKeysPagesAndRetiresOriginalFile(t *testing.T
 		t.Fatal("dedicated search owner used the ordinary batch route")
 	}
 	badSelector := columns
-	badSelector.ObjectKind = "view"
+	badSelector.Kind, badSelector.ObjectKind = "indexes", "view"
 	if denied := execute(newCommand("view", first.SessionID, "catalog.page", protocol.CatalogMetadataRequest{
 		Selectors: []protocol.CatalogRequest{badSelector},
 	})); denied.Type != "error" || denied.Category != "capability" {
 		t.Fatal("ordinary DuckDB owner admitted unsupported metadata")
+	}
+	relations := protocol.CatalogMetadataRequest{PageSize: 1, Selectors: []protocol.CatalogRequest{
+		{Kind: "objects", Schema: "main", ObjectKind: "view"},
+		{Kind: "columns", Schema: "main", Object: "visible_view", ObjectKind: "view"},
+		{Kind: "columns", Schema: "main", Object: "visible_view"},
+		{Kind: "indexes", Schema: "main", Object: "wide", ObjectKind: "table"},
+		{Kind: "search", Schema: "main", Search: "VISIBLE"},
+		{Kind: "search", Schema: "capped", Search: "T0"},
+	}}
+	fresh := execute(newCommand("relations", first.SessionID, "catalog.batch", relations))
+	if fresh.Type != "catalog.batch.result" || fresh.CatalogMetadata == nil || !fresh.CatalogMetadata.Valid() ||
+		len(fresh.CatalogMetadata.Collections) != len(relations.Selectors) {
+		t.Fatal("relation metadata batch refused")
+	}
+	var ids []string
+	for i, name := range []string{"visible_view", "c1004", "c1004", "idx_a", "visible_view", "t00000"} {
+		page := fresh.CatalogMetadata.Collections[i]
+		if page.State != "complete" || len(page.Rows) != 1 || *page.Rows[0][0] != name || page.Consistency != "repeatableRead" {
+			t.Fatal("missing or reordered relation in batch", i, page.State)
+		}
+		ids = append(ids, page.CaptureID)
+	}
+	indexes := fresh.CatalogMetadata.Collections[3]
+	if indexes.NextCursor == "" || *indexes.Rows[0][3] != "true" || indexes.Rows[0][4] != nil {
+		t.Fatal("wrong native index metadata")
+	}
+	nextIndex := protocol.CatalogMetadataRequest{Selectors: []protocol.CatalogRequest{relations.Selectors[3]}, Cursor: indexes.NextCursor}
+	b := execute(newCommand("next-index", first.SessionID, "catalog.page", nextIndex)).CatalogMetadata
+	if b == nil || b.Collections[0].CaptureID != indexes.CaptureID || len(b.Collections[0].Rows) != 1 ||
+		*b.Collections[0].Rows[0][0] != "idx_b" || *b.Collections[0].Rows[0][4] != "NULL" {
+		t.Fatal("index continuation lost identity or text NULL")
+	}
+	if r := execute(newCommand("close-relations", first.SessionID, "catalog.close", protocol.CatalogMetadataRequest{CaptureIDs: ids})); r.Type != "catalog.close.result" {
+		t.Fatal("could not retire relation metadata batch")
 	}
 	reply := execute(newCommand("batch", first.SessionID, "catalog.batch", batch))
 	if reply.Type != "catalog.batch.result" || reply.CatalogMetadata == nil || !reply.CatalogMetadata.Valid() ||

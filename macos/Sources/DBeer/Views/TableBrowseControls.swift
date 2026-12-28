@@ -30,10 +30,11 @@ struct TableBrowseControls: View {
         document.runtime?.engine ?? workspace.library.savedConnections.first { $0.id == document.profileID }?.engine
     }
     private var columns: [String] { document.tableColumns.compactMap { $0["name"] } }
+    private var exactDuckDB: Bool { DuckDBCatalogAdmission.supportsExact(document.runtime?.capabilities ?? []) }
     private var filterColumns: [String] {
         if engine == .duckdb {
             return document.tableColumns.filter {
-                ($0["generated"] ?? "").isEmpty && !DuckDBCatalogAdmission.filterOperators(for: $0["nativeType"] ?? "").isEmpty
+                ($0["generated"] ?? "").isEmpty && !DuckDBCatalogAdmission.filterOperators(for: $0["nativeType"] ?? "", extended: exactDuckDB).isEmpty
             }.compactMap { $0["name"] }
         }
         guard isCassandra else { return columns }
@@ -44,7 +45,7 @@ struct TableBrowseControls: View {
     }
     private var sortColumns: [String] {
         if engine == .duckdb {
-            return columns.filter { DuckDBCatalogAdmission.isSortable($0, columns: document.tableColumns) }
+            return columns.filter { DuckDBCatalogAdmission.isSortable($0, columns: document.tableColumns, extended: exactDuckDB) }
         }
         return isCassandra ? document.tableColumns.filter(CassandraBrowseRules.isClustering).compactMap { $0["name"] } : columns
     }
@@ -66,7 +67,8 @@ struct TableBrowseControls: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text(engine == .duckdb ? "Filter Rows" : "Filter and Sort").font(.headline)
+                Text(engine == .duckdb && !TableBrowseNavigation.supportsCustomSorting(document: document, workspace: workspace)
+                    ? "Filter Rows" : "Filter and Sort").font(.headline)
                 if let scope = configuration.relationshipScope {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Related rows from \(scope.parent.schema).\(scope.parent.name)").fontWeight(.medium)
@@ -321,7 +323,7 @@ struct TableBrowseControls: View {
         let all = [("=", "eq"), ("≠", "ne"), ("<", "lt"), ("≤", "lte"), (">", "gt"), ("≥", "gte"), ("Contains", "contains"), ("IS NULL", "isNull"), ("IS NOT NULL", "isNotNull")]
         if engine == .duckdb {
             let metadata = document.tableColumns.first { ($0["name"] ?? "").utf8.elementsEqual(column.utf8) }
-            let supported = DuckDBCatalogAdmission.filterOperators(for: metadata?["nativeType"] ?? "")
+            let supported = DuckDBCatalogAdmission.filterOperators(for: metadata?["nativeType"] ?? "", extended: exactDuckDB)
             return all.filter { supported.contains($0.1) }
         }
         return all
@@ -465,7 +467,9 @@ enum TableBrowseNavigation {
     static func supportsCustomConfiguration(document: SQLDocument, workspace: ApplicationWorkspace) -> Bool {
         let engine = document.runtime?.engine ?? workspace.library.savedConnections.first { $0.id == document.profileID }?.engine
         if engine == .duckdb {
-            return document.table?.kind == "table" && DuckDBCatalogAdmission.supportsFilters(document.runtime?.capabilities ?? [])
+            let capabilities = document.runtime?.capabilities ?? []
+            return document.table?.kind == "table" && DuckDBCatalogAdmission.supportsFilters(capabilities) ||
+                document.table?.kind == "view" && DuckDBCatalogAdmission.supportsViewFilters(capabilities)
         }
         return true
     }
@@ -481,7 +485,7 @@ enum TableBrowseNavigation {
 
     static func supportsMorePages(document: SQLDocument) -> Bool {
         guard document.runtime?.engine == .duckdb else { return true }
-        guard let table = document.table else { return false }
+        guard let table = document.table, !document.tableNeedsExplicitLoad, document.grid?.resultIsStale != true else { return false }
         return DuckDBCatalogAdmission.hasStablePageOrder(table, columns: document.tableColumns)
     }
 
@@ -489,6 +493,16 @@ enum TableBrowseNavigation {
     static func nextPage(document: SQLDocument, workspace: ApplicationWorkspace) -> Task<Void, Never>? {
         guard isEnabled(document: document, workspace: workspace), !document.hasPendingBrowseChanges,
               supportsMorePages(document: document) else { return nil }
+        if let runtime = document.runtime, runtime.engine == .duckdb, let cursor = document.tableNextCursor {
+            guard runtime.capabilities.contains(DuckDBCatalogAdmission.cursorCapability), runtime.connectionState == .connected,
+                  let session = runtime.sessionId, session == document.tableResult?.sessionId,
+                  document.grid?.resultIsStale == false, DuckDBCatalogAdmission.validCursor(cursor) else { return nil }
+            document.isApplyingBrowse = true
+            return Task {
+                defer { document.isApplyingBrowse = false }
+                await workspace.continueDuckDBTable(document, session: session, cursor: cursor)
+            }
+        }
         if document.runtime?.usesCursorPagination == true {
             guard let cursor = document.tableNextCursor else { return nil }
             document.tableCursor = cursor
@@ -509,7 +523,8 @@ enum TableBrowseNavigation {
     static func updateDraftSort(column: String, document: SQLDocument, workspace: ApplicationWorkspace) {
         guard document.table != nil, isEnabled(document: document, workspace: workspace),
               supportsCustomSorting(document: document, workspace: workspace), validBrowseName(column) else { return }
-        if document.runtime?.engine == .duckdb, !DuckDBCatalogAdmission.isSortable(column, columns: document.tableColumns) { return }
+        if document.runtime?.engine == .duckdb, !DuckDBCatalogAdmission.isSortable(column, columns: document.tableColumns,
+            extended: DuckDBCatalogAdmission.supportsExact(document.runtime?.capabilities ?? [])) { return }
         var draft = document.browseDraftConfiguration
         if let index = draft.sort.firstIndex(where: { $0.column == column }) {
             if draft.sort[index].direction == "asc" { draft.sort[index].direction = "desc" }
@@ -540,12 +555,14 @@ enum TableBrowseNavigation {
                 capabilities: document.runtime?.capabilities ?? []) else {
                 return "Connect a DuckDB table with a helper that supports the requested filters and sorting."
             }
-            if !document.tableColumns.isEmpty, !DuckDBCatalogAdmission.filtersMatchColumns(configuration.filterExpression, columns: document.tableColumns) {
+            let exact = DuckDBCatalogAdmission.supportsExact(document.runtime?.capabilities ?? [])
+            if !document.tableColumns.isEmpty, !DuckDBCatalogAdmission.filtersMatchColumns(configuration.filterExpression,
+                columns: document.tableColumns, extended: exact) {
                 return "Choose supported DuckDB columns and exact filter values."
             }
             if let table = document.table, !DuckDBCatalogAdmission.sortsMatchColumns(configuration.sort,
-                table: table, columns: document.tableColumns) {
-                return "Choose up to eight stored integer, DECIMAL or text sort columns on a DuckDB table with a primary key."
+                table: table, columns: document.tableColumns, extended: exact) {
+                return "Choose up to eight supported stored sort columns on a DuckDB table with a primary key."
             }
         }
         if let scope = configuration.relationshipScope {

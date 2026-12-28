@@ -20,15 +20,20 @@ extension ApplicationWorkspace {
             settings.sessionPurpose = profile.engine == .duckdb ? DuckDBValueSearchAdmission.purpose : nil
             let client = try await self.ensureHelper()
             lease.client = client
-            if profile.engine == .duckdb, await client.supportsDuckDBSearchMatchOpen() { settings.duckdbSearchMatches = true }
+            if profile.engine == .duckdb, await client.supportsDuckDBSearchMatchOpen() {
+                settings.duckdbSearchMatches = true
+                if await client.supportsDuckDBSearchScalarMatches() { settings.duckdbSearchScalarMatches = true }
+                if await client.supportsDuckDBSearchPredicates() { settings.duckdbSearchPredicates = true }
+                if await client.supportsDuckDBSearchRelations() { settings.duckdbSearchRelations = true }
+                if await client.supportsDuckDBSearchPreview() { settings.duckdbSearchPreview = true }
+            }
             try await SSHConnectionReview.prepare(settings, client: client, ownerID: attempt, reviewID: reviewID)
             guard current() else { throw CancellationError() }
             let reply = try await client.request(.connect(settings))
             guard let session = reply.sessionId else { throw BackendTransportError(.invalidMessage) }
             guard current(), reply.capabilities?.contains("catalog") == true,
                   reply.capabilities?.contains("serverReadOnly") == true,
-                  profile.engine != .duckdb || [DuckDBValueSearchAdmission.ownerCapabilities,
-                    DuckDBValueSearchAdmission.reopenOwnerCapabilities].contains(Set(reply.capabilities ?? [])) else {
+                  profile.engine != .duckdb || DuckDBValueSearchAdmission.validOwner(reply.capabilities ?? []) else {
                 _ = try? await client.request(.disconnect(sessionId: session))
                 throw DatabaseSearchFailure("A dedicated server-readonly catalog connection is required for this search.")
             }

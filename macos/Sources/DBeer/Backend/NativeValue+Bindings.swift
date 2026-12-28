@@ -97,14 +97,19 @@ extension NativeValue {
         return nil
     }
 
-    private func matches(_ column: ResultColumn) -> Bool {
+    func matches(_ column: ResultColumn) -> Bool {
         valid && (engine == nil || engine == column.engine.rawValue) &&
             (nativeType == nil || nativeType.map({ Data($0.utf8) == Data(column.nativeType.utf8) }) == true) &&
             (typeIdentity == nil || typeIdentity.map({ Data($0.utf8) }) == column.typeIdentity.map({ Data($0.utf8) }))
     }
 
-    /// Native textual wire data is admitted only by the existing declaration/OID-backed navigation path.
+    /// Capture only verified native values for navigation. This does not grant editability.
     func navigationChangeValue(for column: ResultColumn) -> ChangeValue? {
+        if column.engine == .duckdb, kind == "native", matches(column), let value,
+           typeIdentity == nil, column.typeIdentity == nil,
+           DuckDBSearchPredicates.matchesCell(self, type: column.nativeType, value: value) {
+            return .init(kind: "text", value: value)
+        }
         if column.engine == .duckdb, column.nativeType == "UUID", kind == "native", engine == "duckdb", nativeType == "UUID",
            matches(column), let value, UUID(uuidString: value)?.uuidString.lowercased() == value {
             return .init(kind: "text", value: value)

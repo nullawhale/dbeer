@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,7 @@ import (
 )
 
 type Options struct {
+	ReadParquet      ParquetReader
 	Root             string
 	QuotaBytes       int64
 	Timeout          time.Duration
@@ -27,6 +29,9 @@ type Options struct {
 	OpenDuckDBTarget func(context.Context, protocol.Connection, bool) (adapter.Session, error)
 }
 type plan struct {
+	duckDBSource   *protocol.TransferEndpoint
+	parquet        *protocol.DuckDBParquetPreviewRequest
+	sourceDigest   string
 	target         protocol.TransferEndpoint
 	columns        []protocol.TransferColumn
 	digest         string
@@ -34,6 +39,8 @@ type plan struct {
 	path           string
 	contentDigest  string
 	targetIdentity string
+	appendRows     bool
+	duckDBScalars  bool
 }
 type job struct {
 	id, dir string
@@ -95,7 +102,8 @@ func (m *Manager) Close() {
 	close(m.closeDone)
 }
 func safeError(err error) string {
-	for _, known := range []error{ErrInvalid, ErrChanged, ErrExists, ErrQuota, ErrDuckDBTargetLimit} {
+	for _, known := range []error{ErrInvalid, ErrChanged, ErrExists, ErrQuota, ErrDuckDBTargetLimit,
+		ErrAppendChanged, ErrAppendShape, ErrAppendConflict, ErrAppendLimit, ErrAppendMapping, ErrParquetSource, ErrParquetChanged} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -119,6 +127,13 @@ func (m *Manager) response(c protocol.Command, j *job) protocol.Response {
 		copy.Phase = "finishing"
 	}
 	copy.Columns = append([]protocol.TransferColumn(nil), copy.Columns...)
+	if copy.DuckDBAppend != nil {
+		target := *copy.DuckDBAppend
+		target.Columns = slices.Clone(target.Columns)
+		target.NativeTypes = slices.Clone(target.NativeTypes)
+		target.PrimaryKey = slices.Clone(target.PrimaryKey)
+		copy.DuckDBAppend = &target
+	}
 	copy.Diagnostics = append([]protocol.TransferDiagnostic(nil), copy.Diagnostics...)
 	copy.Notices = []string{}
 	seen := map[string]bool{}
@@ -178,8 +193,13 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 		if r.Target.Connection.DatabaseEngine() == "duckdb" {
 			limit = "The DuckDB destination accepts up to 16 mapped columns, 10,000 rows and 8 MiB of typed values."
 		}
+		action := OmissionNotice()
+		if r.DuckDBAppend {
+			action = "Append the captured rows to the existing DuckDB table in one transaction. A key conflict cancels the entire append."
+			limit = "Existing and incoming rows together may occupy up to 10,000 rows and 8 MiB of typed values across 16 columns."
+		}
 		j := &job{id: id, dir: dir, ctx: ctx, cancel: cancel, active: true, reply: protocol.TransferReply{
-			JobID: id, State: "pending", Phase: "preparing", Notices: []string{OmissionNotice(), limit}}}
+			JobID: id, State: "pending", Phase: "preparing", Notices: []string{action, limit}}}
 		m.jobs[id] = j
 		m.workers.Add(1)
 		go m.prepare(j, *r, c.Type == "transfer.describe")
@@ -230,6 +250,9 @@ func (m *Manager) Handle(c protocol.Command) protocol.Response {
 		j.plan = nil
 		j.active = true
 		j.reply.State, j.reply.Phase = "running", "creating"
+		if p.appendRows {
+			j.reply.Phase = "checking destination"
+		}
 		j.mu.Unlock()
 		m.workers.Add(1)
 		go m.apply(j, p)
@@ -369,6 +392,12 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 	defer m.workers.Done()
 	ctx, cancel := context.WithTimeout(j.ctx, m.options.Timeout)
 	defer cancel()
+	if r.DuckDBScalars {
+		ctx = withDuckDBScalars(ctx)
+	}
+	if r.DuckDBFilePair {
+		ctx = context.WithValue(ctx, transferPairKey{}, transferPair{target: r.Target.Connection.DuckDB.Path})
+	}
 	var finalErr error
 	defer func() { m.finished(j, finalErr) }()
 	j.mu.Lock()
@@ -378,7 +407,26 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 	columns := r.Columns
 	var describedSource Source
 	description := Description{}
-	if r.Mode == "csv" {
+	if r.Mode == "parquet" {
+		capture, digest, err := m.parquetSource(ctx, *r.DuckDBParquet, r.SourceDigest)
+		if err != nil {
+			finalErr = err
+			return
+		}
+		description.Columns, description.Digest = capture.Columns, digest
+		if !r.DuckDBScalars && slices.ContainsFunc(capture.Columns, protocol.TransferColumn.DuckDBScalar) {
+			finalErr = ErrParquetSource
+			return
+		}
+		description.Notices = []string{"Read the entire selected Parquet file in isolation. Apply checks the original file again before writing the reviewed rows."}
+		r.Rows = capture.Rows
+		if describe {
+			columns = capture.Columns
+		} else if !r.DuckDBAppend && !parquetMapping(capture.Columns, columns, nil) {
+			finalErr = ErrInvalid
+			return
+		}
+	} else if r.Mode == "csv" {
 		if describe {
 			columns, _ = Infer(r.Headers, r.Rows, r.Target.Connection.DatabaseEngine())
 		}
@@ -401,9 +449,28 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 			finalErr = ErrChanged
 			return
 		}
+		if r.DuckDBFilePair && !validPairColumns(description.Columns, columns, r.DuckDBAppend && !describe) {
+			finalErr = ErrInvalid
+			return
+		}
+		if !describe && r.Target.Connection.DatabaseEngine() == "duckdb" && !r.DuckDBFilePair {
+			for _, column := range columns {
+				if column.DuckDBScalar() && !validAppendSource(r.Source.Connection.DatabaseEngine(), description.Columns, []protocol.TransferColumn{column}) {
+					finalErr = ErrInvalid
+					return
+				}
+			}
+		}
+	}
+	if r.Target.Connection.DatabaseEngine() == "duckdb" && !r.DuckDBScalars && slices.ContainsFunc(columns, protocol.TransferColumn.DuckDBScalar) {
+		finalErr = ErrInvalid
+		return
 	}
 	j.mu.Lock()
 	j.reply.Columns = columns
+	if r.Mode == "parquet" && describe {
+		j.reply.RowsRead = int64(len(r.Rows))
+	}
 	j.reply.SourceDigest = description.Digest
 	j.reply.Notices = append(j.reply.Notices, description.Notices...)
 	if r.Target.Connection.DatabaseEngine() == "mariadb" {
@@ -442,11 +509,13 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 		}
 	}
 	j.mu.Unlock()
-	if err := ValidateColumns(columns, r.Target.Connection.DatabaseEngine()); err != nil {
-		finalErr = err
-		return
+	if !describe || !r.DuckDBAppend {
+		if err := ValidateColumns(columns, r.Target.Connection.DatabaseEngine()); err != nil {
+			finalErr = err
+			return
+		}
 	}
-	if describe {
+	if describe && !r.DuckDBAppend {
 		j.mu.Lock()
 		j.reply.State = "described"
 		j.reply.Phase = "complete"
@@ -459,10 +528,51 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 		return
 	}
 	defer session.Close()
-	statement, identity, err := target.TransferPreview(ctx, r.Target.Schema, r.Target.Table, columns)
-	if err != nil {
-		finalErr = err
-		return
+	var statement, identity string
+	var checkRow func([]protocol.CellValue) error
+	if r.DuckDBAppend {
+		appender, ok := target.(AppendTarget)
+		if !ok {
+			finalErr = ErrInvalid
+			return
+		}
+		review, err := appender.TransferAppendPreview(ctx, r.Target.Schema, r.Target.Table)
+		if err != nil {
+			finalErr = err
+			return
+		}
+		if !review.Target.Valid() || review.Target.Table != r.Target.Table || review.SQL == "" || review.CheckRow == nil ||
+			!r.DuckDBScalars && slices.ContainsFunc(review.Target.Columns, protocol.TransferColumn.DuckDBScalar) ||
+			!describe && (review.Target.Digest != r.TargetDigest || !review.Target.Matches(columns)) {
+			finalErr = ErrAppendChanged
+			return
+		}
+		statement, identity, checkRow = review.SQL, review.Target.Digest, review.CheckRow
+		if r.DuckDBFilePair && (!validPairColumns(description.Columns, review.Target.Columns, true) ||
+			!parquetMapping(description.Columns, review.Target.Columns, &review.Target)) {
+			finalErr = ErrAppendMapping
+			return
+		}
+		j.mu.Lock()
+		j.reply.DuckDBAppend = &review.Target
+		if describe {
+			j.reply.State, j.reply.Phase = "described", "complete"
+		}
+		j.mu.Unlock()
+		if describe {
+			return
+		}
+		if r.Mode == "table" && !validAppendSource(r.Source.Connection.DatabaseEngine(), description.Columns, columns) ||
+			r.Mode == "parquet" && !parquetMapping(description.Columns, columns, &review.Target) {
+			finalErr = ErrAppendMapping
+			return
+		}
+	} else {
+		statement, identity, err = target.TransferPreview(ctx, r.Target.Schema, r.Target.Table, columns)
+		if err != nil {
+			finalErr = err
+			return
+		}
 	}
 	path := filepath.Join(j.dir, "rows.ndjson")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -497,6 +607,11 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 			}
 			return nil
 		}
+		if checkRow != nil {
+			if err := checkRow(mapped); err != nil {
+				return err
+			}
+		}
 		data, err := json.Marshal(mapped)
 		if err != nil || len(data) > MaxRowBytes {
 			return ErrInvalid
@@ -529,7 +644,7 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 	j.mu.Lock()
 	j.reply.Phase = "capturing"
 	j.mu.Unlock()
-	if r.Mode == "csv" {
+	if r.Mode == "csv" || r.Mode == "parquet" {
 		for _, row := range r.Rows {
 			if err = consume(row); err != nil {
 				break
@@ -558,7 +673,7 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 		finalErr = err
 		return
 	}
-	if len(diagnostics) > 0 {
+	if len(diagnostics) > 0 || r.DuckDBAppend && count == 0 {
 		j.mu.Lock()
 		j.reply.RowsRead = count
 		j.reply.Diagnostics = diagnostics
@@ -573,9 +688,20 @@ func (m *Manager) prepare(j *job, r protocol.TransferRequest, describe bool) {
 		Columns                                   []protocol.TransferColumn
 		Rows                                      int64
 		Nonce                                     string
-	}{r.Target.Connection.DatabaseEngine(), r.Target.Schema, r.Target.Table, description.Digest, contentDigest, identity, columns, count, j.id})
+		AppendRows                                bool
+		Statement                                 string
+	}{r.Target.Connection.DatabaseEngine(), r.Target.Schema, r.Target.Table, description.Digest, contentDigest, identity, columns, count, j.id, r.DuckDBAppend, statement})
 	j.mu.Lock()
-	j.plan = &plan{target: *r.Target, columns: columns, digest: digest, rows: count, path: path, contentDigest: contentDigest, targetIdentity: identity}
+	j.plan = &plan{target: *r.Target, columns: columns, digest: digest, rows: count, path: path, contentDigest: contentDigest, targetIdentity: identity, appendRows: r.DuckDBAppend}
+	j.plan.duckDBScalars = r.DuckDBScalars
+	if r.DuckDBFilePair {
+		j.plan.duckDBSource = r.Source
+		j.plan.sourceDigest = description.Digest
+	}
+	if r.Mode == "parquet" {
+		j.plan.parquet = r.DuckDBParquet
+		j.plan.sourceDigest = description.Digest
+	}
 	j.reply.State, j.reply.Phase = "ready", "review"
 	j.reply.SQL = statement
 	j.reply.PlanDigest = digest
@@ -586,6 +712,9 @@ func (m *Manager) apply(j *job, p *plan) {
 	defer m.workers.Done()
 	ctx, cancel := context.WithTimeout(j.ctx, m.options.Timeout)
 	defer cancel()
+	if p.duckDBScalars {
+		ctx = withDuckDBScalars(ctx)
+	}
 	var finalErr error
 	defer func() { m.finished(j, finalErr) }()
 	file, err := os.Open(p.path)
@@ -607,12 +736,31 @@ func (m *Manager) apply(j *job, p *plan) {
 		finalErr = err
 		return
 	}
-	scanner := bufio.NewScanner(file)
+	var staged io.Reader = file
+	duckDBTarget := p.target.Connection.DatabaseEngine() == "duckdb"
+	if duckDBTarget {
+		// The bounded DuckDB target collects every row before dispatch. Bind
+		// those exact bytes too, covering changes after the initial file check.
+		hasher.Reset()
+		staged = io.TeeReader(file, hasher)
+	}
+	scanner := bufio.NewScanner(staged)
 	scanner.Buffer(make([]byte, 64<<10), MaxRowBytes+1)
+	var readCount int64
 	read := func() ([]protocol.CellValue, error) {
 		if !scanner.Scan() {
 			if err := scanner.Err(); err != nil {
 				return nil, err
+			}
+			if duckDBTarget && (readCount != p.rows || hex.EncodeToString(hasher.Sum(nil)) != p.contentDigest) {
+				return nil, ErrChanged
+			}
+			if p.parquet != nil {
+				// DuckDB collects the full bounded spool before starting the
+				// transaction. Recheck the selection at that last read fence.
+				if _, _, err := m.parquetSource(ctx, *p.parquet, p.sourceDigest); err != nil {
+					return nil, err
+				}
 			}
 			return nil, io.EOF
 		}
@@ -621,7 +769,17 @@ func (m *Manager) apply(j *job, p *plan) {
 		if json.Unmarshal(line, &row) != nil || len(row) != len(p.columns) {
 			return nil, ErrInvalid
 		}
+		readCount++
 		return row, nil
+	}
+	if p.duckDBSource != nil {
+		var closeSource func()
+		ctx, closeSource, err = m.reopenPair(ctx, p)
+		if err != nil {
+			finalErr = err
+			return
+		}
+		defer closeSource()
 	}
 	session, database, err := m.openTarget(ctx, p.target, false)
 	if err != nil {
@@ -629,7 +787,16 @@ func (m *Manager) apply(j *job, p *plan) {
 		return
 	}
 	defer session.Close()
-	result, err := database.TransferApply(ctx, p.target.Schema, p.target.Table, p.targetIdentity, p.columns, read, func(count int64) {
+	apply := database.TransferApply
+	if p.appendRows {
+		appender, ok := database.(AppendTarget)
+		if !ok {
+			finalErr = ErrInvalid
+			return
+		}
+		apply = appender.TransferAppendApply
+	}
+	result, err := apply(ctx, p.target.Schema, p.target.Table, p.targetIdentity, p.columns, read, func(count int64) {
 		j.mu.Lock()
 		j.reply.Phase = "inserting"
 		j.reply.RowsWritten = count
@@ -642,6 +809,9 @@ func (m *Manager) apply(j *job, p *plan) {
 	if result.OutcomeUnknown {
 		j.reply.State = "outcomeUnknown"
 		j.reply.Message = "The destination outcome is unknown. Verify the new table before starting another transfer."
+		if p.appendRows {
+			j.reply.Message = "DuckDB did not confirm the commit. Inspect the existing table before trying another append."
+		}
 	} else if err == nil {
 		j.reply.State = "completed"
 		j.reply.Phase = "complete"

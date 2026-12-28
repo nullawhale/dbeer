@@ -157,6 +157,18 @@ func (d Draft) ValidMariaDBTimestampHistoryAppend() bool {
 }
 
 func (d Draft) Validate() error {
+	if d.DuckDBEnum != nil {
+		if !ValidDuckDBEnumCreate(d, Target{}) {
+			return ErrInvalid
+		}
+		return nil
+	}
+	if d.DuckDBSequence != nil {
+		if !ValidDuckDBSequenceCreate(d, Target{}) {
+			return ErrInvalid
+		}
+		return nil
+	}
 	if d.MariaDBVarcharNarrowing || d.MariaDBDecimalNarrowing {
 		if d.MariaDBVarcharNarrowing && d.MariaDBDecimalNarrowing {
 			return ErrInvalid

@@ -237,7 +237,17 @@ func TestDuckDBFramedRunToFileCompleteAndFenced(t *testing.T) {
 		if r := read(); r.Type != "error" || r.Category != "capability" || r.Assessment != nil {
 			t.Fatal("a typed-binding request acquired a Parquet export authorization")
 		}
-		for i, unsupported := range []string{"SELECT TRUE AS unsupported", "SELECT 1::BIGINT AS V, 2::BIGINT AS v"} {
+		const scalars = `SELECT true AS flag, -128::SMALLINT AS small, 127::TINYINT AS tiny, 123::INTEGER AS signed_int,
+			255::UTINYINT AS u8, 65535::USMALLINT AS u16, 4294967295::UINTEGER AS u32, 18446744073709551615::UBIGINT AS u64,
+			0.125::FLOAT AS ratio, -1.25::DOUBLE AS score, DATE '2024-02-29' AS day_value, TIME '12:34:56.123456' AS clock_value,
+			TIMESTAMP '2024-02-29 12:34:56.123456' AS stamp, TIMESTAMP_NS '2024-02-29 12:34:56.123456789' AS nanos,
+			TIMESTAMPTZ '2024-02-29 12:34:56+03' AS absolute_time, UUID '6d46f045-8231-4f4b-9cbd-04db6ec307c6' AS token`
+		typed := destination("parquet-typed", "parquet")
+		typedResult, _, _ := execute("parquet-typed", scalars, grant("parquet-typed", scalars, typed), typed, false)
+		if typedResult.Type != "query.result" || typedResult.ExportRowCount != 1 || typedResult.ExportPath != typed.Path {
+			t.Fatal("extended scalar Parquet result did not round trip", typedResult.Type, typedResult.Message)
+		}
+		for i, unsupported := range []string{"SELECT 1::HUGEINT AS unsupported", "SELECT 1::BIGINT AS V, 2::BIGINT AS v"} {
 			id := "parquet-unsupported-" + strconv.Itoa(i)
 			request := destination(id, "parquet")
 			r, _, _ := execute(id, unsupported, grant(id, unsupported, request), request, false)

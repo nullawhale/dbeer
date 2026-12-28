@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 )
 
 const QueryParametersCapability = "queryParametersV1"
+const DuckDBExactParametersCapability = "duckdbExactParametersV1"
 const MaxQueryParameters = 128
 const MaxQueryParameterBytes = 1024 * 1024
 
@@ -26,6 +28,7 @@ var parameterInteger = regexp.MustCompile(`^[+-]?[0-9]+$`)
 var parameterDecimal = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]+)?$`)
 var parameterDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 var parameterTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?$`)
+var parameterUUID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 
 func QueryParameterNameValid(name string) bool {
 	if len(name) == 0 || len(name) > 64 {
@@ -40,14 +43,26 @@ func QueryParameterNameValid(name string) bool {
 	return true
 }
 
+// Only names from this closed list may supply an additional built-in cast.
+func DuckDBExtendedParameterType(kind string) string {
+	switch kind {
+	case "utinyint", "usmallint", "uinteger", "ubigint", "hugeint", "uhugeint",
+		"time", "time_ns", "timestamp_s", "timestamp_ms", "timestamp_ns":
+		return strings.ToUpper(kind)
+	}
+	return duckDBScalarParameterType(kind)
+}
+
 func (parameter QueryParameter) Valid() bool {
 	if !QueryParameterNameValid(parameter.Name) {
 		return false
 	}
 	switch parameter.Type {
-	case "text", "integer", "decimal", "boolean", "date", "timestamp":
+	case "text", "integer", "decimal", "boolean", "date", "timestamp", "uuid", "binary":
 	default:
-		return false
+		if DuckDBExtendedParameterType(parameter.Type) == "" {
+			return false
+		}
 	}
 	if parameter.Value == nil {
 		return true
@@ -57,6 +72,8 @@ func (parameter QueryParameter) Valid() bool {
 		return false
 	}
 	switch parameter.Type {
+	case "text":
+		return true
 	case "integer":
 		_, err := strconv.ParseInt(value, 10, 64)
 		return parameterInteger.MatchString(value) && err == nil
@@ -70,8 +87,17 @@ func (parameter QueryParameter) Valid() bool {
 	case "timestamp":
 		parsed, err := time.Parse("2006-01-02 15:04:05.999999", value)
 		return parameterTimestamp.MatchString(value) && err == nil && parsed.Year() >= 1
+	case "uuid":
+		return parameterUUID.MatchString(value)
+	case "binary":
+		decoded, err := base64.StdEncoding.DecodeString(value)
+		return err == nil && base64.StdEncoding.EncodeToString(decoded) == value
 	}
-	return true
+	if duckDBScalarParameterType(parameter.Type) != "" {
+		return validDuckDBScalarParameter(parameter.Type, value)
+	}
+	_, ok := DuckDBSearchOperand(DuckDBExtendedParameterType(parameter.Type), value)
+	return ok
 }
 
 func QueryParametersValid(parameters []QueryParameter) bool {

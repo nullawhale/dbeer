@@ -29,8 +29,11 @@ extension ApplicationWorkspace {
         let sourcePresentation = grid.presentation
         let duckDBSourceQueryID: String?
         if profile.engine == .duckdb {
-            guard table.kind == "table", DuckDBCatalogAdmission.sampleValueKind(column) != nil,
+            guard table.kind == "table", DuckDBProfileRepresentations.sampleKind(column,
+                    capabilities: sourceRuntime?.capabilities ?? []) != nil,
                   let sourceRuntime, sourceRuntime.engine == .duckdb, sourceRuntime.connectionState == .connected,
+                  grid.columns.indices.contains(column.index), grid.columns[column.index] == column,
+                  grid.columns[column.index].name.utf8.elementsEqual(column.name.utf8),
                   sourceRuntime.transactionStatus == .idle, !sourceRuntime.isExecuting,
                   DuckDBCatalogAdmission.sampleCapabilities.isSubset(of: sourceRuntime.capabilities),
                   let sourceSessionID, document.tableResult?.sessionId == sourceSessionID,

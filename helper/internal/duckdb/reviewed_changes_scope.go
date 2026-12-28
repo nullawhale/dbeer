@@ -8,29 +8,45 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"dbeer/helper/internal/protocol"
 )
 
-const reviewedBigintTableColumns = visibleCatalogRelations + `, target AS (
-	SELECT * FROM visible_relations WHERE schema_name = ? AND name = ? AND kind = 'table' AND has_primary_key
-), target_constraints AS (
+const reviewedRelationTarget = visibleCatalogRelations + `, target AS (
+    SELECT * FROM visible_relations WHERE schema_name = ? AND name = ? AND kind = 'table'`
+
+const reviewedTableTarget = reviewedRelationTarget + " AND has_primary_key" + reviewedTargetConstraints
+
+const reviewedTargetConstraints = `), target_constraints AS (
     SELECT k.constraint_type, k.constraint_column_indexes
 	FROM system.main.duckdb_constraints() k JOIN target t
 	  ON k.database_oid = t.database_oid AND k.schema_oid = t.schema_oid AND k.table_oid = t.oid
-), primary_column AS (
-    SELECT system.main.array_extract(constraint_column_indexes, 1) AS ordinal
-	FROM target_constraints
-    WHERE constraint_type = 'PRIMARY KEY' AND system.main.len(constraint_column_indexes) = 1
-)
+)`
+
+const reviewedTableColumnIdentity = `
 	SELECT t.database_name, t.database_oid, t.schema_name, t.schema_oid, t.name, t.oid, t.sql,
-	       c.column_name, c.data_type, c.is_nullable, c.column_default IS NULL AND NOT c.is_generated,
-           c.column_index - 1 = p.ordinal
+	       c.column_name, c.data_type, c.is_nullable, `
+
+const reviewedTableColumnFacts = reviewedTableColumnIdentity + `c.column_default IS NULL AND NOT c.is_generated, `
+
+const reviewedStoredTableColumns = `
 	FROM target t JOIN system.main.duckdb_columns() c
 	  ON c.database_oid = t.database_oid AND c.schema_oid = t.schema_oid AND c.table_oid = t.oid
 	CROSS JOIN primary_column p
-	WHERE NOT c.internal`
+	WHERE NOT c.internal
+	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_triggers() g
+	                  WHERE g.database_oid = t.database_oid AND g.schema_oid = t.schema_oid
+	                    AND system.main.translate(g.table_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+	                        system.main.translate(t.name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))`
+
+const reviewedBigintTableColumns = reviewedTableTarget + `, primary_column AS (
+    SELECT system.main.array_extract(constraint_column_indexes, 1) AS ordinal
+	FROM target_constraints
+    WHERE constraint_type = 'PRIMARY KEY' AND system.main.len(constraint_column_indexes) = 1
+)` + reviewedTableColumnFacts + `c.column_index - 1 = p.ordinal` + reviewedStoredTableColumns
 
 const reviewedBigintNoForeignReferencesFilter = `
 	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_constraints() k
@@ -40,13 +56,18 @@ const reviewedBigintNoForeignReferencesFilter = `
 
 const reviewedBigintNoForeignReferences = reviewedBigintNoForeignReferencesFilter + ` ORDER BY c.column_index LIMIT 3`
 
-const reviewedChangeShape = reviewedBigintTableColumns + `
-	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
-	                  WHERE k.constraint_type <> 'PRIMARY KEY' AND NOT
-                      (k.constraint_type = 'NOT NULL' AND system.main.len(k.constraint_column_indexes) = 1
-                       AND system.main.array_extract(k.constraint_column_indexes, 1) = p.ordinal))
+const reviewedChangeKeyNotNull = `(k.constraint_type = 'NOT NULL' AND system.main.len(k.constraint_column_indexes) = 1
+	                       AND system.main.array_extract(k.constraint_column_indexes, 1) = p.ordinal)`
+
+const reviewedChangeNoSecondaryIndexes = `
 	  AND NOT EXISTS (SELECT 1 FROM system.main.duckdb_indexes() i
-	                  WHERE i.database_oid = t.database_oid AND i.schema_oid = t.schema_oid AND i.table_oid = t.oid)` + reviewedBigintNoForeignReferences
+	                  WHERE i.database_oid = t.database_oid AND i.schema_oid = t.schema_oid AND i.table_oid = t.oid)`
+
+const reviewedChangeShapeFilter = `
+	  AND NOT EXISTS (SELECT 1 FROM target_constraints k
+	                  WHERE k.constraint_type <> 'PRIMARY KEY' AND NOT ` + reviewedChangeKeyNotNull + `)` + reviewedChangeNoSecondaryIndexes
+
+const reviewedChangeShape = reviewedBigintTableColumns + reviewedChangeShapeFilter + reviewedBigintNoForeignReferences
 
 var errReviewedChangeShape = errors.New("This DuckDB table is outside the reviewed two-column BIGINT edit scope.")
 
@@ -56,10 +77,40 @@ type reviewedChangeTable struct {
 	key                              int
 	identity                         string
 	databaseOID, schemaOID, tableOID int64
+	foreignKeyParent                 reviewedForeignKeyParent
+	typedColumns                     [protocol.MaxDuckDBChangeColumns]reviewedGridColumn
+	typedCount                       int
+}
+
+type reviewedForeignKeyParent struct{ schema, table, column string }
+
+type reviewedGridColumn struct {
+	name, nativeType      string
+	nullable              bool
+	primaryKey            int
+	generated, hasDefault bool
+}
+
+type reviewedAppendedColumn struct {
+	name, nativeType string
 }
 
 func validReviewedChangeName(name string) bool {
-	return len(name) > 0 && len(name) <= 256 && utf8.ValidString(name)
+	return len(name) > 0 && len(name) <= 256 && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
+}
+
+func (s *Session) reviewedGridChangeTable(ctx context.Context, schema, table string) (reviewedChangeTable, error) {
+	proof, err := s.reviewedChangeTable(ctx, schema, table)
+	if errors.Is(err, errReviewedChangeShape) && s.SupportsDuckDBReviewedTypedRows() {
+		proof, err = s.reviewedTypedChangeTable(ctx, schema, table)
+	}
+	if errors.Is(err, errReviewedChangeShape) && schema == "main" && s.SupportsDuckDBReviewedForeignKey() {
+		proof, err = s.reviewedForeignKeyChangeTable(ctx, schema, table)
+	}
+	if errors.Is(err, errReviewedChangeShape) && schema == "main" && s.SupportsDuckDBReviewedTypedRows() {
+		return s.reviewedDefinedTable(ctx, schema, table)
+	}
+	return proof, err
 }
 
 func (s *Session) reviewedChangeTable(ctx context.Context, schema, table string) (reviewedChangeTable, error) {
@@ -71,10 +122,10 @@ func (s *Session) reviewedBigintTable(ctx context.Context, schema, table, shape 
 }
 
 func (s *Session) reviewedPayloadTable(ctx context.Context, schema, table, shape, payloadType string, nullableValue bool) (reviewedChangeTable, error) {
-	return s.reviewedPayloadTableWithAppend(ctx, schema, table, shape, payloadType, nullableValue, "")
+	return s.reviewedPayloadTableWithAppends(ctx, schema, table, shape, payloadType, nullableValue, nil)
 }
 
-func (s *Session) reviewedPayloadTableWithAppend(ctx context.Context, schema, table, shape, payloadType string, nullableValue bool, appended string) (reviewedChangeTable, error) {
+func (s *Session) reviewedPayloadTableWithAppends(ctx context.Context, schema, table, shape, payloadType string, nullableValue bool, appended []reviewedAppendedColumn) (reviewedChangeTable, error) {
 	var proof reviewedChangeTable
 	if !s.SupportsReviewedChanges() || !validReviewedChangeName(schema) || !validReviewedChangeName(table) {
 		return proof, errReviewedChangeShape
@@ -83,11 +134,7 @@ func (s *Session) reviewedPayloadTableWithAppend(ctx context.Context, schema, ta
 	if err != nil {
 		return proof, err
 	}
-	count := 2
-	if appended != "" {
-		count = 3
-	}
-	if len(rows) != count {
+	if len(rows) != 2+len(appended) {
 		return proof, errReviewedChangeShape
 	}
 	for _, row := range rows {
@@ -101,9 +148,9 @@ func (s *Session) reviewedPayloadTableWithAppend(ctx context.Context, schema, ta
 		}
 	}
 	a := rows[0]
-	if appended != "" {
-		column := rows[2]
-		if column[7] != appended || column[8] != "BIGINT" || column[9] != true || column[10] != true || column[11] != false {
+	for i, expected := range appended {
+		column := rows[i+2]
+		if column[7] != expected.name || column[8] != expected.nativeType || column[9] != true || column[10] != true || column[11] != false {
 			return proof, errReviewedChangeShape
 		}
 	}
@@ -154,35 +201,56 @@ func (s *Session) reviewedPayloadTableWithAppend(ctx context.Context, schema, ta
 }
 
 func (t reviewedChangeTable) source(result []protocol.Column) *protocol.ResultSource {
-	if len(result) != 2 {
+	columns := t.gridColumns()
+	if len(result) != len(columns) {
 		return nil
 	}
 	source := &protocol.ResultSource{Schema: t.target.Schema, Table: t.target.Table, SourceServerIdentity: t.identity}
 	for i, column := range result {
-		if column.Index != i || column.Name != t.columns[i] || column.Engine != "duckdb" || column.NativeType != "BIGINT" {
+		if column.Index != i || column.Name != columns[i].name || column.Engine != "duckdb" ||
+			column.NativeType != columns[i].nativeType || column.Encoding != "" {
 			return nil
 		}
-		position := 0
-		if i == t.key {
-			position = 1
-		}
+		position := columns[i].primaryKey
 		source.Columns = append(source.Columns, protocol.ResultSourceColumn{Name: column.Name,
-			NativeType: column.NativeType, TableIndex: i, PrimaryKey: position, Editable: i != t.key})
+			NativeType: column.NativeType, TableIndex: i, PrimaryKey: position, Editable: position == 0 && !columns[i].generated, Generated: columns[i].generated})
 	}
 	return source
 }
 
 func (t reviewedChangeTable) markEditableColumns(result *protocol.Response) {
-	if len(result.Rows) != 2 {
+	columns := t.gridColumns()
+	if len(result.Rows) != len(columns) {
 		return
 	}
 	for i, row := range result.Rows {
-		if len(row) != 9 || row[0] == nil || *row[0] != t.columns[i] || row[1] == nil || *row[1] != "BIGINT" ||
-			row[5] == nil || (*row[5] == "1") != (i == t.key) {
+		if len(row) != 9 || row[0] == nil || *row[0] != columns[i].name || row[1] == nil || *row[1] != columns[i].nativeType ||
+			row[2] == nil || *row[2] != strconv.FormatBool(columns[i].nullable) ||
+			row[5] == nil || *row[5] != strconv.Itoa(columns[i].primaryKey) {
 			return
 		}
 	}
 	editable, keyReason := "true", "DuckDB reviewed updates preserve the original primary key."
-	result.Rows[t.key][7] = &keyReason
-	result.Rows[1-t.key][6], result.Rows[1-t.key][7] = &editable, nil
+	for i, row := range result.Rows {
+		if columns[i].generated {
+			reason := "DuckDB calculates this column from its stored values."
+			row[7] = &reason
+		} else if columns[i].primaryKey == 0 {
+			row[6], row[7] = &editable, nil
+		} else {
+			row[7] = &keyReason
+		}
+	}
+}
+
+func (t *reviewedChangeTable) gridColumns() []reviewedGridColumn {
+	if t.typedCount != 0 {
+		return t.typedColumns[:t.typedCount]
+	}
+	columns := []reviewedGridColumn{
+		{name: t.columns[0], nativeType: "BIGINT", nullable: t.key != 0},
+		{name: t.columns[1], nativeType: "BIGINT", nullable: t.key != 1},
+	}
+	columns[t.key].primaryKey = 1
+	return columns
 }

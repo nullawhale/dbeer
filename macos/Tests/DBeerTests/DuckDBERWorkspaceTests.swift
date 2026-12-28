@@ -77,7 +77,7 @@ struct DuckDBERWorkspaceTests {
             let selfEdge = try #require(graph.relationships.first { $0.source == selfTable })
             #expect(selfEdge.kind == .declared && selfEdge.target == selfTable && selfEdge.key.columns.first?.target == "ID")
             #expect(workspace.erStructureUnavailableReason(diagram, action: .addForeignKey(child)) != nil)
-            #expect(!workspace.supportsRelationshipDiscovery(profileID: first.id))
+            #expect(workspace.supportsRelationshipDiscovery(profileID: first.id))
 
             workspace.confirmERDiagramSource(diagram, profileID: second.id)
             await workspace.connectProfile(second.id)

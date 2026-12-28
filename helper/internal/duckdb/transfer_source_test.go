@@ -13,6 +13,7 @@ import (
 
 	dt "dbeer/helper/internal/datatransfer"
 	"dbeer/helper/internal/protocol"
+	tc "dbeer/helper/internal/tablecapture"
 )
 
 func seedTransferSource(t *testing.T, path string, sqls ...string) {
@@ -98,6 +99,79 @@ func TestDuckDBTransferSourceReopensAndCapturesExactNativeValues(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("source file content changed")
+	}
+}
+
+func TestDuckDBTransferSourceWidensSignedIntegersExactly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signed.duckdb")
+	seedTransferSource(t, path,
+		`CREATE TABLE widths(id BIGINT PRIMARY KEY, i8 TINYINT, i16 SMALLINT, i32 INTEGER)`,
+		`INSERT INTO widths VALUES (1,-128,-32768,-2147483648),(2,127,32767,2147483647),(3,NULL,NULL,NULL)`,
+		`CREATE TABLE out_of_range(id UBIGINT)`)
+	owner := openTransferSource(t, path)
+	if _, err := owner.TransferDescribe(t.Context(), "main", "out_of_range"); !errors.Is(err, dt.ErrInvalid) {
+		t.Fatal("an unsigned 64-bit source entered the signed transfer domain")
+	}
+	if _, err := owner.DescribeTable(t.Context(), tc.Table{Schema: "main", Name: "widths"}); !errors.Is(err, tc.ErrUnsupported) {
+		t.Fatal("wider transfer admission changed legacy comparison")
+	}
+	description, err := owner.TransferDescribe(t.Context(), "main", "widths")
+	if err != nil || len(description.Columns) != 4 {
+		t.Fatal("could not describe signed integer table", err)
+	}
+	for i, name := range []string{"id", "i8", "i16", "i32"} {
+		if description.Columns[i] != (protocol.TransferColumn{SourceIndex: i, Name: name, Type: "integer", Nullable: i > 0}) {
+			t.Fatalf("incorrect integer transfer metadata at ordinal %d", i)
+		}
+	}
+	text := func(value string) protocol.CellValue { return protocol.CellValue{Kind: "text", Value: &value} }
+	null := protocol.CellValue{Kind: "null"}
+	want := map[string][]protocol.CellValue{
+		"1": {text("1"), text("-128"), text("-32768"), text("-2147483648")},
+		"2": {text("2"), text("127"), text("32767"), text("2147483647")},
+		"3": {text("3"), null, null, null},
+	}
+	_, err = owner.TransferCapture(t.Context(), "main", "widths", description.Digest, func(row []protocol.CellValue) error {
+		if len(row) != 4 || row[0].Value == nil || !reflect.DeepEqual(row, want[*row[0].Value]) {
+			t.Fatal("capture changed a signed integer or SQL NULL")
+		}
+		for _, engine := range []string{"postgresql", "mysql", "mariadb"} {
+			mapped, _, err := dt.MapRow(row, description.Columns, engine)
+			if err != nil || !reflect.DeepEqual(mapped, row) {
+				t.Fatalf("signed integer mapping failed for %s", engine)
+			}
+		}
+		delete(want, *row[0].Value)
+		return nil
+	})
+	if err != nil || len(want) != 0 {
+		t.Fatal("signed transfer capture was incomplete", err)
+	}
+}
+
+func TestDuckDBTransferSourceBooleanAndNullStayDistinct(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flags.duckdb")
+	seedTransferSource(t, path, `CREATE TABLE flags(id BIGINT PRIMARY KEY, active BOOLEAN)`,
+		`INSERT INTO flags VALUES (1,TRUE),(2,FALSE),(3,NULL)`)
+	owner := openTransferSource(t, path)
+	if _, err := owner.DescribeTable(t.Context(), tc.Table{Schema: "main", Name: "flags"}); !errors.Is(err, tc.ErrUnsupported) {
+		t.Fatal("transfer BOOLEAN support changed legacy comparison")
+	}
+	description, err := owner.TransferDescribe(t.Context(), "main", "flags")
+	if err != nil || len(description.Columns) != 2 || description.Columns[1].Type != "boolean" || !description.Columns[1].Nullable {
+		t.Fatal("invalid nullable boolean metadata", err)
+	}
+	yes, no := "true", "false"
+	want := map[string]protocol.CellValue{"1": {Kind: "text", Value: &yes}, "2": {Kind: "text", Value: &no}, "3": {Kind: "null"}}
+	_, err = owner.TransferCapture(t.Context(), "main", "flags", description.Digest, func(row []protocol.CellValue) error {
+		if len(row) != 2 || row[0].Value == nil || !reflect.DeepEqual(row[1], want[*row[0].Value]) {
+			t.Fatal("capture changed a boolean or SQL NULL")
+		}
+		delete(want, *row[0].Value)
+		return nil
+	})
+	if err != nil || len(want) != 0 {
+		t.Fatal("boolean transfer capture was incomplete", err)
 	}
 }
 

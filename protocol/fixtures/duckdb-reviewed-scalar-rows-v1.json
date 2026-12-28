@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "capability": "duckdbReviewedScalarRowsV1",
+  "columns": [
+    {
+      "kind": "duckdbTinyInt",
+      "nativeType": "TINYINT",
+      "canonical": "-128",
+      "replacement": "127",
+      "rejected": "-129"
+    },
+    {
+      "kind": "duckdbSmallInt",
+      "nativeType": "SMALLINT",
+      "canonical": "32767",
+      "replacement": "-32768",
+      "rejected": "32768"
+    },
+    {
+      "kind": "duckdbUTinyInt",
+      "nativeType": "UTINYINT",
+      "canonical": "255",
+      "replacement": "1",
+      "rejected": "-1"
+    },
+    {
+      "kind": "duckdbUSmallInt",
+      "nativeType": "USMALLINT",
+      "canonical": "65535",
+      "replacement": "0",
+      "rejected": "65536"
+    },
+    {
+      "kind": "duckdbUInteger",
+      "nativeType": "UINTEGER",
+      "canonical": "4294967295",
+      "replacement": "2147483648",
+      "rejected": "4294967296"
+    },
+    {
+      "kind": "duckdbUBigInt",
+      "nativeType": "UBIGINT",
+      "canonical": "18446744073709551615",
+      "replacement": "9223372036854775808",
+      "rejected": "18446744073709551616"
+    },
+    {
+      "kind": "duckdbHugeInt",
+      "nativeType": "HUGEINT",
+      "canonical": "-170141183460469231731687303715884105728",
+      "replacement": "170141183460469231731687303715884105727",
+      "rejected": "-170141183460469231731687303715884105729"
+    },
+    {
+      "kind": "duckdbUHugeInt",
+      "nativeType": "UHUGEINT",
+      "canonical": "340282366920938463463374607431768211455",
+      "replacement": "170141183460469231731687303715884105728",
+      "rejected": "340282366920938463463374607431768211456"
+    },
+    {
+      "kind": "duckdbUUID",
+      "nativeType": "UUID",
+      "canonical": "ee4856e0-1efc-4479-aea7-3bb6af352ae9",
+      "replacement": "00000000-0000-0000-0000-000000000001",
+      "rejected": "ee4856e0-1efc-4479-aea7-3bb6af352aeZ"
+    },
+    {
+      "kind": "duckdbDate",
+      "nativeType": "DATE",
+      "canonical": "2000-02-29",
+      "replacement": "1900-03-01",
+      "rejected": "1900-02-29"
+    },
+    {
+      "kind": "duckdbTime",
+      "nativeType": "TIME",
+      "canonical": "23:59:59.999999",
+      "replacement": "00:00:00.000001",
+      "rejected": "07:19:45.0000001"
+    },
+    {
+      "kind": "duckdbTimeNS",
+      "nativeType": "TIME_NS",
+      "canonical": "00:00:00.000000001",
+      "replacement": "23:59:59.999999999",
+      "rejected": "24:00:00"
+    },
+    {
+      "kind": "duckdbTimestampS",
+      "nativeType": "TIMESTAMP_S",
+      "canonical": "1969-12-31 23:59:59",
+      "replacement": "2028-02-29 12:00:00",
+      "rejected": "2026-03-18 00:00:00.1"
+    },
+    {
+      "kind": "duckdbTimestampMS",
+      "nativeType": "TIMESTAMP_MS",
+      "canonical": "1969-12-31 23:59:59.999",
+      "replacement": "2038-01-19 03:14:08.001",
+      "rejected": "2026-03-18 00:00:00.0001"
+    },
+    {
+      "kind": "duckdbTimestamp",
+      "nativeType": "TIMESTAMP",
+      "canonical": "1969-12-31 23:59:59.999999",
+      "replacement": "2038-01-19 03:14:08.000001",
+      "rejected": "2038-01-19 03:14:08+00"
+    },
+    {
+      "kind": "duckdbTimestampNS",
+      "nativeType": "TIMESTAMP_NS",
+      "canonical": "1969-12-31 23:59:59.999999999",
+      "replacement": "2262-04-11 23:47:16.854775806",
+      "rejected": "2262-04-11 23:47:16.854775807"
+    }
+  ]
+}

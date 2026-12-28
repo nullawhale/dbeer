@@ -34,9 +34,11 @@ struct LoadedDuckDBIncomingContext {
 extension ApplicationWorkspace {
     func duckDBIncomingContext(_ document: SQLDocument) -> LoadedDuckDBIncomingContext? {
         guard let location = TableViewLocation(document), location.reference.kind == "table",
-              let grid = document.grid, DuckDBCatalogAdmission.hasStablePageOrder(location.reference, columns: grid.metadata),
+              let grid = document.grid,
               let runtime = document.runtime, runtime.engine == .duckdb, runtime.policy.readOnly,
               DuckDBIncomingRelationsAdmission.ownerCapabilities.isSubset(of: runtime.capabilities),
+              DuckDBIncomingRelationsAdmission.supportsExact(runtime.capabilities) ||
+                DuckDBCatalogAdmission.hasStablePageOrder(location.reference, columns: grid.metadata),
               let session = document.duckDBTableSession, let result = document.tableResult, result.sessionId == session,
               result.nativeValues != nil, result.truncated != true, let query = result.queryId,
               let catalogSession = services[location.profileID]?.sessionId,
@@ -80,7 +82,8 @@ extension ApplicationWorkspace {
         document.isNavigatingTable = true
         defer { document.isNavigatingTable = false }
         await withTaskCancellationHandler {
-            await model.discover(duckDBSourceQueryId: source.query)
+            await model.discover(duckDBSourceQueryId: source.query,
+                                 exactDuckDBKeys: DuckDBIncomingRelationsAdmission.supportsExact(source.runtime.capabilities))
         } onCancel: {
             Task { @MainActor in model.stop() }
         }
@@ -113,23 +116,46 @@ extension ApplicationWorkspace {
             guard ForeignKeyPickerValues.sameValues(row.values, original) else {
                 throw TableNavigationFailure("Reload the original parent-key values before opening related DuckDB rows.")
             }
-            let query = UUID().uuidString
-            let request = CatalogRequest(kind: "columns", schema: inverse.target.schema, object: inverse.target.name, objectKind: "table")
-            let reply = try await withTaskCancellationHandler {
-                try await source.runtime.sendDuckDBIncomingCatalog(BackendCommand(type: "catalog",
-                    requestId: UUID().uuidString, sessionId: source.session, queryId: query, catalog: request))
-            } onCancel: {
-                Task { @MainActor in
-                    _ = try? await source.runtime.sendDuckDBIncomingCatalog(.cancel(sessionId: source.session, queryId: query))
+            func read(_ request: CatalogRequest) async throws -> BackendMessage {
+                guard current() else { throw CancellationError() }
+                let query = UUID().uuidString
+                let reply = try await withTaskCancellationHandler {
+                    try await source.runtime.sendDuckDBIncomingCatalog(BackendCommand(type: "catalog",
+                        requestId: UUID().uuidString, sessionId: source.session, queryId: query, catalog: request))
+                } onCancel: {
+                    Task { @MainActor in
+                        _ = try? await source.runtime.sendDuckDBIncomingCatalog(.cancel(sessionId: source.session, queryId: query))
+                    }
+                }
+                guard current(), reply.sessionId == source.session, reply.queryId == query else { throw CancellationError() }
+                return reply
+            }
+            if DuckDBIncomingRelationsAdmission.supportsExact(source.runtime.capabilities) {
+                guard let cells = row.nativeValues, cells.count == source.grid.columns.count,
+                      inverse.columns.allSatisfy({ pair in
+                          guard let i = source.grid.columns.firstIndex(where: { $0.name.utf8.elementsEqual(pair.source.utf8) }),
+                                let kind = DuckDBCatalogAdmission.sampleValueKind(source.grid.columns[i], extended: true),
+                                DuckDBCatalogAdmission.validSampleValue(cells[i], column: source.grid.columns[i], kind: kind),
+                                let value = cells[i].value, let text = original[i].value else { return false }
+                          return value.utf8.elementsEqual(text.utf8)
+                      }) else { throw TableNavigationFailure("Reload the original DuckDB key values before opening related rows.") }
+                let request = CatalogRequest(kind: DuckDBIncomingRelationsAdmission.exactKind,
+                    schema: source.location.reference.schema, object: source.location.reference.name,
+                    objectKind: "table", duckDBIncomingSourceQueryId: source.query)
+                let fresh = try await read(request)
+                let edges = try DuckDBIncomingRelationsAdmission.relationships(fresh, request: request, target: relationship.target)
+                guard edges.contains(where: { $0.id == relationship.id && $0.key.sameMapping(as: relationship.key) }) else {
+                    throw TableNavigationFailure("The declared DuckDB relationship changed. Refresh the incoming references.")
                 }
             }
-            guard current(), reply.sessionId == source.session, reply.queryId == query else { return }
+            let reply = try await read(.init(kind: "columns", schema: inverse.target.schema, object: inverse.target.name, objectKind: "table"))
             let columns = reply.catalogRecords
             let target = TableViewLocation(reference: inverse.target, profileID: source.location.profileID, filters: filter)
             guard reply.type == "query.result", reply.connected != false, reply.transactionStatus == .idle,
                   reply.truncated != true, (reply.displayNotice ?? "").isEmpty,
                   DuckDBCatalogAdmission.hasStablePageOrder(inverse.target, columns: columns),
-                  DuckDBCatalogAdmission.filtersMatchColumns(target.filterExpression, columns: columns),
+                  DuckDBCatalogAdmission.filtersMatchColumns(target.filterExpression, columns: columns,
+                      extended: DuckDBCatalogAdmission.supportsExact(source.runtime.capabilities)),
                   inverse.columns.allSatisfy({ pair in
                       guard let loaded = source.grid.columns.first(where: { $0.name.utf8.elementsEqual(pair.source.utf8) }) else { return false }
                       return columns.contains { ($0["name"] ?? "").utf8.elementsEqual(pair.target.utf8) && $0["nativeType"] == loaded.nativeType }

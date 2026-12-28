@@ -1,0 +1,17 @@
+{
+  "execute": {
+    "type": "execute",
+    "requestId": "duckdb-uuid-fixture",
+    "sessionId": "sql-session",
+    "queryId": "query",
+    "sql": "SELECT :high, :low, :missing, :high",
+    "parameters": [
+      {"name": "missing", "type": "uuid", "value": null},
+      {"name": "low", "type": "uuid", "value": "00000000-0000-0000-0000-000000000001"},
+      {"name": "high", "type": "uuid", "value": "FEDCBA98-7654-3210-89AB-CDEF01234567"}
+    ]
+  },
+  "preparedSQL": "SELECT CAST($1 AS UUID), CAST($2 AS UUID), CAST($3 AS UUID), CAST($1 AS UUID)",
+  "values": ["fedcba98-7654-3210-89ab-cdef01234567", "00000000-0000-0000-0000-000000000001", null, "fedcba98-7654-3210-89ab-cdef01234567"],
+  "invalidValues": ["", "FEDCBA987654321089ABCDEF01234567", "{FEDCBA98-7654-3210-89AB-CDEF01234567}", "FEDCBA98-7654-3210-89AB-CDEF0123456z", "FEDCBA98-7654-3210-89AB-CDEF01234567\n"]
+}

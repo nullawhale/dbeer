@@ -118,8 +118,23 @@ extension TableBrowseNavigation {
         guard rows.allSatisfy({ grid.rows.indices.contains($0) && grid.rows[$0].values.indices.contains(request.cell.column) && !grid.rows[$0].isDeleted }) else {
             throw TableCellFilterError(message: "The selected rows changed. Select the loaded values again.")
         }
-        let values = rows.map { grid.rows[$0].values[request.cell.column] }
-        let configuration = try TableCellFilters.adding(request.action, column: grid.columns[request.cell.column], values: values,
+        let column = grid.columns[request.cell.column]
+        var values = rows.map { grid.rows[$0].values[request.cell.column] }
+        if column.engine == .duckdb, DuckDBCatalogAdmission.supportsExact(document.runtime?.capabilities ?? []) {
+            let unavailable = TableCellFilterError(message: "Reload the original DuckDB table to filter an exact captured value.")
+            guard let runtime = document.runtime, runtime.connectionState == .connected, runtime.policy.readOnly,
+                  let session = runtime.sessionId, session == grid.duckDBBrowseSessionID,
+                  session == document.tableResult?.sessionId, !grid.resultIsStale,
+                  let kind = DuckDBCatalogAdmission.sampleValueKind(column, extended: true) else { throw unavailable }
+            values = try rows.map { index in
+                guard let row = grid.rows[index].nativeValues, row.indices.contains(request.cell.column) else { throw unavailable }
+                let cell = row[request.cell.column]
+                guard DuckDBCatalogAdmission.validSampleValue(cell, column: column, kind: kind) else { throw unavailable }
+                if cell.kind == "null" { return ChangeValue.null }
+                return ChangeValue(kind: kind == "binary" ? "binary" : "text", value: cell.value)
+            }
+        }
+        let configuration = try TableCellFilters.adding(request.action, column: column, values: values,
             to: document.browseDraftConfiguration, typedSQLite: document.runtime?.capabilities.contains(TableCellFilters.sqliteCapability) == true)
         if let error = validationError(configuration: configuration, document: document, workspace: workspace) {
             throw TableCellFilterError(message: error)

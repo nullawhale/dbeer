@@ -59,6 +59,9 @@ struct SchemaComparisonSide: Codable, Equatable, Sendable {
 
 enum DuckDBSchemaComparisonAdmission {
     static let capability = "duckdbSchemaComparisonV1"
+    static let planCapability = "duckdbSchemaCreatePlanV1"
+    static let editedBundleCapability = "duckdbSchemaEditedBundleV1"
+    static let objectsCapability = "duckdbSchemaObjectsV1"
     static let bundleCapability = "duckdbSchemaBundleV1"
 
     static func ordinary(_ settings: ConnectionSettings?) -> Bool {
@@ -82,6 +85,16 @@ struct SchemaComparisonRequest: Codable, Equatable, Sendable {
     var valueRef: String?
     var modelDigest: String?
     var mariaDBDatabaseOptions: Bool?
+    var duckDBObjects: Bool?
+
+    func permitsDuckDBObjects(_ type: String) -> Bool {
+        guard source?.engine == .duckdb else { return false }
+        if type == "schema.bundle.start" { return schemas == ["main"] }
+        return type == "schema.start" && target?.engine == .duckdb &&
+            (source?.bundle == nil || source?.bundle?.duckDBObjects == true) &&
+            (target?.bundle == nil || target?.bundle?.duckDBObjects == true) &&
+            mappings == SchemaMappings(schemas: [.init(source: "main", target: "main")])
+    }
     var usesDuckDB: Bool { source?.engine == .duckdb || target?.engine == .duckdb }
 
     func valid(for type: String) -> Bool {
@@ -89,14 +102,18 @@ struct SchemaComparisonRequest: Codable, Equatable, Sendable {
         if type != "schema.bundle.start", schemas != nil { return false }
         if type != "schema.import.start", bundle != nil { return false }
         if let mariaDBDatabaseOptions, !mariaDBDatabaseOptions || !["schema.start", "schema.bundle.start"].contains(type) || source?.engine != .mariadb { return false }
+        if let duckDBObjects, !duckDBObjects || !permitsDuckDBObjects(type) { return false }
+        if source?.bundle?.duckDBObjects == true || target?.bundle?.duckDBObjects == true,
+           !permitsDuckDBObjects(type) { return false }
         if usesDuckDB {
             let liveSource = DuckDBSchemaComparisonAdmission.ordinary(source?.connection)
             if type == "schema.bundle.start" {
                 guard liveSource && target == nil else { return false }
             } else {
                 let verifiedBundle = source?.bundle.map { $0.databaseEngine == .duckdb && $0.valid(inspecting: false) } == true
+                let verifiedTarget = target?.bundle.map { $0.databaseEngine == .duckdb && $0.duckDBObjects == true && $0.valid(inspecting: false) } == true
                 guard type == "schema.start", liveSource || verifiedBundle,
-                      DuckDBSchemaComparisonAdmission.ordinary(target?.connection) else { return false }
+                      DuckDBSchemaComparisonAdmission.ordinary(target?.connection) || verifiedTarget else { return false }
             }
         }
         let job = jobId.map(BackendMessage.validID) == true
@@ -148,7 +165,7 @@ struct SchemaCaptureContext: Codable, Equatable, Sendable {
         ["repeatableRead", "bestEffort"].contains(consistency) && ["complete", "partial", "unknown"].contains(visibility) &&
         startedAt.utf8.count <= 64 && finishedAt.utf8.count <= 64 &&
         (origin.map {
-            $0.valid && (["postgresql", "mysql", "mariadb", "sqlite"].contains(engine) || engine == "duckdb" && $0.kind == "bundle") &&
+            $0.valid && ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"].contains(engine) &&
                 version.isEmpty && database.isEmpty && startedAt.isEmpty && finishedAt.isEmpty
         } ?? (!startedAt.isEmpty && !finishedAt.isEmpty))
     }
@@ -173,6 +190,7 @@ struct SchemaComparisonSummary: Codable, Equatable, Sendable {
     var modelDigest: String
     var valid: Bool {
         formatVersion == 1 && source.valid && target.valid && engine == source.engine && engine == target.engine && mappings.valid &&
+        (engine != "duckdb" || !scope.excludedObjectKinds.contains("views") || target.origin == nil && source.origin?.kind != "editedBundle") &&
         scope.kind == "mappedTableStructure" && scope.excludedObjectKinds.count <= 32 && scope.excludedObjectKinds.allSatisfy { $0.utf8.count <= 128 } &&
         [equalObjects, sourceOnlyObjects, targetOnlyObjects, changedObjects, indeterminateObjects, differenceCount, issueCount].allSatisfy { $0 >= 0 } &&
         modelDigest.count == 64 && modelDigest.allSatisfy { $0.isHexDigit } &&

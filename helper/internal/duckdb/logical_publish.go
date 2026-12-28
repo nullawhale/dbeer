@@ -26,6 +26,7 @@ type logicalPublishedArtifact struct {
 }
 
 type logicalPublishedManifest struct {
+	logicalObjects
 	Format        string                     `json:"format"`
 	FormatVersion int                        `json:"formatVersion"`
 	Tables        []logicalTable             `json:"tables"`
@@ -116,12 +117,23 @@ func logicalBackupPublish(ctx context.Context, source fileBackupOwner, destinati
 }
 
 func (b *ownedLogicalBackup) writePublicationManifest() ([]ownedLogicalArtifact, error) {
-	manifest := logicalPublishedManifest{Format: "dbeer-duckdb-parquet", FormatVersion: 1, Tables: b.proof.tables}
+	tables := slices.Clone(b.proof.tables)
+	if b.proof.version == logicalVersion1 {
+		for i := range tables {
+			tables[i].PrimaryKey = tables[i].PrimaryKeyColumns[0]
+			tables[i].PrimaryKeyColumns = nil
+		}
+	}
+	manifest := logicalPublishedManifest{logicalObjects: b.proof.objects, Format: "dbeer-duckdb-parquet", FormatVersion: b.proof.version, Tables: tables}
 	for _, file := range b.manifest {
 		manifest.Artifacts = append(manifest.Artifacts, logicalPublishedArtifact{file.name, file.bytes, hex.EncodeToString(file.digest[:])})
 	}
+	// Never publish a backup that the bounded restore reader cannot open.
+	if !validLogicalRestoreManifest(manifest) {
+		return nil, errLogicalScope
+	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
+	if err != nil || len(data)+1 > logicalRestoreManifestMax {
 		return nil, errOwnedLogicalBackup
 	}
 	data = append(data, '\n')

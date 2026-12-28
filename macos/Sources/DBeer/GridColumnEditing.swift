@@ -15,8 +15,9 @@ struct GridColumnEditing {
         nativeType = metadata["nativeType"] ?? column.nativeType
         isEditable = metadata["editable"] == "true"
         allowsNull = isEditable && metadata["nullable"] != "false"
-        allowsDefault = isEditable && column.engine != .cassandra && column.engine != .duckdb
-        isBinary = column.encoding == "base64"
+        allowsDefault = isEditable && column.engine != .cassandra &&
+            (column.engine != .duckdb || !(metadata["default"] ?? "").isEmpty && (metadata["generated"] ?? "").isEmpty)
+        isBinary = column.encoding == "base64" || column.engine == .duckdb && nativeType == "BLOB"
 
         // Catalog types can include sizes (varchar(255)) or modifiers. OIDs
         // identify PostgreSQL's built-in text types even when their names vary.
@@ -26,7 +27,8 @@ struct GridColumnEditing {
             "text", "tinytext", "mediumtext", "longtext"]
         let postgresText = column.engine == .postgresql && [18, 19, 25, 1042, 1043].contains(column.typeOid)
         allowsEmptyString = isEditable && !isBinary && (postgresText || stringTypes.contains(base))
-        prefersMultiline = isBinary || ["text", "tinytext", "mediumtext", "longtext", "json", "jsonb", "xml"].contains(base)
+        prefersMultiline = isBinary || column.engine == .duckdb && nativeType == "VARCHAR" ||
+            ["text", "tinytext", "mediumtext", "longtext", "json", "jsonb", "xml"].contains(base)
     }
 
     func usesMultilineEditor(for value: ChangeValue) -> Bool {

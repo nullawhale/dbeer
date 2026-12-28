@@ -6,18 +6,21 @@ struct SchemaBundleSourceDescriptor: Codable, Equatable, Sendable {
     var engine: String?
     var manifestSha256: String?
     var contentSha256: String?
+    var duckDBObjects: Bool?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         Data(lhs.path.utf8) == Data(rhs.path.utf8) && lhs.allowSQLChanges == rhs.allowSQLChanges &&
-        lhs.engine == rhs.engine && lhs.manifestSha256 == rhs.manifestSha256 && lhs.contentSha256 == rhs.contentSha256
+            lhs.engine == rhs.engine && lhs.manifestSha256 == rhs.manifestSha256 && lhs.contentSha256 == rhs.contentSha256 &&
+            lhs.duckDBObjects == rhs.duckDBObjects
     }
     var databaseEngine: DatabaseEngine? { engine.flatMap(DatabaseEngine.init(rawValue:)) }
     func valid(inspecting: Bool) -> Bool {
         guard !path.isEmpty, path.utf8.count <= 4_096, !path.contains("\0"), (path as NSString).isAbsolutePath,
               !path.hasPrefix("file:") else { return false }
-        if inspecting { return engine == nil && manifestSha256 == nil && contentSha256 == nil }
+        if inspecting { return engine == nil && manifestSha256 == nil && contentSha256 == nil && duckDBObjects == nil }
+        if let duckDBObjects, !duckDBObjects || engine != "duckdb" { return false }
         guard let engine, ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"].contains(engine),
-              engine != "duckdb" || !allowSQLChanges else { return false }
+              engine != "duckdb" || !allowSQLChanges || duckDBObjects == true else { return false }
         return manifestSha256.map(DataComparisonRequest.digestValid) == true && contentSha256.map(DataComparisonRequest.digestValid) == true
     }
 }
@@ -32,6 +35,8 @@ struct SchemaImportedSource: Codable, Equatable, Sendable {
     var valid: Bool {
         source.valid(inspecting: false) && !label.isEmpty && label.utf8.count <= 256 && !label.contains("\0") &&
             SchemaBundleManifest.schemasValid(schemas, engine: source.engine ?? "") &&
+            (source.duckDBObjects != true || schemas == ["main"]) &&
+            (source.databaseEngine != .duckdb || modifiedSQL == 0 || source.allowSQLChanges && source.duckDBObjects == true && complete) &&
             (0...20_000).contains(modifiedSQL) && (0...10_000).contains(manualObjects) && (!complete || manualObjects == 0)
     }
     var title: String { "\(label) · \(source.databaseEngine?.displayName ?? source.engine ?? "Schema bundle")" }
@@ -67,7 +72,7 @@ enum SchemaBundleSourceFrame {
             try closed(response, required: ["jobId", "state"], optional: ["code", "message", "importSummary"])
             if let raw = response["importSummary"] {
                 let summary = try closed(raw, required: ["source", "label", "schemas", "modifiedSQL", "manualObjects", "complete"], optional: [])
-                _ = try closed(summary["source"], required: ["path", "allowSQLChanges", "engine", "manifestSha256", "contentSha256"], optional: [])
+                _ = try closed(summary["source"], required: ["path", "allowSQLChanges", "engine", "manifestSha256", "contentSha256"], optional: ["duckDBObjects"])
             }
         }
         if let summary = response["summary"] as? [String: Any] {

@@ -45,12 +45,13 @@ struct TuningValidationRequest: Codable, Sendable, Equatable {
     var timeoutMs: Int
     var comparison: String
     var mariaDBOptimizer: MariaDBOptimizerVariant? = nil
-    var valid: Bool { version == 1 && original.tuningSourceValid && variant.tuningSourceValid && original.context?.transactionStatus == "idle" && variant.context?.transactionStatus == "idle" && original.mode == .plan && variant.mode == .plan && (mariaDBOptimizer.map { $0.valid && original.sql.utf8.elementsEqual(variant.sql.utf8) } ?? (original.sql != variant.sql)) && original.planKind != .generic && variant.planKind != .generic && target.tuningTargetValid && tuningDigest(metadataFingerprint) && (1...10_000).contains(maxRows) && (1_024...4_194_304).contains(maxBytes) && (100...30_000).contains(timeoutMs) && comparison == "multiset" && (original.parameters ?? []) == (variant.parameters ?? []) && original.options == variant.options && original.planKind == variant.planKind && tuningSameContext(original.context, variant.context) }
+    var duckDBTrial: DuckDBTuningTrial? = nil
+    var valid: Bool { version == 1 && original.tuningSourceValid && variant.tuningSourceValid && original.context?.transactionStatus == "idle" && variant.context?.transactionStatus == "idle" && original.mode == .plan && variant.mode == .plan && validTrialVariant && original.planKind != .generic && variant.planKind != .generic && target.tuningTargetValid && tuningDigest(metadataFingerprint) && (1...10_000).contains(maxRows) && (1_024...4_194_304).contains(maxBytes) && (100...30_000).contains(timeoutMs) && comparison == "multiset" && (original.parameters ?? []) == (variant.parameters ?? []) && original.options == variant.options && original.planKind == variant.planKind && tuningSameContext(original.context, variant.context) }
 }
 extension TuningValidationRequest {
-    private enum CodingKeys: String, CodingKey { case version, original, variant, target, metadataFingerprint, maxRows, maxBytes, timeoutMs, comparison, mariaDBOptimizer }
+    private enum CodingKeys: String, CodingKey { case version, original, variant, target, metadataFingerprint, maxRows, maxBytes, timeoutMs, comparison, mariaDBOptimizer, duckDBTrial }
     init(from decoder: Decoder) throws {
-        try requireExplainKeys(decoder, required: ["version", "original", "variant", "target", "metadataFingerprint", "maxRows", "maxBytes", "timeoutMs", "comparison"], optional: ["mariaDBOptimizer"])
+        try requireExplainKeys(decoder, required: ["version", "original", "variant", "target", "metadataFingerprint", "maxRows", "maxBytes", "timeoutMs", "comparison"], optional: ["mariaDBOptimizer", "duckDBTrial"])
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         version = try fields.decode(Int.self, forKey: .version)
         original = try fields.decode(ExplainRequest.self, forKey: .original)
@@ -61,6 +62,7 @@ extension TuningValidationRequest {
         maxBytes = try fields.decode(Int.self, forKey: .maxBytes)
         timeoutMs = try fields.decode(Int.self, forKey: .timeoutMs)
         comparison = try fields.decode(String.self, forKey: .comparison)
+        duckDBTrial = fields.contains(.duckDBTrial) ? try fields.decode(DuckDBTuningTrial.self, forKey: .duckDBTrial) : nil
         mariaDBOptimizer = fields.contains(.mariaDBOptimizer) ? try fields.decode(MariaDBOptimizerVariant.self, forKey: .mariaDBOptimizer) : nil
         guard valid else { throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid tuning contract.")) }
     }
@@ -245,12 +247,15 @@ struct TuningValidation: Codable, Sendable, Equatable {
     var complete: Bool
     var scope: String
     var limitations: [String]
-    var valid: Bool { version == 1 && ["inconclusive", "observedEqual", "observedDifferent"].contains(state) && comparison == "multiset" && (0...10_000).contains(originalRows) && (0...10_000).contains(variantRows) && (0...4_194_304).contains(comparedBytes) && complete == (state != "inconclusive") && scope == "sequentialCurrentSession" && tuningTexts(limitations) }
+    var duckDBTrial: DuckDBTuningTrialResult? = nil
+    var valid: Bool {
+        if let duckDBTrial { return duckDBTrial.matches(self) && tuningTexts(limitations) }
+        return version == 1 && ["inconclusive", "observedEqual", "observedDifferent"].contains(state) && comparison == "multiset" && (0...10_000).contains(originalRows) && (0...10_000).contains(variantRows) && (0...4_194_304).contains(comparedBytes) && complete == (state != "inconclusive") && scope == "sequentialCurrentSession" && tuningTexts(limitations) }
 }
 extension TuningValidation {
-    private enum CodingKeys: String, CodingKey { case version, state, comparison, originalRows, variantRows, comparedBytes, complete, scope, limitations }
+    private enum CodingKeys: String, CodingKey { case version, state, comparison, originalRows, variantRows, comparedBytes, complete, scope, limitations, duckDBTrial }
     init(from decoder: Decoder) throws {
-        try requireExplainKeys(decoder, required: ["version", "state", "comparison", "originalRows", "variantRows", "comparedBytes", "complete", "scope", "limitations"])
+        try requireExplainKeys(decoder, required: ["version", "state", "comparison", "originalRows", "variantRows", "comparedBytes", "complete", "scope", "limitations"], optional: ["duckDBTrial"])
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         version = try fields.decode(Int.self, forKey: .version)
         state = try fields.decode(String.self, forKey: .state)
@@ -258,6 +263,7 @@ extension TuningValidation {
         originalRows = try fields.decode(Int.self, forKey: .originalRows)
         variantRows = try fields.decode(Int.self, forKey: .variantRows)
         comparedBytes = try fields.decode(Int.self, forKey: .comparedBytes)
+        duckDBTrial = fields.contains(.duckDBTrial) ? try fields.decode(DuckDBTuningTrialResult.self, forKey: .duckDBTrial) : nil
         complete = try fields.decode(Bool.self, forKey: .complete)
         scope = try fields.decode(String.self, forKey: .scope)
         limitations = try fields.decode([String].self, forKey: .limitations)

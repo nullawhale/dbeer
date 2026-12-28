@@ -1,0 +1,15 @@
+{
+  "execute": {
+    "type": "execute",
+    "requestId": "native-geometry",
+    "sessionId": "sql-owner",
+    "queryId": "point-select",
+    "sql": "SELECT :wkt::GEOMETRY AS point, [:wkt::GEOMETRY, :absent::GEOMETRY] AS points",
+    "resultValues": "nativeV1",
+    "parameters": [
+      {"name": "wkt", "type": "text", "value": "POINT(1 1)"},
+      {"name": "absent", "type": "text", "value": null}
+    ]
+  },
+  "bytes": "AQEAAAAAAAAAAADwPwAAAAAAAPA/"
+}

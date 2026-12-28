@@ -136,54 +136,82 @@ func (s *Session) withTableReadSnapshot(ctx context.Context, read func(main, wal
 	return err
 }
 
-func (s *Session) transferDescription(ctx context.Context, schema, table string, main, wal transferFileRevision) ([][]any, dt.Description, error) {
-	var description dt.Description
+func (s *Session) tableReadMetadata(ctx context.Context, schema, table string) ([][]any, error) {
 	_, rows, err := s.catalogQuery(ctx, transferColumns, schema, table)
 	if err != nil {
-		return nil, description, err
+		return nil, err
 	}
-	if len(rows) == 0 || len(rows) > protocol.MaxTransferColumns {
-		return nil, description, dt.ErrInvalid
+	if len(rows) == 0 || len(rows) > protocol.MaxTransferColumns || len(rows[0]) != 12 {
+		return nil, dt.ErrInvalid
 	}
 	if name, ok := rows[0][0].(string); !ok || !validTransferName(name) || rows[0][2] != schema || rows[0][4] != table || rows[0][6] == nil {
-		return nil, description, dt.ErrInvalid
+		return nil, dt.ErrInvalid
 	}
 	seen := make(map[string]bool, len(rows))
 	for i, row := range rows {
+		if len(row) != 12 {
+			return nil, dt.ErrInvalid
+		}
 		for field := range 7 {
 			if row[field] != rows[0][field] {
-				return nil, description, dt.ErrInvalid
+				return nil, dt.ErrInvalid
 			}
 		}
 		name, named := row[7].(string)
-		native, typed := row[9].(string)
-		nullable, witnessed := row[10].(bool)
+		_, typed := row[9].(string)
+		_, witnessed := row[10].(bool)
 		if !named || !validTransferName(name) || seen[name] || !typed || !witnessed || row[8] != int64(i+1) || row[11] != false {
-			return nil, description, dt.ErrInvalid
+			return nil, dt.ErrInvalid
 		}
+		seen[name] = true
+	}
+	return rows, nil
+}
+
+func (s *Session) transferDescription(ctx context.Context, schema, table string, main, wal transferFileRevision) ([][]any, dt.Description, error) {
+	var description dt.Description
+	rows, err := s.tableReadMetadata(ctx, schema, table)
+	if err != nil {
+		return nil, description, err
+	}
+	if target := dt.DuckDBTransferDestination(ctx); target != "" {
+		d, err := s.transferPairDescription(ctx, target, schema, table, main, wal, rows)
+		return rows, d, err
+	}
+	extended := false
+	for i, row := range rows {
+		name, native, nullable := row[7].(string), row[9].(string), row[10].(bool)
 		column := protocol.TransferColumn{SourceIndex: i, Name: name, Nullable: nullable}
 		switch native {
-		case "BIGINT":
+		case "TINYINT", "SMALLINT", "INTEGER", "BIGINT":
 			column.Type = "integer"
+		case "BOOLEAN":
+			column.Type = "boolean"
 		case "VARCHAR":
 			column.Type = "text"
 		case "BLOB":
 			column.Type = "binary"
 		default:
 			precision, scale, ok := transferDecimal(native)
-			if !ok {
+			if !ok && dt.DuckDBScalars(ctx) && portableTransferScalar(native, &column) {
+				extended = true
+			} else if !ok {
 				return nil, description, dt.ErrInvalid
+			} else {
+				column.Type, column.Precision, column.Scale = "decimal", precision, scale
 			}
-			column.Type, column.Precision, column.Scale = "decimal", precision, scale
 		}
 		if !column.Valid() {
 			return nil, description, dt.ErrInvalid
 		}
-		seen[name] = true
 		description.Columns = append(description.Columns, column)
 	}
 	description.Digest = dt.Digest([]any{"duckdb-transfer-source-v1", s.selected, s.resolved, main, wal, rows})
 	description.Notices = []string{"Copies the reviewed DuckDB row snapshot from the selected persistent table. The original file stays read-only."}
+	if extended {
+		description.Digest = dt.Digest([]any{"duckdb-transfer-scalars-v1", description.Digest, description.Columns})
+		description.Notices = append(description.Notices, "Wide integers use exact decimals. UUID, TIME, TIME_NS and TIMESTAMP_NS use canonical text. Zoned timestamps use UTC instants.")
+	}
 	return rows, description, nil
 }
 
@@ -209,13 +237,11 @@ func (s *Session) captureTransferRows(ctx context.Context, schema, table string,
 	return s.readTableRows(ctx, query, shape, func(row []protocol.NativeValue) error {
 		cells := make([]protocol.CellValue, len(row))
 		for j, value := range row {
-			kind := "text"
-			if value.Kind == "null" {
-				kind = "null"
-			} else if columns[j].Type == "binary" {
-				kind = "binary"
+			cell, err := transferNativeCell(shape[j].nativeType, value)
+			if err != nil {
+				return err
 			}
-			cells[j] = protocol.CellValue{Kind: kind, Value: value.Value}
+			cells[j] = cell
 		}
 		return consume(cells)
 	})

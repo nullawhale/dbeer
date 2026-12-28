@@ -80,15 +80,24 @@ struct DatabaseValueSearchView: View {
             Group {
                 HStack {
                     Picker("Match", selection: $model.query.mode) {
-                        ForEach(DatabaseSearchMode.allCases) { Text($0.title).tag($0) }
+                        ForEach(DatabaseSearchMode.available(model.profile.engine)) { Text($0.title).tag($0) }
                     }
                     Picker("Value", selection: $model.query.valueKind) {
                         ForEach(DatabaseSearchValueKind.available(model.profile.engine)) { Text($0.title).tag($0) }
                     }
                 }
-                TextField(model.query.valueKind == .binary ? "Canonical Base64 value" : "Search value", text: $model.query.text)
-                    .disabled(model.query.valueKind == .null)
-                    .accessibilityLabel("Value to find")
+                if model.query.mode == .interval {
+                    HStack {
+                        TextField("From · " + model.query.valueKind.inputHint, text: $model.query.text)
+                            .accessibilityLabel("Lower bound, inclusive")
+                        TextField("Through · " + model.query.valueKind.inputHint, text: $model.query.upperBound)
+                            .accessibilityLabel("Upper bound, inclusive")
+                    }
+                } else {
+                    TextField(model.query.valueKind.inputHint, text: $model.query.text)
+                        .disabled(model.query.valueKind == .null)
+                        .accessibilityLabel("Value to find")
+                }
                 HStack {
                     ForEach(DatabaseSearchColumnKind.allCases) { kind in
                         Toggle(kind.title, isOn: Binding(get: { model.query.columnKinds.contains(kind) }, set: { included in
@@ -120,33 +129,50 @@ struct DatabaseValueSearchView: View {
                 Spacer()
                 Toggle("Matches only", isOn: $model.matchesOnly).toggleStyle(.checkbox)
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(model.tableReports) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.table.schema + "." + item.table.name + " · " + item.state).font(.caption.weight(.semibold))
-                            if let notice = item.notice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
-                        }
-                    }
-                    Divider()
-                    ForEach(model.visibleObservations) { item in
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.table.schema + "." + item.table.name + " · " + item.column)
-                                Text(item.hasMatches ? "\(item.returnedRows)\(item.limited ? "+" : "") matching rows observed" : item.state.rawValue.capitalized)
-                                    .font(.caption).appSecondaryText()
-                                if let notice = item.notice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
-                            }
-                            Spacer()
-                            if item.hasMatches && (model.profile.engine != .duckdb || item.duckDBMatch != nil) {
-                                Button("Open Filtered Table") { Task { await model.openMatch(item) } }
-                                    .disabled(!model.canOpenMatch(item)).controlHover()
-                            }
-                        }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+            if let preview = model.preview {
+                HStack {
+                    Text(model.previewTitle).font(.caption.weight(.semibold))
+                    Text("Read only · \(preview.rows.count) rows").font(.caption).appSecondaryText()
+                    Spacer()
+                    Button("Back to Matches") { model.dismissPreview() }.controlHover()
+                }
+                ResultTableView(columns: preview.columns, rows: preview.rows, nativeValues: preview.nativeValues)
+            } else {
+                matches
             }
         }.padding(.leading, 12)
+    }
+
+    private var matches: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(model.tableReports) { item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.table.schema + "." + item.table.name + " · " + item.state).font(.caption.weight(.semibold))
+                        if let notice = item.notice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
+                    }
+                }
+                Divider()
+                ForEach(model.visibleObservations) { item in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.table.schema + "." + item.table.name + " · " + item.column)
+                            Text(item.hasMatches ? "\(item.returnedRows)\(item.limited ? "+" : "") matching rows observed" : item.state.rawValue.capitalized)
+                                .font(.caption).appSecondaryText()
+                            if let notice = item.notice { Text(notice).font(.caption).appSecondaryText().textSelection(.enabled) }
+                        }
+                        Spacer()
+                        if item.hasMatches && (model.profile.engine != .duckdb || item.duckDBMatch != nil) {
+                            Button("Open Filtered Table") { Task { await model.openMatch(item) } }
+                                .disabled(!model.canOpenMatch(item)).controlHover()
+                        } else if item.hasMatches && item.duckDBPreviewSource != nil {
+                            Button("Preview Rows") { Task { await model.previewRows(item) } }
+                                .disabled(!model.canPreview(item)).controlHover()
+                        }
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

@@ -26,10 +26,18 @@ func TestDuckDBFramedTableDataComparisonRetainsReadOnlyExactReport(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
+		typedTable := "CREATE TABLE typed (part INTEGER, label VARCHAR, payload BLOB, flag BOOLEAN, PRIMARY KEY(part,label))"
+		if name == "right.duckdb" {
+			typedTable = "CREATE TABLE typed (payload BLOB, label VARCHAR, flag BOOLEAN, part INTEGER, PRIMARY KEY(part,label))"
+		}
 		for _, query := range []string{
 			"CREATE TABLE items (key_col BIGINT PRIMARY KEY, amount DECIMAL(38,18), bytes BLOB, note VARCHAR)",
 			"INSERT INTO items VALUES (-9223372036854775808,'12345678901234567890.123456789012345678',from_hex('" + blob + "'),'NULL')," +
 				"(42,NULL,NULL,NULL),(9223372036854775807,NULL,from_hex(''),'')",
+			typedTable,
+			"INSERT INTO typed(part,label,payload,flag) VALUES (1,'key'||chr(0)||'a',from_hex('" + blob + "'),true), (1,'key'||chr(0)||'b',NULL,false)",
+			"CREATE TABLE different_type (part BIGINT, label VARCHAR, payload BLOB, flag BOOLEAN, PRIMARY KEY(part,label))",
+			"INSERT INTO different_type SELECT part,label,payload,flag FROM typed",
 		} {
 			if _, err := db.ExecContext(t.Context(), query); err != nil {
 				_ = db.Close()
@@ -97,7 +105,10 @@ func TestDuckDBFramedTableDataComparisonRetainsReadOnlyExactReport(t *testing.T)
 		}
 	}
 	hello := exchange(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
-	if !slices.Contains(hello.Capabilities, protocol.DuckDBDataComparisonCapability) {
+	if !slices.Contains(hello.Capabilities, protocol.DuckDBDataComparisonCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBDataComparisonScalarKeysCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBDataComparisonExtendedCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBReviewedScalarRowsCapability) {
 		t.Fatal("native report capability not negotiated")
 	}
 	requestID := 0
@@ -106,7 +117,7 @@ func TestDuckDBFramedTableDataComparisonRetainsReadOnlyExactReport(t *testing.T)
 		requestID++
 		return exchange(protocol.Command{Type: "data." + kind, RequestID: fmt.Sprintf("report-%d", requestID), DataComparison: &request})
 	}
-	wait := func(operation string, request protocol.DataComparisonRequest) *protocol.DataComparisonResponse {
+	settle := func(operation string, request protocol.DataComparisonRequest) *protocol.DataComparisonResponse {
 		t.Helper()
 		start := call(operation, request)
 		if start.DataComparison == nil {
@@ -117,15 +128,20 @@ func TestDuckDBFramedTableDataComparisonRetainsReadOnlyExactReport(t *testing.T)
 		for time.Now().Before(deadline) {
 			state := call("status", protocol.DataComparisonRequest{JobID: id}).DataComparison
 			if state != nil && state.State != "pending" && state.State != "running" {
-				if state.State != "completed" {
-					t.Fatalf("native comparison did not complete: %s / %s", state.State, state.Code)
-				}
 				return state
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 		t.Fatal("native comparison timed out")
 		return nil
+	}
+	wait := func(operation string, request protocol.DataComparisonRequest) *protocol.DataComparisonResponse {
+		t.Helper()
+		state := settle(operation, request)
+		if state.State != "completed" {
+			t.Fatalf("native comparison did not complete: %s / %s", state.State, state.Code)
+		}
+		return state
 	}
 	closeJob := func(job string) {
 		t.Helper()
@@ -188,7 +204,11 @@ func TestDuckDBFramedTableDataComparisonRetainsReadOnlyExactReport(t *testing.T)
 	if reply := call("plan", protocol.DataComparisonRequest{JobID: full.JobID, ModelDigest: summary.ModelDigest}); reply.Type != "error" {
 		t.Fatal("read-only DuckDB report acquired a synchronization plan")
 	}
+	if reply := call("duckdbPreview", protocol.DataComparisonRequest{JobID: full.JobID, ModelDigest: summary.ModelDigest}); reply.Type != "error" {
+		t.Fatal("read-only DuckDB report acquired write authority")
+	}
 	closeJob(full.JobID)
+	checkDuckDBFramedDataSync(t, request, call, wait, closeJob)
 
 	left.ReadLimit, right.ReadLimit = 1, 1
 	bounded := wait("start", request)
@@ -198,10 +218,130 @@ func TestDuckDBFramedTableDataComparisonRetainsReadOnlyExactReport(t *testing.T)
 		t.Fatal("bounded report upgraded partial comparison to complete evidence")
 	}
 	closeJob(bounded.JobID)
+
+	left.Table.Name, right.Table.Name = "typed", "typed"
+	left.Filters, right.Filters = nil, nil
+	left.DescriptorDigest, right.DescriptorDigest = "", ""
+	left.ReadLimit, right.ReadLimit = 0, 0
+	typed := protocol.DataComparisonRequest{Source: left, Target: right, DuckDBScalarKeys: true}
+	alias := *left
+	alias.Connection.DuckDB = &protocol.DuckDBSettings{Path: filepath.Join(t.TempDir(), "aliased.duckdb")}
+	if err := os.Symlink(left.Connection.DuckDB.Path, alias.Connection.DuckDB.Path); err != nil {
+		t.Fatal(err)
+	}
+	aliased := settle("describe", protocol.DataComparisonRequest{Source: left, Target: &alias, DuckDBScalarKeys: true})
+	if aliased.State != "failed" || aliased.Descriptors != nil {
+		t.Fatal("the same resolved DuckDB file passed as distinct comparison sides")
+	}
+	closeJob(aliased.JobID)
+	shapes := wait("describe", typed)
+	if shapes.Descriptors == nil || shapes.Descriptors.Source.Columns[0].PrimaryKey != 1 ||
+		shapes.Descriptors.Target.Columns[3].PrimaryKey != 1 || shapes.Descriptors.Target.Columns[1].PrimaryKey != 2 {
+		t.Fatal("framed descriptor confused physical and declared native key order")
+	}
+	closeJob(shapes.JobID)
+	differentSide := *right
+	differentSide.Table.Name = "different_type"
+	different := wait("describe", protocol.DataComparisonRequest{Source: left, Target: &differentSide, DuckDBScalarKeys: true})
+	closeJob(different.JobID)
+	left.Filters, right.Filters, differentSide.Filters = &filters, &filters, &filters
+	left.DescriptorDigest, right.DescriptorDigest = shapes.Descriptors.Source.Digest, shapes.Descriptors.Target.Digest
+	differentSide.DescriptorDigest = different.Descriptors.Target.Digest
+	left.ReadLimit, right.ReadLimit, differentSide.ReadLimit = 2, 2, 2
+	typed.Originals = "allColumns"
+	typed.Columns = []tc.Mapping{{Source: "part", Target: "part", Key: true}, {Source: "label", Target: "label", Key: true},
+		{Source: "payload", Target: "payload"}, {Source: "flag", Target: "flag"}}
+	wrong := typed
+	wrong.Target = &differentSide
+	rejected := settle("start", wrong)
+	if rejected.State != "failed" || rejected.Code != "unsupportedKeyMapping" || rejected.Summary != nil {
+		t.Fatal("different native types for a key part produced a comparison report")
+	}
+	closeJob(rejected.JobID)
+	wrong = typed
+	wrong.Columns = slices.Clone(typed.Columns)
+	wrong.Columns[1].Key = false
+	partialKey := settle("start", wrong)
+	if partialKey.State != "failed" || partialKey.Summary != nil {
+		t.Fatal("a proper prefix of the declared native key produced a comparison report")
+	}
+	closeJob(partialKey.JobID)
+	result := wait("start", typed)
+	if result.Summary == nil || result.Summary.KeyColumns != 2 || result.Summary.Comparison.ChangedRows != 1 ||
+		result.Summary.Comparison.EqualRows != 1 || result.Summary.Comparison.AmbiguousRows != 0 || !result.Summary.Comparison.Complete {
+		t.Fatal("framed comparison did not match exact composite keys with shared prefixes")
+	}
+	if reply := call("plan", protocol.DataComparisonRequest{JobID: result.JobID, ModelDigest: result.Summary.ModelDigest}); reply.Type != "error" {
+		t.Fatal("typed read-only DuckDB report acquired a synchronization plan")
+	}
+	closeJob(result.JobID)
 	if stopped := exchange(protocol.Command{Type: "shutdown", RequestID: "shutdown"}); stopped.Type != "shutdown.ack" {
 		t.Fatal("could not shut down disposable helper")
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The two originals remain immutable. A separate disposable copy must be
+// explicitly selected as a managed target and inspected again before Apply.
+func checkDuckDBFramedDataSync(t *testing.T, request protocol.DataComparisonRequest,
+	call func(string, protocol.DataComparisonRequest) protocol.Response,
+	wait func(string, protocol.DataComparisonRequest) *protocol.DataComparisonResponse,
+	closeJob func(string)) {
+	t.Helper()
+	raw, err := os.ReadFile(request.Target.Connection.DuckDB.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(t.TempDir(), "managed.duckdb")
+	if err = os.WriteFile(copyPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	left := protocol.DataReadSide{Connection: request.Source.Connection, Table: request.Source.Table}
+	right := protocol.DataReadSide{Connection: request.Target.Connection, Table: request.Target.Table}
+	right.Connection.DuckDB = &protocol.DuckDBSettings{Path: copyPath, ReviewedWrites: true}
+	right.Connection.Policy = &protocol.ExecutionPolicy{Environment: "production"}
+	sync := protocol.DataComparisonRequest{Source: &left, Target: &right, DuckDBScalarKeys: true, DuckDBExtended: true, DuckDBSync: true}
+	description := wait("describe", sync)
+	left.DescriptorDigest = description.Descriptors.Source.Digest
+	right.DescriptorDigest = description.Descriptors.Target.Digest
+	closeJob(description.JobID)
+	left.Filters, right.Filters = request.Source.Filters, request.Target.Filters
+	left.ReadLimit, right.ReadLimit = 3, 3
+	sync.Originals, sync.Columns = request.Originals, request.Columns
+	diff := wait("start", sync)
+	review := protocol.DataComparisonRequest{JobID: diff.JobID, ModelDigest: diff.Summary.ModelDigest}
+	if call("plan", review).Type != "error" {
+		t.Fatal("managed comparison returned arbitrary synchronization SQL")
+	}
+	preview := call("duckdbPreview", review).DataComparison
+	if preview == nil || preview.DuckDBReview == nil || preview.DuckDBReview.Outcome != "preview" || preview.DuckDBReview.Changes == nil ||
+		len(preview.DuckDBReview.Changes.Changes) != 1 || !preview.DuckDBReview.Changes.Valid() {
+		t.Fatal("missing bound change preview")
+	}
+	changes := preview.DuckDBReview.Changes
+	change := changes.Changes[0]
+	if change.Kind != "update" || len(change.Original) != 4 || len(change.Values) != 1 || change.Values[0].Column != "bytes" ||
+		change.Values[0].Value.Kind != "binary" || *change.Values[0].Value.Value != "AAD/" || *change.Original[2].Value != "AP7/" {
+		t.Fatal("native BLOB original or assignment did not survive the wire")
+	}
+	review.ReviewDigest = protocol.DuckDBDataReviewDigest(diff.JobID, review.ModelDigest, *changes)
+	review.Confirmed = true
+	if review.ReviewDigest != preview.DuckDBReview.ReviewDigest {
+		t.Fatal("review digest changed")
+	}
+	data, err := os.ReadFile(copyPath)
+	if err != nil || !slices.Equal(raw, data) {
+		t.Fatal("read-only preview mutated the managed copy", err)
+	}
+	result := call("duckdbApply", review).DataComparison
+	if result == nil || result.DuckDBReview == nil || result.DuckDBReview.Outcome != "applied" ||
+		result.DuckDBReview.AppliedCount != 1 || result.DuckDBReview.ReviewDigest != review.ReviewDigest {
+		t.Fatal("managed target failed to acknowledge exact changes")
+	}
+	if call("duckdbApply", review).Type != "error" {
+		t.Fatal("framed comparison repeated an apply")
+	}
+	closeJob(diff.JobID)
 }

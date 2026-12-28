@@ -87,17 +87,23 @@ func TestLogicalReviewExactPrivateRestore(t *testing.T) {
 
 func TestLogicalReviewRejectsCatalogOutsideClosedScope(t *testing.T) {
 	for _, fixture := range []string{
-		`COMMENT ON TABLE demo IS 'not carried by native export';`,
-		`COMMENT ON COLUMN demo.payload IS 'not carried by native export';`,
-		`CREATE VIEW my_view AS SELECT * FROM demo;`,
-		`CREATE SEQUENCE seq START 5;`,
+		`COMMENT ON TABLE demo IS '` + strings.Repeat("x", 16385) + `';`,
+		`CREATE VIEW my_view AS SELECT * FROM demo WHERE id > 0;`,
+		`CREATE VIEW my_view AS SELECT lower(label) FROM demo;`,
+		`CREATE VIEW my_view AS SELECT demo.id FROM demo JOIN empty ON demo.id=empty.id;`,
+		`CREATE SEQUENCE "unaccepted sequence" START 5;`,
 		`CREATE MACRO local_macro(x) AS x*x;`,
-		`CREATE TYPE custom_enum AS ENUM ('x','y');`,
-		`CREATE INDEX secondary_idx ON demo(label);`,
+		`CREATE TYPE custom_alias AS INTEGER;`,
+		`CREATE INDEX secondary_idx ON demo(lower(label));`,
+		`CREATE TRIGGER after_insert AFTER INSERT ON demo FOR EACH STATEMENT INSERT INTO empty VALUES (99, 42);`,
 		`CREATE SCHEMA extra;`,
-		`CREATE TABLE composite(x BIGINT, y BIGINT, PRIMARY KEY (x,y));`,
-		`CREATE TABLE decl_default(id BIGINT PRIMARY KEY,n BIGINT DEFAULT 4);`,
-		`CREATE TABLE custom_type(id BIGINT PRIMARY KEY,n BOOLEAN);`,
+		`CREATE TABLE decl_default(id BIGINT PRIMARY KEY,n BIGINT DEFAULT random());`,
+		`CREATE TABLE custom_type(id BIGINT PRIMARY KEY,n HUGEINT);`,
+		`CREATE TABLE unsupported_generated(i BIGINT,n BIGINT AS (abs(i)));`,
+		`CREATE TABLE unsupported_list(id INTEGER[]);`,
+		`CREATE TABLE extra_check(id INTEGER PRIMARY KEY, n VARCHAR CHECK(length(n) > 1));`,
+		`CREATE TABLE self_reference(id BIGINT PRIMARY KEY, parent BIGINT REFERENCES self_reference(id));`,
+		`CREATE TABLE collated_key(id VARCHAR COLLATE NOCASE PRIMARY KEY);`,
 	} {
 		t.Run(strings.Split(fixture, " ")[1]+"_"+strings.Split(fixture, " ")[2], func(t *testing.T) {
 			root, selected := logicalFixture(t, fixture)

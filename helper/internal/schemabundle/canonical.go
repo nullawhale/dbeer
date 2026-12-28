@@ -22,7 +22,7 @@ func Canonical(ctx context.Context, source sc.Capture) (sc.Capture, error) {
 		return sc.Capture{}, err
 	}
 	for _, v := range source.Inventories {
-		if v.MariaDBDatabaseOptions != nil && source.Context.Engine != "mariadb" {
+		if v.MariaDBDatabaseOptions != nil && source.Context.Engine != "mariadb" || v.DuckDBObjects && !source.IncludesDuckDBObjects() {
 			return sc.Capture{}, ErrInvalid
 		}
 		if err := collector.Inventory(v); err != nil {
@@ -30,6 +30,9 @@ func Canonical(ctx context.Context, source sc.Capture) (sc.Capture, error) {
 		}
 	}
 	for _, v := range source.Tables {
+		if (v.DuckDBView != nil || v.Ref.Kind == "view") && !source.IncludesDuckDBObjects() {
+			return sc.Capture{}, ErrInvalid
+		}
 		if err := collector.Table(v); err != nil {
 			return sc.Capture{}, err
 		}
@@ -40,6 +43,9 @@ func Canonical(ctx context.Context, source sc.Capture) (sc.Capture, error) {
 		}
 	}
 	for _, v := range source.Sequences {
+		if v.DuckDBComment != nil && !source.IncludesDuckDBObjects() {
+			return sc.Capture{}, ErrInvalid
+		}
 		if err := collector.Sequence(v); err != nil {
 			return sc.Capture{}, err
 		}

@@ -3,22 +3,48 @@ import Foundation
 enum DuckDBQueryParameters {
     static let queryCapability = "queryParametersV1"
     static let explainCapability = "explainParametersV1"
+    static let exactCapability = "duckdbExactParametersV1"
 
     // Mirrors the exact DuckDB branch in helper/internal/queryparams/bind.go.
     // No value bytes become SQL. DECIMAL contributes its bounded shape only.
     static func preparedSQL(_ sql: String, _ parameters: [QueryParameterBinding]) -> String? {
+        compile(sql, parameters, mask: false)?.text
+    }
+
+    // Keep only bindings actually referenced by this selected statement.
+    // Strings, quoted names, comments and other fragments cannot import slots.
+    static func selectedBindings(_ sql: String, _ parameters: [QueryParameterBinding]) -> [QueryParameterBinding]? {
+        guard let compiled = compile(sql, parameters, mask: false) else { return nil }
+        return parameters.filter { compiled.slots[$0.name] != nil }
+    }
+
+    // Keep the original byte offsets while classifying a single writable CTE.
+    // The actual review and execution always use the typed prepared statement.
+    static func assessmentSQL(_ sql: String, _ parameters: [QueryParameterBinding]) -> String? {
+        guard !parameters.isEmpty, let masked = compile(sql, parameters, mask: true)?.text,
+              !masked.utf8.elementsEqual(sql.utf8) else { return nil }
+        return masked
+    }
+
+    private struct Compilation: Equatable {
+        let bytes: [UInt8]
+        let slots: [String: Int]
+        var text: String { String(decoding: bytes, as: UTF8.self) }
+    }
+
+    private static func compile(_ sql: String, _ parameters: [QueryParameterBinding], mask: Bool) -> Compilation? {
         guard !sql.isEmpty, sql.utf8.count <= 1_048_576, !sql.utf8.contains(0),
               (try? QueryParameterBinding.validate(parameters)) != nil else { return nil }
-        if parameters.isEmpty { return sql }
+        if parameters.isEmpty { return Compilation(bytes: Array(sql.utf8), slots: [:]) }
         var types: [String: String] = [:]
         for parameter in parameters {
             guard let type = castType(parameter) else { return nil }
             types[parameter.name] = type
         }
         let bytes = Array(sql.utf8)
-        guard let prepared = scan(bytes, types: types, alternateEscapes: false), prepared.count <= 1_048_576,
-              !bytes.contains(92) || scan(bytes, types: types, alternateEscapes: true) == prepared else { return nil }
-        return String(decoding: prepared, as: UTF8.self)
+        guard let prepared = scan(bytes, types: types, alternateEscapes: false, mask: mask), prepared.bytes.count <= 1_048_576,
+              !bytes.contains(92) || scan(bytes, types: types, alternateEscapes: true, mask: mask) == prepared else { return nil }
+        return prepared
     }
 
     private static func castType(_ parameter: QueryParameterBinding) -> String? {
@@ -28,17 +54,17 @@ enum DuckDBQueryParameters {
         case .boolean: return "BOOLEAN"
         case .date: return "DATE"
         case .timestamp: return "TIMESTAMP"
+        case .uuid: return "UUID"
+        case .binary: return "BLOB"
         case .decimal:
             guard let value = parameter.value else { return "DECIMAL(38,0)" }
-            let digits = value.utf8.drop(while: { $0 == 43 || $0 == 45 })
-            let dot = digits.firstIndex(of: 46)
-            let scale = dot.map { digits.distance(from: digits.index(after: $0), to: digits.endIndex) } ?? 0
-            let precision = digits.count - (dot == nil ? 0 : 1)
+            let (precision, scale, _) = decimalShape(value)
             return precision <= 38 ? "DECIMAL(\(precision),\(scale))" : nil
+        default: return parameter.type.duckDBExtendedType
         }
     }
 
-    private static func scan(_ bytes: [UInt8], types: [String: String], alternateEscapes: Bool) -> [UInt8]? {
+    private static func scan(_ bytes: [UInt8], types: [String: String], alternateEscapes: Bool, mask: Bool) -> Compilation? {
         var slots: [String: Int] = [:]
         var output: [UInt8] = []
         var cursor = 0
@@ -75,7 +101,11 @@ enum DuckDBQueryParameters {
                 let slot = slots[name] ?? slots.count + 1
                 slots[name] = slot
                 output.append(contentsOf: bytes[copied..<cursor])
-                output.append(contentsOf: "CAST($\(slot) AS \(type))".utf8)
+                if mask {
+                    output.append(contentsOf: repeatElement(UInt8(48), count: end - cursor))
+                } else {
+                    output.append(contentsOf: "CAST($\(slot) AS \(type))".utf8)
+                }
                 copied = end
                 cursor = end
             default:
@@ -83,7 +113,7 @@ enum DuckDBQueryParameters {
             }
         }
         output.append(contentsOf: bytes[copied...])
-        return output
+        return Compilation(bytes: output, slots: slots)
     }
 
     private static func quoteEnd(_ bytes: [UInt8], start: Int, escaped: Bool) -> Int? {

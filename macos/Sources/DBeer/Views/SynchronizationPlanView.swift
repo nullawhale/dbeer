@@ -70,11 +70,31 @@ struct SynchronizationPlanView: View {
             }
             Divider()
             HStack {
-                Text("Planning does not change either server. Execute reviewed SQL through the target editor.").font(.caption).appSecondaryText()
+                if draft.plan.engine == "duckdb" {
+                    if let table = draft.preparedTable {
+                        Text("Prepared main." + table + " in this workspace. Close the comparison, connect a reviewed profile for the target file, then choose Review Table from Comparison in main.")
+                            .font(.caption).appSecondaryText()
+                    } else {
+                        Text("Prepare one table for review or save 2–8 tables as a migration. Opening SQL leaves the editor disconnected.")
+                            .font(.caption).appSecondaryText()
+                    }
+                } else {
+                    Text("Planning does not change either server. Execute reviewed SQL through the target editor.").font(.caption).appSecondaryText()
+                }
                 Spacer()
                 if draft.saved { Label("Saved", systemImage: "checkmark").font(.caption).appSecondaryText().accessibilityIdentifier("syncPlanSaved") }
+                if draft.plan.engine == "duckdb" {
+                    if draft.selected.count == 1 {
+                        Button("Prepare Table Draft") { draft.prepareDuckDBTable() }
+                            .disabled(draft.singleDuckDBTable == nil).controlHover().accessibilityIdentifier("syncPlanPrepareTable")
+                    } else {
+                        Button("Save Migration…", action: saveMigration)
+                            .disabled(draft.duckDBMigration == nil).controlHover().accessibilityIdentifier("syncPlanSaveMigration")
+                    }
+                }
                 Button("Save .sql…", action: save).keyboardShortcut("s", modifiers: .command).disabled(draft.sql == nil).controlHover().accessibilityIdentifier("syncPlanSave")
-                Button("Open in Target Editor") { _ = draft.openInEditor() }.keyboardShortcut(.defaultAction).disabled(!draft.canOpenInEditor).controlHover().accessibilityIdentifier("syncPlanOpen")
+                Button(draft.plan.engine == "duckdb" ? "Open in Read-Only Editor" : "Open in Target Editor") { _ = draft.openInEditor() }
+                    .keyboardShortcut(.defaultAction).disabled(!draft.canOpenInEditor).controlHover().accessibilityIdentifier("syncPlanOpen")
             }
         }.padding(20)
             .frame(minWidth: 900, idealWidth: 1120, minHeight: 660, idealHeight: 780)
@@ -86,6 +106,16 @@ struct SynchronizationPlanView: View {
         if draft.plan.steps.isEmpty { return "No synchronization SQL is needed for the captured scope." }
         if draft.plan.steps.allSatisfy(\.manual) { return "The listed operations require manual SQL. No automatic SQL is available." }
         return "Select operations with all required dependencies to preview SQL."
+    }
+
+    private func saveMigration() {
+        guard let document = draft.duckDBMigration else { return }
+        let panel = makeSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "dbeermigration") ?? .json]
+        panel.nameFieldStringValue = "create-tables.dbeermigration"
+        panel.begin { response in
+            if response == .OK, let url = panel.url { draft.saveMigration(to: url, expectedDocument: document) }
+        }
     }
 
     private func save() {

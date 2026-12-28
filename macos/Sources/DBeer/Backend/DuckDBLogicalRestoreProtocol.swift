@@ -44,6 +44,20 @@ struct DuckDBLogicalRestoreRequest: Codable, Equatable, Sendable {
 }
 
 struct DuckDBLogicalRestoreReview: Codable, Equatable, Sendable {
+    struct Objects: Codable, Equatable, Sendable {
+        let sequences: Int
+        let enumTypes: Int
+        let views: Int
+        let defaults: Int
+        let generated: Int
+
+        func valid(for tables: Int) -> Bool {
+            (0...16).contains(sequences) && (0...16).contains(enumTypes) && (0...16).contains(views) &&
+                (0...(16 * tables)).contains(defaults) && (0...(16 * tables - defaults)).contains(generated) &&
+                sequences + enumTypes + views + defaults + generated > 0
+        }
+    }
+
     struct Table: Codable, Equatable, Sendable, Identifiable {
         var id: String { name }
         let name: String
@@ -59,10 +73,11 @@ struct DuckDBLogicalRestoreReview: Codable, Equatable, Sendable {
     let id: String
     let packageSHA256: String
     let tables: [Table]
+    var objects: Objects?
 
     var valid: Bool {
         guard DuckDBLogicalRestoreProtocol.validDigest(id), DuckDBLogicalRestoreProtocol.validDigest(packageSHA256),
-              (1...8).contains(tables.count) else { return false }
+              (1...8).contains(tables.count), objects?.valid(for: tables.count) != false else { return false }
         var last = ""
         var total = 0
         for table in tables {

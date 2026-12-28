@@ -4,12 +4,53 @@ package duckdb
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"strings"
 	"testing"
+	"time"
 
 	"dbeer/helper/internal/protocol"
 )
+
+func TestDuckDBBoundAnalyzeCancellationRetiresRawAndStructuredPlans(t *testing.T) {
+	owner := open(t, fixedFixture(t, ""))
+	const sql = "SELECT sum(a.i::HUGEINT*b.i) FROM range(150000) a(i), range(150000) b(i) WHERE a.i >= :minimum"
+	minimum := "1"
+	for _, format := range []string{"", "text"} {
+		request := protocol.ExplainRequest{SQL: sql, Mode: "analyze", DuckDBFormat: format,
+			Parameters: []protocol.QueryParameter{{Name: "minimum", Type: "integer", Value: &minimum}},
+			Context: &protocol.ExplainContext{DocumentID: "doc", TargetDocumentID: "doc", ProfileID: "profile",
+				SessionID: "owner", TransactionStatus: "idle", RangeLength: len(sql)}}
+		prepared, err := owner.PrepareExplain(request)
+		if err != nil {
+			t.Fatal("bound Analyze did not pass review")
+		}
+		command := protocol.Command{Type: "explain.run", SessionID: "owner", QueryID: "cancel",
+			Explain: &request, Authorization: "assessed", PreparedExplainSQL: prepared.Preview.SQL}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if r := owner.ExecuteExplain(ctx, command); !r.SQLNotExecuted || r.SQLCompleted || r.Explain != nil || r.Category != "cancelled" {
+			t.Fatal("pre-dispatch cancellation leaked a plan")
+		}
+		ctx, stop := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		r := owner.ExecuteExplain(ctx, command)
+		stop()
+		if r.Type != "error" || r.Category != "timeout" || r.SQLCompleted || r.Explain != nil || !r.Connected || r.OutcomeUnknown {
+			t.Fatalf("interrupted Analyze did not retire its plan: %s %s", r.Type, r.Category)
+		}
+		request.Mode = "plan"
+		prepared, err = owner.PrepareExplain(request)
+		if err != nil {
+			t.Fatal("original owner did not admit another plan")
+		}
+		command.QueryID, command.PreparedExplainSQL = "after", prepared.Preview.SQL
+		r = owner.ExecuteExplain(t.Context(), command)
+		if r.Type != "explain.result" || !r.SQLCompleted || r.Explain == nil || !r.Explain.Valid() || r.TransactionStatus != "idle" || r.SessionID != "owner" {
+			t.Fatal("cancelled Analyze poisoned the original owner")
+		}
+	}
+}
 
 func TestDuckDBNativeReadOnlyExplainRawFormats(t *testing.T) {
 	path := backupFixture(t, true)
@@ -18,7 +59,9 @@ func TestDuckDBNativeReadOnlyExplainRawFormats(t *testing.T) {
 	defer owner.Close()
 	const sql = "SELECT id,sum(amount) OVER () FROM main.items WHERE id >= :minimum ORDER BY id"
 	minimum := "1"
-	for _, format := range []string{"text", "graphviz"} {
+	for format, prefix := range map[string]string{
+		"text": "╭", "graphviz": "digraph", "html": "<!DOCTYPE html>", "mermaid": "flowchart TD", "yaml": "- name:",
+	} {
 		for _, mode := range []string{"plan", "analyze"} {
 			t.Run(format+"/"+mode, func(t *testing.T) {
 				request := protocol.ExplainRequest{SQL: sql, Mode: mode, DuckDBFormat: format,
@@ -46,8 +89,7 @@ func TestDuckDBNativeReadOnlyExplainRawFormats(t *testing.T) {
 					t.Fatalf("selected native raw format did not retain its typed receipt: %s %s", terminal.Category, terminal.Message)
 				}
 				first, _, _ := strings.Cut(strings.TrimSpace(plan.Raw), "\n")
-				if format == "graphviz" && !strings.HasPrefix(first, "digraph") ||
-					format == "text" && !strings.HasPrefix(first, "╭") {
+				if !strings.HasPrefix(first, prefix) {
 					t.Fatal("native text did not match the explicit format", first)
 				}
 				t.Logf("bound %s/%s bytes=%d SHA256=%x first=%q", format, mode, len(plan.Raw), sha256.Sum256([]byte(plan.Raw)), first)

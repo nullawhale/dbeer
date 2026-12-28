@@ -203,6 +203,8 @@ func (s *server) handle(m rpcMessage) (bool, error) {
 				if _, exists := s.documents[context.URI]; exists {
 					return false, s.publish(context.URI)
 				}
+			} else if context.Engine == "duckdb" || s.contexts[context.URI].Engine == "duckdb" {
+				delete(s.contexts, context.URI)
 			}
 		}
 	case "dbeer/editorAnalysis", "dbeer/format":
@@ -280,11 +282,17 @@ func (s *server) acceptDocument(uri, text string) bool {
 	return total <= maxTotalDocumentBytes
 }
 func boundedConfiguration(c configuration) bool {
-	if len(c.Keyspace) > 1024 || strings.ContainsRune(c.Keyspace, 0) || c.URI == "" || len(c.URI) > 4096 || (c.Engine != "postgresql" && c.Engine != "mysql" && c.Engine != "mariadb" && c.Engine != "cassandra" && c.Engine != "mongodb" && c.Engine != "sqlite") || len(c.Catalog) > maxCatalogEntries {
+	if len(c.Keyspace) > 1024 || strings.ContainsRune(c.Keyspace, 0) || c.URI == "" || len(c.URI) > 4096 || (c.Engine != "postgresql" && c.Engine != "mysql" && c.Engine != "mariadb" && c.Engine != "cassandra" && c.Engine != "mongodb" && c.Engine != "sqlite" && c.Engine != "duckdb") || len(c.Catalog) > maxCatalogEntries {
+		return false
+	}
+	if c.Engine == "duckdb" && (c.Keyspace != "" || len(c.Catalog) > 200) {
 		return false
 	}
 	columns, keyColumns, parameters := 0, 0, 0
 	for _, entry := range c.Catalog {
+		if c.Engine == "duckdb" && (entry.Kind != "table" || entry.Schema == "" || len(entry.Signatures) != 0 || strings.ContainsRune(entry.Schema, 0) || strings.ContainsRune(entry.Name, 0)) {
+			return false
+		}
 		if (entry.Kind != "table" && entry.Kind != "view" && entry.Kind != "function" && entry.Kind != "type") || entry.Name == "" || len(entry.Name) > 1024 || len(entry.Schema) > 1024 {
 			return false
 		}
@@ -299,11 +307,11 @@ func boundedConfiguration(c configuration) bool {
 			}
 		}
 		columns += len(entry.Columns) + len(entry.PartitionKeys) + len(entry.ClusteringColumns) + len(entry.StaticColumns)
-		if columns > maxCatalogColumns {
+		if columns > maxCatalogColumns || c.Engine == "duckdb" && (columns > 1000 || len(entry.Columns) == 0 || len(entry.ColumnTypeEntries) != len(entry.Columns)) {
 			return false
 		}
 		for _, column := range entry.Columns {
-			if len(column) > 1024 {
+			if len(column) > 1024 || c.Engine == "duckdb" && (column == "" || strings.ContainsRune(column, 0)) {
 				return false
 			}
 		}
@@ -376,7 +384,7 @@ func (s *server) context(d document, uri string) configuration {
 			c.Engine = "cassandra"
 		}
 	}
-	if c.Engine != "mysql" && c.Engine != "cassandra" && c.Engine != "mongodb" && c.Engine != "sqlite" {
+	if c.Engine != "mysql" && c.Engine != "cassandra" && c.Engine != "mongodb" && c.Engine != "sqlite" && c.Engine != "duckdb" {
 		c.Engine = "postgresql"
 	}
 	return c

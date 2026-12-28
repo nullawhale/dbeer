@@ -1,0 +1,573 @@
+{
+  "version": 1,
+  "capability": "duckdbReconstructionV1",
+  "connection": {
+    "type": "connect",
+    "requestId": "connect-append",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "sessionPurpose": "duckdbReconstruction",
+      "duckdb": {
+        "path": "/synthetic/native rebuild.duckdb",
+        "reviewedWrites": true
+      },
+      "policy": {
+        "environment": "development",
+        "readOnly": false
+      }
+    }
+  },
+  "load": {
+    "type": "structure.load",
+    "requestId": "load",
+    "sessionId": "reviewed-rebuild-owner",
+    "queryId": "q-load",
+    "structure": {
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      }
+    }
+  },
+  "preview": {
+    "type": "structure.preview",
+    "requestId": "preview",
+    "sessionId": "reviewed-rebuild-owner",
+    "queryId": "q-preview",
+    "structure": {
+      "baselineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "draft": {
+        "columns": [],
+        "authoringVersion": 5,
+        "reconstruct": true,
+        "allowDestructive": true,
+        "columnOrder": [
+          "label\"quoted",
+          "id",
+          "bucket"
+        ]
+      }
+    }
+  },
+  "baseline": {
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "engine": "duckdb",
+    "duckDBCatalog": "native rebuild",
+    "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+    "columns": [
+      {
+        "name": "id",
+        "nativeType": "BIGINT",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "bucket",
+        "nativeType": "INTEGER",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "label\"quoted",
+        "nativeType": "VARCHAR",
+        "nullable": true,
+        "canModify": false
+      }
+    ],
+    "keys": [
+      {
+        "name": "PRIMARY",
+        "kind": "primary",
+        "columns": [
+          "bucket",
+          "id"
+        ],
+        "supported": false
+      }
+    ],
+    "indexes": [],
+    "dependencyProof": false,
+    "limitations": [
+      "Rebuild a plain table with up to 16 supported scalar columns and an ordered primary key. The proof is limited to 1,000 rows and 8 MiB."
+    ],
+    "duckDBReconstructionTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "plan": {
+    "id": "plan",
+    "baselineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "sql": [
+      "CREATE TABLE \"native rebuild\".\"main\".\"__dbeer_rebuild_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" (\"label\"\"quoted\" VARCHAR, \"id\" BIGINT NOT NULL, \"bucket\" INTEGER NOT NULL, PRIMARY KEY (\"bucket\", \"id\"));\nINSERT INTO \"native rebuild\".\"main\".\"__dbeer_rebuild_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" (\"label\"\"quoted\", \"id\", \"bucket\") SELECT \"label\"\"quoted\", \"id\", \"bucket\" FROM \"native rebuild\".\"main\".\"witness\";\nDROP TABLE \"native rebuild\".\"main\".\"witness\" RESTRICT;\nALTER TABLE \"native rebuild\".\"main\".\"__dbeer_rebuild_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" RENAME TO \"witness\";"
+    ],
+    "risks": [
+      "This rewrites the table in one transaction, changes its native identity, and requires extra disk space. Reload open grids after committing."
+    ],
+    "destructive": true
+  },
+  "outcome": {
+    "executionId": "append-column",
+    "planId": "plan",
+    "state": "applied",
+    "steps": [
+      {
+        "state": "applied"
+      }
+    ],
+    "observed": {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native rebuild",
+      "fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+      "columns": [
+        {
+          "name": "label\"quoted",
+          "nativeType": "VARCHAR",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "bucket",
+          "nativeType": "INTEGER",
+          "nullable": false,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "name": "PRIMARY",
+          "kind": "primary",
+          "columns": [
+            "bucket",
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [],
+      "dependencyProof": false,
+      "limitations": [
+        "Rebuild a plain table with up to 16 supported scalar columns and an ordered primary key. The proof is limited to 1,000 rows and 8 MiB."
+      ],
+      "duckDBReconstructionTableIdentity": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  },
+  "unknown": {
+    "executionId": "append-column",
+    "planId": "plan",
+    "state": "outcomeUnknown",
+    "steps": [
+      {
+        "state": "unknown"
+      }
+    ],
+    "refreshError": "Inspect the current DuckDB table separately to reconcile this retained result."
+  },
+  "backfillPreview": {
+    "type": "structure.preview",
+    "requestId": "preview-backfill",
+    "sessionId": "reviewed-rebuild-owner",
+    "queryId": "q-preview-backfill",
+    "structure": {
+      "baselineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "draft": {
+        "columns": [
+          {
+            "name": "required\"note",
+            "type": {
+              "kind": "text"
+            },
+            "nullable": false,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ],
+        "authoringVersion": 5,
+        "reconstruct": true,
+        "allowDestructive": true,
+        "backfills": [
+          {
+            "column": "required\"note",
+            "expression": "system.main.decode(system.main.from_hex('6100c3a92762'))"
+          }
+        ]
+      }
+    }
+  },
+  "backfillPlan": {
+    "id": "backfill-plan",
+    "baselineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "digest": "6666666666666666666666666666666666666666666666666666666666666666",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "sql": [
+      "CREATE TABLE \"native rebuild\".\"main\".\"__dbeer_rebuild_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" (\"id\" BIGINT NOT NULL, \"bucket\" INTEGER NOT NULL, \"label\"\"quoted\" VARCHAR, \"required\"\"note\" VARCHAR NOT NULL, PRIMARY KEY (\"bucket\", \"id\"));\nINSERT INTO \"native rebuild\".\"main\".\"__dbeer_rebuild_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" (\"id\", \"bucket\", \"label\"\"quoted\", \"required\"\"note\") SELECT \"id\", \"bucket\", \"label\"\"quoted\", system.main.decode(system.main.from_hex('6100c3a92762')) FROM \"native rebuild\".\"main\".\"witness\";\nDROP TABLE \"native rebuild\".\"main\".\"witness\" RESTRICT;\nALTER TABLE \"native rebuild\".\"main\".\"__dbeer_rebuild_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" RENAME TO \"witness\";"
+    ],
+    "risks": [
+      "This rewrites the table in one transaction, changes its native identity, and requires extra disk space. Reload open grids after committing."
+    ],
+    "destructive": true
+  },
+  "backfillOutcome": {
+    "executionId": "backfill-attempt",
+    "planId": "backfill-plan",
+    "state": "applied",
+    "steps": [
+      {
+        "state": "applied"
+      }
+    ],
+    "observed": {
+      "id": "dddddddddddddddddddddddddddddddddddddddddddddddd",
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native rebuild",
+      "fingerprint": "7777777777777777777777777777777777777777777777777777777777777777",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "bucket",
+          "nativeType": "INTEGER",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "label\"quoted",
+          "nativeType": "VARCHAR",
+          "nullable": true,
+          "canModify": false
+        },
+        {
+          "name": "required\"note",
+          "nativeType": "VARCHAR",
+          "nullable": false,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "name": "PRIMARY",
+          "kind": "primary",
+          "columns": [
+            "bucket",
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [],
+      "dependencyProof": false,
+      "limitations": [
+        "Rebuild a plain table with up to 16 supported scalar columns and an ordered primary key. The proof is limited to 1,000 rows and 8 MiB."
+      ],
+      "duckDBReconstructionTableIdentity": "8888888888888888888888888888888888888888888888888888888888888888"
+    }
+  },
+  "backfillUnknown": {
+    "executionId": "backfill-attempt",
+    "planId": "backfill-plan",
+    "state": "outcomeUnknown",
+    "steps": [
+      {
+        "state": "unknown"
+      }
+    ],
+    "refreshError": "Inspect the current DuckDB table separately to reconcile this retained result."
+  },
+  "backfillLiterals": [
+    {
+      "kind": "integer",
+      "value": "-2147483648",
+      "expression": "CAST('-2147483648' AS INTEGER)"
+    },
+    {
+      "kind": "bigint",
+      "value": "-9223372036854775808",
+      "expression": "CAST('-9223372036854775808' AS BIGINT)"
+    },
+    {
+      "kind": "boolean",
+      "value": "false",
+      "expression": "CAST('false' AS BOOLEAN)"
+    },
+    {
+      "kind": "numeric",
+      "precision": 38,
+      "scale": 20,
+      "value": "-999999999999999999.12345678901234567890",
+      "expression": "CAST('-999999999999999999.12345678901234567890' AS DECIMAL(38,20))"
+    },
+    {
+      "kind": "numeric",
+      "precision": 38,
+      "scale": 38,
+      "value": "-0.99999999999999999999999999999999999999",
+      "expression": "CAST('-0.99999999999999999999999999999999999999' AS DECIMAL(38,38))"
+    },
+    {
+      "kind": "text",
+      "value": "a\u0000é'b",
+      "expression": "system.main.decode(system.main.from_hex('6100c3a92762'))"
+    },
+    {
+      "kind": "text",
+      "value": "",
+      "expression": "system.main.decode(system.main.from_hex(''))"
+    },
+    {
+      "kind": "blob",
+      "value": "AP8=",
+      "expression": "system.main.from_base64('AP8=')"
+    },
+    {
+      "kind": "blob",
+      "value": "",
+      "expression": "system.main.from_base64('')"
+    },
+    {
+      "kind": "text",
+      "value": "ok",
+      "source": "label\"quoted",
+      "expression": "COALESCE(\"label\"\"quoted\", system.main.decode(system.main.from_hex('6f6b')))"
+    }
+  ],
+  "foreignKeyDrafts": [
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "add",
+          "kind": "foreign",
+          "name": "FOREIGN",
+          "columns": [
+            "bucket",
+            "id"
+          ],
+          "reference": {
+            "schema": "main",
+            "table": "first",
+            "create": false
+          },
+          "referenceColumns": [
+            "grp",
+            "id"
+          ],
+          "onUpdate": "NO ACTION",
+          "onDelete": "NO ACTION"
+        }
+      ],
+      "allowDestructive": true
+    },
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "replace",
+          "kind": "foreign",
+          "name": "FOREIGN",
+          "columns": [
+            "bucket",
+            "id"
+          ],
+          "reference": {
+            "schema": "main",
+            "table": "second",
+            "create": false
+          },
+          "referenceColumns": [
+            "grp",
+            "id"
+          ],
+          "onUpdate": "NO ACTION",
+          "onDelete": "NO ACTION"
+        }
+      ],
+      "allowDestructive": true
+    },
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "drop",
+          "kind": "foreign",
+          "name": "FOREIGN"
+        }
+      ],
+      "allowDestructive": true
+    }
+  ],
+  "conversionDraft": {
+    "columns": [],
+    "authoringVersion": 4,
+    "allowDestructive": true,
+    "changes": [
+      {
+        "name": "qty",
+        "type": {
+          "kind": "numeric",
+          "precision": 12,
+          "scale": 3
+        }
+      }
+    ]
+  },
+  "groupedColumnDraft": {
+    "columns": [
+      {
+        "name": "extra",
+        "type": {
+          "kind": "boolean"
+        },
+        "nullable": true,
+        "default": {
+          "kind": "none"
+        }
+      },
+      {
+        "name": "amount",
+        "type": {
+          "kind": "numeric",
+          "precision": 12,
+          "scale": 3
+        },
+        "nullable": true,
+        "default": {
+          "kind": "none"
+        }
+      }
+    ],
+    "changes": [
+      {
+        "name": "bucket",
+        "renameTo": "other\"bucket"
+      },
+      {
+        "name": "label\"quoted",
+        "drop": true
+      }
+    ],
+    "allowDestructive": true,
+    "authoringVersion": 4
+  },
+  "keyChanges": [
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "add",
+          "kind": "unique",
+          "name": "UNIQUE",
+          "columns": [
+            "id",
+            "label\"quoted"
+          ]
+        }
+      ],
+      "allowDestructive": true
+    },
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "add",
+          "kind": "foreign",
+          "name": "FOREIGN",
+          "columns": [
+            "bucket"
+          ],
+          "reference": {
+            "schema": "main",
+            "table": "parent",
+            "create": false
+          },
+          "referenceColumns": [
+            "id"
+          ],
+          "onUpdate": "NO ACTION",
+          "onDelete": "NO ACTION"
+        }
+      ],
+      "allowDestructive": true
+    },
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "add",
+          "kind": "unique",
+          "name": "UNIQUE",
+          "columns": [
+            "label\"quoted"
+          ]
+        }
+      ],
+      "allowDestructive": true
+    },
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "replace",
+          "kind": "unique",
+          "name": "UNIQUE 2",
+          "columns": [
+            "label\"quoted",
+            "bucket"
+          ]
+        }
+      ],
+      "allowDestructive": true
+    },
+    {
+      "columns": [],
+      "keys": [
+        {
+          "action": "drop",
+          "kind": "unique",
+          "name": "UNIQUE"
+        }
+      ],
+      "allowDestructive": true
+    }
+  ]
+}

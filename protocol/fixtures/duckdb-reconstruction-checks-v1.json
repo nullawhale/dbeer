@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "capability": "duckdbReconstructionChecksV1",
+  "baseline": {
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "engine": "duckdb",
+    "duckDBCatalog": "native rebuild",
+    "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+    "columns": [
+      {
+        "name": "id",
+        "nativeType": "BIGINT",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "bucket",
+        "nativeType": "INTEGER",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "label\"quoted",
+        "nativeType": "VARCHAR",
+        "nullable": true,
+        "canModify": false
+      }
+    ],
+    "keys": [
+      {
+        "name": "PRIMARY",
+        "kind": "primary",
+        "columns": [
+          "bucket",
+          "id"
+        ],
+        "supported": false
+      }
+    ],
+    "indexes": [],
+    "dependencyProof": false,
+    "limitations": [
+      "Rebuild a plain table with up to 16 supported scalar columns and an ordered primary key. The proof is limited to 1,000 rows and 8 MiB."
+    ],
+    "duckDBReconstructionTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "preview": {
+    "type": "structure.preview",
+    "requestId": "preview",
+    "sessionId": "reviewed-rebuild-owner",
+    "queryId": "q-preview",
+    "structure": {
+      "baselineId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "draft": {
+        "columns": [
+          {
+            "name": "extra",
+            "type": {
+              "kind": "boolean"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "amount",
+            "type": {
+              "kind": "numeric",
+              "precision": 12,
+              "scale": 3
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ],
+        "changes": [
+          {
+            "name": "bucket",
+            "renameTo": "other\"bucket"
+          },
+          {
+            "name": "label\"quoted",
+            "drop": true
+          }
+        ],
+        "allowDestructive": true,
+        "authoringVersion": 4
+      },
+      "duckDBReconstructionChecks": true
+    }
+  },
+  "checks": [
+    {
+      "id": "duckdb-drop-1",
+      "summary": "Count non-NULL values that dropping \"label\"\"quoted\" will discard.",
+      "sql": "SELECT system.main.count(*) FROM \"native rebuild\".\"main\".\"witness\" WHERE \"label\"\"quoted\" IS NOT NULL",
+      "risks": [
+        "This read can scan the entire table. Apply rechecks the original rows and constraints separately."
+      ]
+    }
+  ]
+}

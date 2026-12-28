@@ -30,7 +30,19 @@ private struct ForeignKeyPickerAccess {
 
 extension ApplicationWorkspace {
     func cachedForeignKeyPickerKeys(_ document: SQLDocument, grid: GridDraft) -> [TableForeignKey]? {
-        if document.table != nil { return document.tableForeignKeys }
+        if document.table != nil {
+            guard grid.columns.first?.engine == .duckdb else { return document.tableForeignKeys }
+            guard duckDBForeignKeyPickerOwnerIsCurrent(document, grid: grid) else { return [] }
+            let typed = document.runtime?.supportsDuckDBReviewedTableRows == true
+            return document.tableForeignKeys.filter { key in
+                guard key.target.schema == "main", !ForeignKeyPickerValues.sameTable(key.target, grid.reference),
+                      (1...DuckDBReviewedWriteAdmission.maximumColumns).contains(key.columns.count),
+                      let source = try? ForeignKeyPickerValues.sourceIndices(key: key, columns: grid.columns),
+                      source.allSatisfy(grid.editableColumns.contains) else { return false }
+                return typed || (document.tableForeignKeys.count == 1 && key.columns.count == 1 &&
+                    grid.editableColumns == IndexSet(source) && grid.columns[source[0]].nativeType == "BIGINT")
+            }
+        }
         guard let profileID = document.profileID, let cached = grid.foreignKeyPickerMetadata,
               cached.sessionID == services[profileID]?.sessionId,
               cached.serviceGeneration == typeServiceGenerations[profileID],
@@ -70,8 +82,35 @@ extension ApplicationWorkspace {
                   keys.contains(where: { ForeignKeyPickerValues.sameKey($0, key) }) else { return false }
             return revision == (document.table == nil ? grid.foreignKeyPickerMetadata?.id : document.foreignKeysRequestID)
         }
+        let reference = grid.reference
+        let originalKeys = document.tableForeignKeys
+        let typedDuckDB = access.engine == .duckdb && document.runtime?.supportsDuckDBReviewedTableRows == true
+        let duckDBLabels = typedDuckDB && document.runtime?.capabilities.contains(DuckDBForeignKeyPickerAdmission.labelCapability) == true
         return ForeignKeyPickerModel(key: key, engine: access.engine, sourceColumns: access.sourceColumns,
-            typedSQLiteFilters: access.typedSQLiteFilters, isCurrent: current, read: access.read, cancel: access.cancel,
+            typedSQLiteFilters: access.typedSQLiteFilters, typedDuckDBKeys: typedDuckDB,
+            duckDBLabels: duckDBLabels, isCurrent: current, read: { request in
+                if access.engine == .duckdb, request.kind == "columns" {
+                    let reply = try await access.read(.init(kind: "foreignKeys", schema: reference.schema,
+                        object: reference.name, objectKind: "table"))
+                    let verified = try TableForeignKey.parse(reply)
+                    guard verified.count == originalKeys.count,
+                          zip(verified, originalKeys).allSatisfy({ ForeignKeyPickerValues.sameKey($0, $1) }) else {
+                        throw ForeignKeyPickerFailure("The original DuckDB foreign key changed. Reload the table before choosing a related record.")
+                    }
+                }
+                var scoped = request
+                if typedDuckDB, request.kind == "browse", let filter = request.filterExpression?.condition {
+                    if let part = key.columns.firstIndex(where: { $0.target.utf8.elementsEqual(filter.column.utf8) }) {
+                        scoped.duckDBForeignKeyPickerType = access.sourceColumns[source[part]].nativeType
+                    } else if duckDBLabels {
+                        scoped.duckDBForeignKeyPickerType = "VARCHAR"
+                        scoped.duckDBForeignKeyPickerLabel = true
+                    } else {
+                        throw ForeignKeyPickerFailure("Choose a column of the referenced key.")
+                    }
+                }
+                return try await access.read(scoped)
+            }, cancel: access.cancel,
             stage: { assignments in
                 guard current() else { throw ForeignKeyPickerFailure("The source row or connection changed. Open the picker again.") }
                 try access.stage(assignments)
@@ -86,7 +125,7 @@ extension ApplicationWorkspace {
               let row = grid.rows.first(where: { $0.id == rowID }), !row.isDeleted,
               let profileID = document.profileID,
               let profile = library.savedConnections.first(where: { $0.id == profileID }),
-              [.postgresql, .mysql, .mariadb, .sqlite].contains(profile.engine),
+              [.postgresql, .mysql, .mariadb, .sqlite, .duckdb].contains(profile.engine),
               let service = services[profileID], service.connectionState == .connected,
               let sessionID = service.sessionId, service.activeConnectionId == profileID,
               let runtime = document.runtime, runtime.connectionState == .connected,
@@ -95,6 +134,10 @@ extension ApplicationWorkspace {
         }
         let sourceColumns = try ForeignKeyPickerValues.canonicalColumns(grid)
         let fromQuery = document.table == nil
+        let isDuckDB = profile.engine == .duckdb
+        if isDuckDB, !duckDBForeignKeyPickerOwnerIsCurrent(document, grid: grid) {
+            throw ForeignKeyPickerFailure("Reload an eligible managed DuckDB table on its original connection before choosing a related record.")
+        }
         if fromQuery {
             guard document.isSQLDocument, grid.querySource?.isEditable == true,
                   grid.querySessionID == runtimeSessionID, runtime.transactionStatus == .idle else {
@@ -109,6 +152,7 @@ extension ApplicationWorkspace {
         let serviceGeneration = typeServiceGenerations[profileID]
         let sourceValues = row.values
         let sourceOriginal = row.original
+        let sourceQueryID = document.tableResult?.queryId
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let profileBytes = try encoder.encode(profile)
@@ -117,7 +161,7 @@ extension ApplicationWorkspace {
             throw ForeignKeyPickerFailure("The saved connection changed. Reconnect and reload before choosing a related record.")
         }
         let owner = ForeignKeyPickerRead()
-        let current: @MainActor () -> Bool = { [weak self, weak document, weak grid] in
+        let current: @MainActor () -> Bool = { [weak self, weak document, weak grid, weak runtime] in
             guard let self, let document, let grid,
                   self.canStartOperation(document), document.grid === grid,
                   document.profileID == profileID, (document.table == nil) == fromQuery,
@@ -133,24 +177,46 @@ extension ApplicationWorkspace {
                   document.runtime?.connectionState == .connected,
                   let saved = self.library.savedConnections.first(where: { $0.id == profileID }),
                   (try? encoder.encode(saved)) == profileBytes else { return false }
+            if isDuckDB {
+                return runtime != nil && document.runtime === runtime && document.tableResult?.queryId == sourceQueryID &&
+                    self.duckDBForeignKeyPickerOwnerIsCurrent(document, grid: grid)
+            }
             if fromQuery { return document.runtime?.transactionStatus == .idle && grid.querySessionID == runtimeSessionID }
             return document.table.map { ForeignKeyPickerValues.sameTable($0, grid.reference) } == true
         }
-        let cancel: @MainActor () async -> Void = { [weak self] in
+        let cancel: @MainActor () async -> Void = { [weak self, weak runtime] in
             guard let pending = owner.pending, !pending.finished, !pending.cancelled else { return }
             pending.cancelled = true
             pending.task?.cancel()
             if pending.submitted {
-                _ = try? await self?.cancelPostgresTypeCatalogQuery(sessionID: sessionID, queryID: pending.queryID)
+                if isDuckDB {
+                    _ = try? await runtime?.sendDuckDBForeignKeyCatalog(.cancel(sessionId: runtimeSessionID, queryId: pending.queryID))
+                } else {
+                    _ = try? await self?.cancelPostgresTypeCatalogQuery(sessionID: sessionID, queryID: pending.queryID)
+                }
             }
         }
-        let read: ForeignKeyPickerModel.Read = { [weak self] request in
+        let read: ForeignKeyPickerModel.Read = { [weak self, weak runtime] request in
             guard let self, current(), !Task.isCancelled else { throw ForeignKeyPickerFailure("The source row or connection changed. Open the picker again.") }
             let pending = CatalogMetadataRequest()
             owner.pending = pending
-            defer { if owner.pending === pending { owner.pending = nil } }
+            defer {
+                pending.finished = true
+                if owner.pending === pending { owner.pending = nil }
+            }
             let response = try await withTaskCancellationHandler {
-                try await self.catalog(request, profileID: profileID, connectedSessionID: sessionID, metadataRequest: pending)
+                if isDuckDB {
+                    guard let runtime, let sourceQueryID else { throw CancellationError() }
+                    var scoped = request
+                    if scoped.kind == "browse" {
+                        scoped.kind = DuckDBForeignKeyPickerAdmission.kind
+                        scoped.duckDBForeignKeyPickerSourceQueryId = sourceQueryID
+                    }
+                    pending.submitted = true
+                    return try await runtime.sendDuckDBForeignKeyCatalog(.catalog(sessionId: runtimeSessionID,
+                        queryId: pending.queryID, request: scoped))
+                }
+                return try await self.catalog(request, profileID: profileID, connectedSessionID: sessionID, metadataRequest: pending)
             } onCancel: {
                 Task { @MainActor in await cancel() }
             }
@@ -166,13 +232,27 @@ extension ApplicationWorkspace {
             })
     }
 
+    private func duckDBForeignKeyPickerOwnerIsCurrent(_ document: SQLDocument, grid: GridDraft) -> Bool {
+        guard let table = document.table, table.kind == "table", table.schema == "main",
+              ForeignKeyPickerValues.sameTable(table, grid.reference),
+              document.grid === grid, !grid.resultIsStale, let identity = grid.duckDBChangeSourceID,
+              let runtime = document.runtime, runtime.engine == .duckdb, runtime.activeConnectionId == document.profileID,
+              runtime.connectionState == .connected, runtime.transactionStatus == .idle, !runtime.isExecuting,
+              !runtime.policy.readOnly, runtime.duckdb?.reviewedWrites == true,
+              DuckDBReviewedWriteAdmission.supportsForeignKeyPicker(runtime.capabilities),
+              let sessionID = runtime.sessionId, grid.duckDBBrowseSessionID == sessionID,
+              let result = document.tableResult, result.sessionId == sessionID, result.queryId.map(BackendMessage.validID) == true,
+              result.truncated != true, result.source?.sourceServerIdentity == identity else { return false }
+        return true
+    }
+
     private func foreignKeyConnectionMatches(_ runtime: WorkspaceModel, profile: SavedConnection, bytes: Data) -> Bool {
         let settings = ConnectionSettings(host: runtime.host, port: Int(runtime.port) ?? -1, database: runtime.database,
             user: runtime.user, password: "", sslMode: runtime.sslMode,
             sslRootCert: runtime.sslRootCert.isEmpty ? nil : runtime.sslRootCert,
             engine: runtime.engine, policy: runtime.policy, contactPoints: runtime.contactPoints,
             localDatacenter: runtime.localDatacenter, consistency: runtime.consistency, ssh: runtime.ssh,
-            passwordCommand: runtime.passwordCommand, mongodb: runtime.mongodb, sqlite: runtime.sqlite)
+            passwordCommand: runtime.passwordCommand, mongodb: runtime.mongodb, sqlite: runtime.sqlite, duckdb: runtime.duckdb)
         let connected = SavedConnection(id: profile.id, name: profile.name, settings: settings)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys

@@ -52,9 +52,24 @@ func (s *Session) readIncomingRelations(ctx context.Context, c protocol.Command)
 	if err != nil || !sameLoadedBrowseRelation(relation, lease.relation) {
 		return stale()
 	}
+	extended := request.Kind == protocol.DuckDBExactIncomingCatalogKind
+	if extended && !s.SupportsDuckDBExactBrowse() {
+		return s.failure(ctx, c, "capability", "Exact relationships require the original read-only DuckDB browser.", false)
+	}
 	columns, pk, err := s.incomingRelationColumns(ctx, relation)
-	if err != nil || len(pk) == 0 {
-		return s.failure(ctx, c, "catalog", "The original DuckDB table has no supported complete primary-key mapping.", false)
+	if err != nil || !extended && len(pk) == 0 {
+		return s.failure(ctx, c, "catalog", "The original DuckDB table has no supported complete key mapping.", false)
+	}
+	var keys [][]string
+	if len(pk) > 0 {
+		keys = append(keys, pk)
+	}
+	if extended {
+		unique, err := s.incomingUniqueKeys(ctx, relation, columns)
+		if err != nil || len(unique) == 0 && len(pk) == 0 {
+			return s.failure(ctx, c, "catalog", "Complete declared DuckDB key metadata is unavailable.", false)
+		}
+		keys = append(keys, unique...)
 	}
 	_, candidates, err := s.catalogQuery(ctx, duckDBIncomingCandidateSQL, relation.database, relation.schemaOID, foldCatalogIdentifier(request.Object), int64(duckDBIncomingSourceLimit+1))
 	if err != nil {
@@ -73,9 +88,9 @@ func (s *Session) readIncomingRelations(ctx context.Context, c protocol.Command)
 			partial = true
 			continue
 		}
-		keys, skipped := s.incomingRelationsFrom(ctx, child, *request, columns, pk)
+		mappings, skipped := s.incomingRelationsFrom(ctx, child, *request, columns, keys, extended)
 		partial = partial || skipped
-		for _, rows := range keys {
+		for _, rows := range mappings {
 			bytes := 0
 			for _, row := range rows {
 				for _, value := range row {
@@ -146,7 +161,7 @@ func (s *Session) incomingRelationColumns(ctx context.Context, relation catalogR
 }
 
 func (s *Session) incomingRelationsFrom(ctx context.Context, child protocol.CatalogRelationTarget, target protocol.CatalogRequest,
-	parentColumns map[string]string, parentPK []string) ([][][]*string, bool) {
+	parentColumns map[string]string, keys [][]string, extended bool) ([][][]*string, bool) {
 	parentSchema, parentTable := target.Schema, target.Object
 	relation, err := s.lookupCatalogRelation(ctx, protocol.CatalogRequest{Schema: child.Schema, Object: child.Name, ObjectKind: "table"})
 	if err != nil || !relation.primaryKey {
@@ -173,7 +188,7 @@ func (s *Session) incomingRelationsFrom(ctx context.Context, child protocol.Cata
 		if mapping[0][1] != parentSchema || mapping[0][2] != parentTable {
 			continue
 		}
-		if len(mapping) != len(parentPK) {
+		if !matchesIncomingKey(mapping, keys) {
 			partial = true
 			continue
 		}
@@ -182,19 +197,11 @@ func (s *Session) incomingRelationsFrom(ctx context.Context, child protocol.Cata
 		for index, pair := range mapping {
 			source, destination, position := pair[3].(string), pair[4].(string), pair[5].(string)
 			nativeType := columns[source]
-			// The native FK sequence binds the source tuple. The uniquely
-			// referenced columns must be the complete PK, even when reordered.
-			keyMember := false
-			for _, primary := range parentPK {
-				if primary == destination {
-					keyMember = true
-					break
-				}
-			}
 			if pair[1] != parentSchema || pair[2] != parentTable || position != strconv.Itoa(index+1) ||
 				!(protocol.CatalogRelationTarget{Schema: name, Name: source}).Valid() ||
 				!(protocol.CatalogRelationTarget{Schema: child.Schema, Name: destination}).Valid() ||
-				!keyMember || seenSource[source] || seenDestination[destination] || nativeType != parentColumns[destination] || !duckDBIncomingScalar(nativeType) {
+				seenSource[source] || seenDestination[destination] || nativeType != parentColumns[destination] ||
+				!(duckDBIncomingScalar(nativeType) || extended && protocol.DuckDBSearchKind(nativeType) != "") {
 				accepted = nil
 				partial = true
 				break
@@ -212,6 +219,80 @@ func (s *Session) incomingRelationsFrom(ctx context.Context, child protocol.Cata
 		}
 	}
 	return mappings, partial || len(mappings) == 0
+}
+
+// Use constraint ordinals, not SQL text, index names or an arbitrary subset
+// of candidate columns. Nullable UNIQUE keys only identify rows whose entire
+// selected tuple is non-NULL. The client refuses any NULL before filtering.
+func (s *Session) incomingUniqueKeys(ctx context.Context, relation catalogRelation, columns map[string]string) ([][]string, error) {
+	const sql = `SELECT k.constraint_index::VARCHAR, part.position::VARCHAR,
+			system.main.array_length(k.constraint_column_indexes)::VARCHAR, c.column_name
+		FROM system.main.duckdb_constraints() k
+		LEFT JOIN LATERAL system.main.unnest(k.constraint_column_indexes) WITH ORDINALITY AS part(idx, position) ON true
+		LEFT JOIN system.main.duckdb_columns() c
+		  ON c.database_name=k.database_name AND c.schema_oid=k.schema_oid AND c.table_oid=k.table_oid
+		  AND c.column_index=part.idx+1 AND NOT c.internal AND NOT c.is_generated
+		WHERE k.database_name=? AND k.schema_oid=? AND k.table_oid=? AND k.constraint_type='UNIQUE'
+		ORDER BY k.constraint_index, part.position LIMIT 1001`
+	_, rows, err := s.catalogQuery(ctx, sql, relation.args()...)
+	if err != nil {
+		return nil, err
+	}
+	var keys [][]string
+	for i := 0; i < len(rows); {
+		start := i
+		identifier, valid := rows[i][0].(string)
+		if !valid || identifier == "" {
+			return nil, errDuckDBBrowseFilter
+		}
+		for i < len(rows) && rows[i][0] == identifier {
+			i++
+		}
+		if i-start > duckDBIncomingColumnLimit {
+			continue
+		}
+		var key []string
+		seen := map[string]bool{}
+		for j, row := range rows[start:i] {
+			name, ok := row[3].(string)
+			if !ok || columns[name] == "" || seen[name] || row[1] != strconv.Itoa(j+1) || row[2] != strconv.Itoa(i-start) {
+				return nil, errDuckDBBrowseFilter
+			}
+			seen[name] = true
+			key = append(key, name)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+// Preserve the FK's declared order even when the candidate key was declared
+// in another order. No pair may be taken from a different unique constraint.
+func matchesIncomingKey(mapping [][]any, keys [][]string) bool {
+	if len(mapping) == 0 || len(mapping) > duckDBIncomingColumnLimit {
+		return false
+	}
+	seen := make(map[string]bool, len(mapping))
+	for _, row := range mapping {
+		name, ok := row[4].(string)
+		if !ok || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	for _, key := range keys {
+		if len(key) != len(mapping) {
+			continue
+		}
+		complete := true
+		for _, name := range key {
+			complete = complete && seen[name]
+		}
+		if complete {
+			return true
+		}
+	}
+	return false
 }
 
 func duckDBIncomingScalar(nativeType string) bool {

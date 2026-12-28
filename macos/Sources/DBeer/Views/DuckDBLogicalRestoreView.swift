@@ -25,6 +25,13 @@ struct DuckDBLogicalRestoreView: View {
                         }
                     }
                 }
+                if let objects = review.objects {
+                    if objects.sequences > 0 { LabeledContent("Sequences", value: objects.sequences.formatted()) }
+                    if objects.enumTypes > 0 { LabeledContent("Enum types", value: objects.enumTypes.formatted()) }
+                    if objects.views > 0 { LabeledContent("Views", value: objects.views.formatted()) }
+                    if objects.defaults > 0 { LabeledContent("Column defaults", value: objects.defaults.formatted()) }
+                    if objects.generated > 0 { LabeledContent("Generated columns", value: objects.generated.formatted()) }
+                }
                 Text("DBeer verifies the table data and restores it into a new DuckDB file.")
                     .foregroundStyle(.secondary)
             case .applying(let destination):

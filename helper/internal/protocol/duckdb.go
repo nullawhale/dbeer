@@ -9,22 +9,36 @@ import (
 )
 
 const (
-	DuckDBReadOnlyCapability      = "duckdbReadOnlyV1"
-	DuckDBCatalogCapability       = "duckdbCatalogV1"
-	DuckDBBrowseCapability        = "duckdbBrowseV1"
-	DuckDBCreateCapability        = "duckdbCreateV1"
-	DuckDBReviewedWriteCapability = "duckdbReviewedWriteV1"
-	DuckDBReviewedRowsCapability  = "duckdbReviewedRowsV1"
+	DuckDBReadOnlyCapability           = "duckdbReadOnlyV1"
+	DuckDBCatalogCapability            = "duckdbCatalogV1"
+	DuckDBBrowseCapability             = "duckdbBrowseV1"
+	DuckDBCreateCapability             = "duckdbCreateV1"
+	DuckDBReviewedWriteCapability      = "duckdbReviewedWriteV1"
+	DuckDBReviewedRowsCapability       = "duckdbReviewedRowsV1"
+	DuckDBReviewedTypedRowsCapability  = "duckdbReviewedTypedRowsV1"
+	DuckDBReviewedTableRowsCapability  = "duckdbReviewedTableRowsV1"
+	DuckDBReviewedScalarRowsCapability = "duckdbReviewedScalarRowsV1"
+	DuckDBReviewedForeignKeyCapability = "duckdbReviewedForeignKeyV1"
 )
 
 const DuckDBAgentFileIdentityCapability = "duckdbAgentFileIdentityV1"
 const DuckDBExplainCapability = "duckdbExplainV1"
 const DuckDBRawExplainFormatsCapability = "duckdbExplainRawFormatsV1"
+const DuckDBAdditionalRawExplainFormatsCapability = "duckdbExplainAdditionalRawFormatsV1"
 const DuckDBWorkingCopyExplainCapability = "duckdbWorkingCopyExplainV1"
 const DuckDBWorkingCopyExplainCTECapability = "duckdbWorkingCopyExplainCTEV1"
+const DuckDBWorkingCopyDMLCapability = "duckdbWorkingCopyDMLV2"
 const DuckDBStructureCreateCapability = "duckdbStructureCreateV1"
+const DuckDBColumnDefinitionsCapability = "duckdbColumnDefinitionsV1"
+const DuckDBTypedStructureCreateCapability = "duckdbTypedStructureCreateV1"
 const DuckDBAtomicCreateMigrationCapability = "duckdbAtomicCreateMigrationV1"
+const DuckDBAtomicCreateGroupCapability = "duckdbAtomicCreateGroupV1"
+const DuckDBAtomicCreateAppendCapability = "duckdbAtomicCreateAppendV1"
+const DuckDBAtomicCreateAppendGroupCapability = "duckdbAtomicCreateAppendGroupV1"
+const DuckDBAtomicMigrationAfterCapability = "duckdbAtomicMigrationAfterV1"
+const DuckDBAtomicMigrationColumnsCapability = "duckdbAtomicMigrationColumnsV1"
 const DuckDBAtomicCreateMigrationPurpose = "duckdbAtomicCreateMigration"
+const DuckDBARTExpressionCapability = "duckdbARTExpressionV1"
 const DuckDBARTIndexCreateCapability = "duckdbARTIndexCreateV1"
 const DuckDBARTIndexPurpose = "duckdbARTIndex"
 const DuckDBARTIndexDropCapability = "duckdbARTIndexDropV1"
@@ -33,10 +47,24 @@ const DuckDBPayloadWidenCapability = "duckdbPayloadWidenV1"
 const DuckDBPayloadWidenPurpose = "duckdbPayloadWiden"
 const DuckDBColumnAppendCapability = "duckdbColumnAppendV1"
 const DuckDBColumnAppendPurpose = "duckdbColumnAppend"
+const DuckDBColumnRenameCapability = "duckdbColumnRenameV1"
+const DuckDBColumnRenamePurpose = "duckdbColumnRename"
+const DuckDBReconstructionCapability = "duckdbReconstructionV1"
+const DuckDBReconstructionMetadataCapability = "duckdbReconstructionMetadataV1"
+const DuckDBTableActionsCapability = "duckdbTableActionsV1"
+const DuckDBTableActionsPurpose = "duckdbTableActions"
+const DuckDBEnumCreateCapability = "duckdbEnumCreateV1"
+const DuckDBEnumCreatePurpose = "duckdbEnumCreate"
+const DuckDBSequenceCreateCapability = "duckdbSequenceCreateV1"
+const DuckDBSequenceCreatePurpose = "duckdbSequenceCreate"
+const DuckDBReconstructionPurpose = "duckdbReconstruction"
 const DuckDBRunToFileCapability = "duckdbRunToFileV1"
 const DuckDBParquetRunToFileCapability = "duckdbParquetRunToFileV1"
 const DuckDBBrowseFiltersCapability = "duckdbBrowseFiltersV1"
 const DuckDBBrowseSortCapability = "duckdbBrowseSortV1"
+const DuckDBExactBrowseCapability = "duckdbExactBrowseV1"
+const DuckDBBrowseCursorCapability = "duckdbBrowseCursorV1"
+const DuckDBProfileRepresentationsCapability = "duckdbProfileRepresentationsV1"
 const DuckDBFreshSampleCapability = "duckdbFreshSampleV1"
 const DuckDBFreshSampleCatalogKind = "duckdbProfileSample"
 const DuckDBFreshSampleMaxRows = 1000
@@ -60,14 +88,28 @@ func (c Command) ValidDuckDBProfileSample() bool {
 }
 
 const DuckDBIncomingRelationsCapability = "duckdbIncomingRelationsV1"
+const DuckDBJoinCompletionCapability = "duckdbJoinCompletionV1"
 const DuckDBIncomingRelationsCatalogKind = "duckdbIncomingRelations"
+const DuckDBExactIncomingCatalogKind = "duckdbExactIncomingRelations"
+const DuckDBExactIncomingCapability = "duckdbExactIncomingRelationsV1"
+
+func IsDuckDBIncomingCatalog(kind string) bool {
+	return kind == DuckDBIncomingRelationsCatalogKind || kind == DuckDBExactIncomingCatalogKind
+}
 
 func (c Command) ValidDuckDBIncomingRelations() bool {
-	return c.Type == "catalog" && c.Catalog != nil && c.Catalog.Kind == DuckDBIncomingRelationsCatalogKind && c.Catalog.Valid() &&
+	return c.Type == "catalog" && c.Catalog != nil && IsDuckDBIncomingCatalog(c.Catalog.Kind) && c.Catalog.Valid() &&
 		ValidID(c.SessionID) && ValidID(c.QueryID) && c.QueryID != c.Catalog.DuckDBIncomingSourceQueryID &&
 		c.ResultValues == "" && !c.Stream && c.SQL == "" && c.Parameters == nil && c.Export == nil
 }
 
+func (c Command) ValidDuckDBCompletion() bool {
+	return c.Type == "catalog" && c.Catalog != nil && c.Catalog.Kind == "completion" && c.Catalog.Valid() &&
+		c.Catalog.Schema == "" && c.Catalog.Page == 0 && c.Catalog.Cursor == "" &&
+		ValidID(c.SessionID) && ValidID(c.QueryID) && c.ResultValues == "" && c.SQL == "" && c.Parameters == nil && c.Export == nil
+}
+
+const DuckDBManagedStorageInfoCapability = "duckdbManagedStorageInfoV1"
 const DuckDBStorageInfoCapability = "duckdbStorageInfoV1"
 const DuckDBStorageInfoCatalogKind = "duckdbStorageInfo"
 const DuckDBStorageInfoLimit = 200

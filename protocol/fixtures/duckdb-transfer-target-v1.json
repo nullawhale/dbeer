@@ -1,6 +1,51 @@
 {
   "version": 6,
   "capability": "duckdbTransferTargetV1",
+  "booleanCapability": "duckdbTransferBooleanTargetV1",
+  "appendCapability": "duckdbTransferAppendV1",
+  "appendPreview": {
+    "type": "transfer.preview",
+    "requestId": "append-csv-preview",
+    "transfer": {
+      "mode": "csv",
+      "duckDBAppend": true,
+      "targetDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "policy": {"environment": "development", "readOnly": false},
+          "duckdb": {"path": "/fixtures/destination.duckdb", "reviewedWrites": true}
+        },
+        "schema": "main",
+        "table": "ledger"
+      },
+      "headers": ["amount", "id"],
+      "rows": [[{"kind": "text", "value": "12345678901234567890123456789.012345678"}, {"kind": "text", "value": "42"}]],
+      "columns": [
+        {"sourceIndex": 1, "name": "id", "type": "integer", "nullable": false},
+        {"sourceIndex": 0, "name": "amount", "type": "decimal", "precision": 38, "scale": 9, "nullable": true}
+      ]
+    }
+  },
+  "appendTarget": {
+    "catalog": "destination",
+    "table": "ledger",
+    "columns": [
+      {"sourceIndex": 0, "name": "id", "type": "integer", "nullable": false},
+      {"sourceIndex": 1, "name": "amount", "type": "decimal", "precision": 38, "scale": 9, "nullable": true}
+    ],
+    "nativeTypes": ["INTEGER", "DECIMAL(38,9)"],
+    "primaryKey": [0],
+    "rows": 1,
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "booleanColumn": {"sourceIndex": 0, "name": "active", "type": "boolean", "nullable": true},
   "preview": {
     "type": "transfer.preview",
     "requestId": "managed-csv-preview",

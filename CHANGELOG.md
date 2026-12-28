@@ -2,16 +2,87 @@
 
 ## Unreleased
 
+- Create a DuckDB table and its sequence together. Review a table rename
+  or removal separately. Preserve eligible named view projections across
+  rebuilds and reject changes to the columns those views use.
+- Bind exact small integers, zoned timestamps, times with offsets and
+  intervals on read-only DuckDB tabs. Retain the scalar type of nested
+  decimals and NULL values.
+- Test an ART index on a private copy and compare the scans before
+  preparing a new reviewed draft. Inspect managed storage and explicitly
+  checkpoint pending WAL data.
+- Transfer wide unsigned integers and additional temporal types with
+  explicit mappings and recheck all staged rows before a DuckDB write.
+
+- Use exact DuckDB integers through 128 bits, UUID, date, time and timestamp
+  values in supported grid edits, filters, comparisons and table definitions.
+- Review default values, virtual columns and ordered composite foreign keys.
+  Find a related row by its key or a text label on the original connection
+  and stage every mapped key.
+- Preserve comments, supported defaults, generated values and ART indexes
+  when rebuilding eligible DuckDB tables. Validate potential loss and key
+  violations in a separate read before applying the rebuild.
+- Explore DuckDB operator times, intermediate rows, scanned rows and
+  estimated cardinality in Flame view.
+- Review up to 32 target changes after a complete comparison of two eligible
+  DuckDB tables. Recheck both files before the target transaction.
+- Import Parquet and append eligible CSV, Parquet or server rows to an existing
+  DuckDB table. Export additional scalar types with Run to File.
+- Review a local checkpoint, inspect memory and storage counters and observe
+  ER schema changes on an ordinary read-only file.
+- Recheck current table definitions from a saved structure or migration
+  report without replaying the original operation.
+- Compare typed schema bundles, preview eligible CREATE steps and preserve
+  sequence, ENUM, view, generated column and default metadata in supported
+  logical backups.
+- Review composite and computed ART indexes on eligible scalar tables.
+- Continue eligible table pages from the last exact key, search inclusive
+  ranges and text prefixes, and use same-file JOIN completion.
 - Estimate or analyze an eligible DuckDB INSERT, UPDATE or DELETE on a
   reviewed private working copy. Keep the original connection read-only.
 - Review a single DuckDB INSERT CTE with an exact RETURNING result on a
   private working copy.
-- Capture native DuckDB Text and DOT plans through explicit read-only
-  Explain and Analyze actions.
+- Capture native DuckDB Text, DOT, HTML, Mermaid and YAML plans through explicit
+  read-only Explain and Analyze actions.
 - Inspect the latest eligible DuckDB Estimate for a read-only ART index suggestion.
 - Inspect bounded row-group and segment storage for persistent DuckDB tables.
-- Append one nullable BIGINT column through reviewed DuckDB structure editing.
+- Append one nullable scalar column through reviewed DuckDB structure editing,
+  including from an eligible bound ER table card.
+- Refuse reviewed DuckDB grid changes on tables with triggers and logical
+  backups of databases with triggers.
 - Open a reviewed DuckDB Create Table draft from a bound ER diagram.
+- Create DuckDB tables with up to sixteen columns, independent NOT NULL
+  requirements, an optional primary key, unique keys and ordered foreign keys.
+- Save and reopen typed structure drafts after checking the selected DuckDB
+  file and reloading the table. A saved draft grants no permission to write.
+- Retain DuckDB file locks when another helper operation closes an unrelated
+  descriptor for the same file, and serialize reviewed writes per file.
+- Review two to eight DuckDB statements in an atomic migration. Append
+  several columns to one table and reference a new table by selecting
+  its CREATE entry as an explicit prerequisite.
+- Apply reviewed DuckDB row edits with exact scalar values, including BLOB,
+  DECIMAL and VARCHAR with embedded NUL. Use ordered composite primary keys
+  and tables that contain only key columns.
+- Review renaming a nullable BIGINT payload column from the catalog or ER.
+- Rebuild eligible DuckDB tables from the catalog or ER, optionally changing
+  column order. Verify exact rows and the replacement table in one transaction.
+- Add, replace or remove a primary, unique or foreign key while retaining
+  the other constraints. Rebuild keyless tables with exact duplicate counts.
+- Group DuckDB column renames, additions, removals and nullability changes.
+  Fill a required column with a constant or copy a column of the same type
+  with a fallback for NULL.
+- Convert a non-key DuckDB column between INTEGER, BIGINT and DECIMAL with
+  explicit rounding risk review and transactional overflow protection.
+- Export and compare same-schema DuckDB foreign keys, column-based ART indexes,
+  UUID, BIT, floating-point, interval and temporal types in Git bundles.
+- Compare DuckDB table data using complete scalar or composite primary keys.
+- Export and restore DuckDB logical backups with or without a primary key.
+  Preserve duplicate rows, unique keys, acyclic foreign keys, column-based
+  ART indexes, comments, UUIDs, temporal values and signed or unsigned integers.
+- Transfer DuckDB Boolean values and smaller signed integers to supported
+  servers. Map Boolean values when importing a new DuckDB table.
+- Bind DuckDB BLOB parameters and preserve matching ENUM dictionaries in
+  nested read-only results.
 - Profile one scalar column from a fresh bounded read-only DuckDB snapshot
   on the original table connection.
 
@@ -25,7 +96,8 @@
 
 - Find exact values and literal text in selected DuckDB tables on a dedicated
   read-only connection. Report up to 200 matching rows per column and open
-  an eligible exact BIGINT primary-key match in a read-only tab.
+  a single exact signed integer, DECIMAL, VARCHAR, BLOB or UUID primary-key
+  match in a read-only tab.
 
 - Open existing DuckDB files in read-only profiles on Apple Silicon. SQL tabs
   use independent connections to the selected file and retain exact values
@@ -87,8 +159,8 @@
   check the original table and its rows after commit.
 - Review a nullable DuckDB BIGINT conversion to DECIMAL(38,0) and verify
   the original table and exact values after commit.
-- Bind typed parameters for DuckDB reads and review the exact bound query for
-  Explain Analyze on its original connection.
+- Bind typed parameters, including UUID, for DuckDB reads and review the exact
+  bound query for Explain Analyze on its original connection.
 - Browse native DuckDB secondary-index definitions on stored tables.
 
 - Review creating and resizing default MariaDB KEY partitions on an eligible

@@ -258,7 +258,7 @@ struct AppCommandInvocation {
         }
         if let raw = command.duckDBRawExplain {
             guard let fragment, !document.queryResultSelectionLocked else { return false }
-            return workspace.canExplainDuckDBRaw(document, fragment: fragment, mode: raw.mode)
+            return workspace.canExplainDuckDBRaw(document, fragment: fragment, mode: raw.mode, format: raw.format)
         }
         return fragment.map { !$0.sourceSQL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
     }

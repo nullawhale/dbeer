@@ -53,22 +53,32 @@ func ParseDuckDBParquetPreviewWorkerRequest(frame []byte) (DuckDBParquetPreviewW
 		json.Unmarshal(fields["protocolVersion"], &command.ProtocolVersion) != nil || command.ProtocolVersion != Version {
 		return command, failure
 	}
-	path, valid := changesObject(fields["duckdbParquetPreview"], "path|fileIdentity", "path", "fileIdentity")
-	if !valid || len(path) != 2 || !stringField(path, "path", &command.Preview.Path) {
-		return command, failure
-	}
-	if fields, valid := changesObject(path["fileIdentity"], "device|inode", "device", "inode"); !valid || len(fields) != 2 {
-		return command, failure
-	}
-	identity, valid := parseDuckDBAgentFileIdentity(path["fileIdentity"])
+	selection, valid := ParseDuckDBParquetSelection(fields["duckdbParquetPreview"])
 	if !valid {
 		return command, failure
 	}
-	command.Preview.FileIdentity = *identity
-	if !command.Preview.Valid() {
-		return command, failure
-	}
+	command.Preview = selection
 	return command, nil
+}
+
+func ParseDuckDBParquetSelection(raw json.RawMessage) (DuckDBParquetPreviewRequest, bool) {
+	var selection DuckDBParquetPreviewRequest
+	if len(raw) >= DuckDBParquetPreviewRequestBytes || !utf8.Valid(raw) || !JSONUnicodeValid(raw) || !uniqueObjectKeys(raw) {
+		return selection, false
+	}
+	path, valid := changesObject(raw, "path|fileIdentity", "path", "fileIdentity")
+	if !valid || len(path) != 2 || !stringField(path, "path", &selection.Path) {
+		return selection, false
+	}
+	if fields, valid := changesObject(path["fileIdentity"], "device|inode", "device", "inode"); !valid || len(fields) != 2 {
+		return selection, false
+	}
+	identity, valid := parseDuckDBAgentFileIdentity(path["fileIdentity"])
+	if !valid {
+		return selection, false
+	}
+	selection.FileIdentity = *identity
+	return selection, selection.Valid()
 }
 
 type DuckDBParquetPreviewResult struct {

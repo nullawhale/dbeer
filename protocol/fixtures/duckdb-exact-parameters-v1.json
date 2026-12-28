@@ -1,0 +1,40 @@
+{
+  "execute": {
+    "type": "execute",
+    "requestId": "exact-parameters",
+    "sessionId": "sql-session",
+    "queryId": "query",
+    "sql": "SELECT :i8, :i16, :i32, :i64, :i128, :positive, :u128, :clock, :ticks, :seconds, :millis, :nanos, :minimum, :missing, :unknown, :i8",
+    "parameters": [
+      {"name": "i8", "type": "utinyint", "value": "255"},
+      {"name": "i16", "type": "usmallint", "value": "65535"},
+      {"name": "i32", "type": "uinteger", "value": "4294967295"},
+      {"name": "i64", "type": "ubigint", "value": "18446744073709551615"},
+      {"name": "i128", "type": "hugeint", "value": "-170141183460469231731687303715884105728"},
+      {"name": "positive", "type": "hugeint", "value": "170141183460469231731687303715884105727"},
+      {"name": "u128", "type": "uhugeint", "value": "340282366920938463463374607431768211455"},
+      {"name": "clock", "type": "time", "value": "23:59:59.999999"},
+      {"name": "ticks", "type": "time_ns", "value": "00:00:00.000000001"},
+      {"name": "seconds", "type": "timestamp_s", "value": "0001-01-01 00:00:00"},
+      {"name": "millis", "type": "timestamp_ms", "value": "1969-12-31 23:59:59.999"},
+      {"name": "nanos", "type": "timestamp_ns", "value": "2262-04-11 23:47:16.854775806"},
+      {"name": "minimum", "type": "timestamp_ns", "value": "1677-09-21 00:12:43.145224194"},
+      {"name": "missing", "type": "uhugeint", "value": null},
+      {"name": "unknown", "type": "timestamp_ns", "value": null}
+    ]
+  },
+  "preparedSQL": "SELECT CAST($1 AS UTINYINT), CAST($2 AS USMALLINT), CAST($3 AS UINTEGER), CAST($4 AS UBIGINT), CAST($5 AS HUGEINT), CAST($6 AS HUGEINT), CAST($7 AS UHUGEINT), CAST($8 AS TIME), CAST($9 AS TIME_NS), CAST($10 AS TIMESTAMP_S), CAST($11 AS TIMESTAMP_MS), CAST($12 AS TIMESTAMP_NS), CAST($13 AS TIMESTAMP_NS), CAST($14 AS UHUGEINT), CAST($15 AS TIMESTAMP_NS), CAST($1 AS UTINYINT)",
+  "invalidValues": {
+    "utinyint": ["256", "-1", "+1", "00"],
+    "usmallint": ["65536"],
+    "uinteger": ["4294967296"],
+    "ubigint": ["18446744073709551616"],
+    "hugeint": ["170141183460469231731687303715884105728", "-170141183460469231731687303715884105729", "-0"],
+    "uhugeint": ["340282366920938463463374607431768211456", "1.0", "1e4", "-1"],
+    "time": ["24:00:00", "03:04:05.0000001"],
+    "time_ns": ["12:34:56.1234567890", "12:34:56Z"],
+    "timestamp_s": ["2000-01-01 12:34:56.1", "1900-02-29 12:34:56"],
+    "timestamp_ms": ["2000-01-01 00:00:00.0001"],
+    "timestamp_ns": ["1677-09-21 00:12:43.145224193", "2262-04-11 23:47:16.854775807", "2023-02-29 00:00:00", "2000-01-01 00:00:00+00"]
+  }
+}

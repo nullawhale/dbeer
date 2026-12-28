@@ -13,6 +13,7 @@ import (
 
 	"dbeer/helper/internal/adapter"
 	"dbeer/helper/internal/protocol"
+	"dbeer/helper/internal/queryparams"
 	"dbeer/helper/internal/safety"
 	db "github.com/duckdb/duckdb-go-bindings"
 	"golang.org/x/sys/unix"
@@ -32,16 +33,20 @@ func (s *Session) prepareWorkingCopyExplain(request protocol.ExplainRequest) (ad
 	if !s.SupportsDuckDBWorkingCopyExplain() || !s.sameFile() || !request.Valid() {
 		return adapter.PreparedExplain{}, errors.New("Working-copy Explain requires the original idle read-only DuckDB owner.")
 	}
-	_, statement, ok := safety.DuckDBWorkingCopyDML(request.SQL)
+	bound, err := queryparams.Bind("duckdb", request.SQL, request.Parameters)
+	if err != nil || request.Parameters != nil && len(bound.Parameters) == 0 {
+		return adapter.PreparedExplain{}, errors.New("Check the named parameters for this working-copy statement.")
+	}
+	_, statement, ok := safety.DuckDBWorkingCopyDML(bound.AssessmentSQL)
 	if !ok {
-		return adapter.PreparedExplain{}, errors.New("Working-copy Explain requires direct parameterless DML or one INSERT VALUES RETURNING * CTE selected by name.")
+		return adapter.PreparedExplain{}, errors.New("Working-copy Explain requires direct DML or one supported RETURNING * CTE selected by name.")
 	}
 	prefix := "EXPLAIN (FORMAT JSON)\n"
 	if request.Mode == "analyze" {
 		prefix = "EXPLAIN (ANALYZE, FORMAT JSON)\n"
 	}
-	return adapter.PreparedExplain{Request: request, Prefix: prefix, Preview: protocol.ExplainPreview{
-		DuckDBWorkingCopy: statement, SQL: prefix + request.SQL, Mode: request.Mode, Support: s.ExplainSupport(), Format: "json",
+	return adapter.PreparedExplain{Request: request, Prefix: prefix, Bound: bound, Preview: protocol.ExplainPreview{
+		DuckDBWorkingCopy: statement, SQL: prefix + bound.SQL, Mode: request.Mode, Support: s.ExplainSupport(), Format: "json",
 	}}, nil
 }
 
@@ -57,12 +62,12 @@ func (s *Session) executeWorkingCopyExplain(ctx context.Context, command protoco
 	err := s.withExplainWorkingCopy(ctx, func(conn db.Connection, verify func() error) error {
 		var err error
 		stop := interruptRawRead(ctx, conn)
-		admitted := workingCopyNativeDML(conn, prepared.Request.SQL, prepared.Preview.DuckDBWorkingCopy)
+		admitted := workingCopyNativeDML(conn, prepared.Bound.SQL, prepared.Preview.DuckDBWorkingCopy, prepared.Bound.Parameters)
 		stop()
 		if !admitted || ctx.Err() != nil {
 			return errRawAdmission
 		}
-		captured, receipt, err = collectDuckDBExplain(ctx, conn, prepared.Preview.SQL, prepared.Request.Mode, nil, verify)
+		captured, receipt, err = collectDuckDBExplain(ctx, conn, prepared.Preview.SQL, prepared.Request.Mode, prepared.Bound.Parameters, verify)
 		return err
 	})
 	if errors.Is(err, errBackupSourceChanged) || !s.sameFile() {
@@ -87,7 +92,7 @@ func (s *Session) executeWorkingCopyExplain(ctx context.Context, command protoco
 	return result
 }
 
-func workingCopyNativeDML(conn db.Connection, sql, statement string) bool {
+func workingCopyNativeDML(conn db.Connection, sql, statement string, parameters []protocol.QueryParameter) bool {
 	var kind db.StatementType
 	switch statement {
 	case "insert":
@@ -96,8 +101,8 @@ func workingCopyNativeDML(conn db.Connection, sql, statement string) bool {
 		kind = db.StatementTypeUpdate
 	case "delete":
 		kind = db.StatementTypeDelete
-	case "insertCTE":
-		// The previously checked CTE has one INSERT body and a closed SELECT
+	case "insertCTE", "updateCTE", "deleteCTE":
+		// The previously checked CTE has one DML body and a closed SELECT
 		// consumer. DuckDB exposes only the outer prepared statement type.
 		kind = db.StatementTypeSelect
 	default:
@@ -109,7 +114,7 @@ func workingCopyNativeDML(conn db.Connection, sql, statement string) bool {
 	defer db.DestroyPrepare(&prepared)
 	return db.ExtractStatements(conn, sql, &extracted) == 1 &&
 		db.PrepareExtractedStatement(conn, extracted, 0, &prepared) == db.StateSuccess &&
-		db.PreparedStatementType(prepared) == kind && db.NParams(prepared) == 0
+		db.PreparedStatementType(prepared) == kind && bindTypedParameters(prepared, parameters)
 }
 
 func (s *Session) withExplainWorkingCopy(ctx context.Context, run func(db.Connection, func() error) error) (err error) {

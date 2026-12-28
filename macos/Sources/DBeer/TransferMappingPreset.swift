@@ -55,7 +55,7 @@ struct TransferMappingPreset: Codable, Identifiable, Equatable, Sendable {
               let type = column.type, let nullable = column.nullable else { return false }
         let mapped = DataTransferColumn(sourceIndex: column.sourceIndex, name: name, type: type,
             nullable: nullable, precision: column.precision, scale: column.scale)
-        return mapped.valid && (!engine.usesMySQLSyntax || type != "decimal" ||
+        return DataTransferColumn.types.contains(type) && mapped.valid && (!engine.usesMySQLSyntax || type != "decimal" ||
             (column.precision ?? 0) <= 65 && (column.scale ?? 0) <= (engine == .mariadb ? 38 : 30))
     }
     private static func fieldValid(_ value: String) -> Bool { value.utf8.count <= 1_024 && !value.contains("\0") }

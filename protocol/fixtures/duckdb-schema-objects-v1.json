@@ -1,0 +1,183 @@
+{
+  "version": 6,
+  "capability": "duckdbSchemaObjectsV1",
+  "bundleVersion": 3,
+  "commands": [
+    {
+      "type": "schema.start",
+      "requestId": "duckdb-schema-start",
+      "schemaComparison": {
+        "source": {
+          "connection": {
+            "engine": "duckdb",
+            "host": "",
+            "port": 0,
+            "database": "",
+            "user": "",
+            "password": "",
+            "sslMode": "disable",
+            "policy": {
+              "environment": "unspecified",
+              "readOnly": true
+            },
+            "duckdb": {
+              "path": "/fixtures/source.duckdb"
+            }
+          }
+        },
+        "target": {
+          "connection": {
+            "engine": "duckdb",
+            "host": "",
+            "port": 0,
+            "database": "",
+            "user": "",
+            "password": "",
+            "sslMode": "disable",
+            "policy": {
+              "environment": "unspecified",
+              "readOnly": true
+            },
+            "duckdb": {
+              "path": "/fixtures/target.duckdb"
+            }
+          }
+        },
+        "mappings": {
+          "schemas": [
+            {
+              "source": "main",
+              "target": "main"
+            }
+          ],
+          "tables": [],
+          "types": []
+        },
+        "duckDBObjects": true
+      }
+    },
+    {
+      "type": "schema.bundle.start",
+      "requestId": "duckdb-object-bundle",
+      "schemaComparison": {
+        "source": {
+          "connection": {
+            "engine": "duckdb",
+            "host": "",
+            "port": 0,
+            "database": "",
+            "user": "",
+            "password": "",
+            "sslMode": "disable",
+            "policy": {
+              "environment": "unspecified",
+              "readOnly": true
+            },
+            "duckdb": {
+              "path": "/fixtures/source.duckdb"
+            }
+          }
+        },
+        "schemas": [
+          "main"
+        ],
+        "duckDBObjects": true
+      }
+    }
+  ],
+  "editedBundleCapability": "duckdbSchemaEditedBundleV1",
+  "editedComparison": {
+    "type": "schema.start",
+    "requestId": "duckdb-edited-v3",
+    "schemaComparison": {
+      "source": {
+        "bundle": {
+          "path": "/fixtures/edited",
+          "engine": "duckdb",
+          "allowSQLChanges": true,
+          "duckDBObjects": true,
+          "manifestSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "contentSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      },
+      "target": {
+        "connection": {
+          "engine": "duckdb",
+          "host": "",
+          "port": 0,
+          "database": "",
+          "user": "",
+          "password": "",
+          "sslMode": "disable",
+          "policy": {
+            "environment": "unspecified",
+            "readOnly": true
+          },
+          "duckdb": {
+            "path": "/fixtures/target.duckdb"
+          }
+        }
+      },
+      "mappings": {
+        "schemas": [
+          {
+            "source": "main",
+            "target": "main"
+          }
+        ],
+        "tables": [],
+        "types": []
+      },
+      "duckDBObjects": true
+    }
+  },
+  "index": {
+    "name": "lookup",
+    "index": {
+      "table": "facts",
+      "keys": {
+        "name": "lookup",
+        "columns": [
+          "label",
+          "qty"
+        ],
+        "unique": false,
+        "supported": false,
+        "definition": {
+          "method": "ART",
+          "terms": [
+            {
+              "column": "label",
+              "options": [
+                {
+                  "name": "duckDBFunction",
+                  "value": "lower"
+                }
+              ]
+            },
+            {
+              "column": "qty"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "indexSQL": "CREATE INDEX \"lookup\" ON \"main\".\"facts\" ((system.main.lower(\"label\")), \"qty\");",
+  "commentedTable": {
+    "name": "facts",
+    "comment": "O'Brien",
+    "table": {
+      "draft": {
+        "columns": [
+          {"name": "label", "type": {"kind": "text"}, "nullable": true, "default": {"kind": "none"}},
+          {"name": "qty", "type": {"kind": "integer"}, "nullable": true, "default": {"kind": "none"}}
+        ],
+        "authoringVersion": 2
+      },
+      "columns": [],
+      "columnComments": ["", null]
+    }
+  },
+  "commentedSQL": "CREATE TABLE \"main\".\"facts\" (\"label\" VARCHAR, \"qty\" INTEGER);\nCOMMENT ON COLUMN main.\"facts\".\"label\" IS '';\nCOMMENT ON TABLE main.\"facts\" IS 'O''Brien';"
+}

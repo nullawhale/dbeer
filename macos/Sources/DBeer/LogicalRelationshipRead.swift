@@ -15,6 +15,7 @@ final class LogicalRelationshipRead: ObservableObject {
     @Published private(set) var cancelled = false
     var pending: (session: String, request: CatalogMetadataRequest)?
     weak var targetDocument: SQLDocument?
+    weak var linkedRuntime: WorkspaceModel?
     private var stopping: Task<Void, Never>?
     var stopHandler: (@MainActor () async -> Void)?
     func stop() async {

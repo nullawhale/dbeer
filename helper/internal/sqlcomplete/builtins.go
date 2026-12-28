@@ -114,6 +114,9 @@ func builtinSignatures(name, engine string) []FunctionSignature {
 	if values := common[name]; len(values) > 0 {
 		return values
 	}
+	if engine == "duckdb" {
+		return nil
+	}
 	if engine == "mysql" || engine == "mariadb" {
 		values := map[string][]FunctionSignature{
 			"SUM":          {sig("DECIMAL / DOUBLE", p("value", "numeric"))},

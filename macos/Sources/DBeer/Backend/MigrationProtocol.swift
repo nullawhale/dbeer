@@ -5,13 +5,13 @@ let structureMigrationsCapability = "tableStructureMigrationsV1"
 
 private struct MigrationCodingKey: CodingKey { var stringValue: String; var intValue: Int? { nil }; init?(stringValue: String) { self.stringValue = stringValue }; init?(intValue: Int) { return nil } }
 
-private func migrationKeys<K: CodingKey>(_ decoder: any Decoder, _ type: K.Type, allowed: Set<String>) throws -> KeyedDecodingContainer<K> {
+func migrationKeys<K: CodingKey>(_ decoder: any Decoder, _ type: K.Type, allowed: Set<String>) throws -> KeyedDecodingContainer<K> {
     let all = try decoder.container(keyedBy: MigrationCodingKey.self)
     guard Set(all.allKeys.map(\.stringValue)).isSubset(of: allowed) else { throw BackendTransportError(.invalidMessage) }
     for key in all.allKeys { if try all.decodeNil(forKey: key) { throw BackendTransportError(.invalidMessage) } }
     return try decoder.container(keyedBy: type)
 }
-private func migrationID(_ value: String) -> Bool {
+func migrationID(_ value: String) -> Bool {
     !value.isEmpty && value.utf8.count <= 128 && value.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }
 }
 private func migrationText(_ value: String, limit: Int = 4096) -> Bool { !value.isEmpty && value.utf8.count <= limit && !value.contains("\0") }
@@ -22,15 +22,17 @@ struct StructureMigrationObject: Codable, Equatable, Sendable {
     var `target`: StructureTarget
     var `draft`: StructureDraft
     var `after`: [String]
+    var duckDBAppendColumns: [StructureColumn]? = nil
 }
 extension StructureMigrationObject {
-    private enum CodingKeys: String, CodingKey { case `id`, `target`, `draft`, `after` }
+    private enum CodingKeys: String, CodingKey { case `id`, `target`, `draft`, `after`, duckDBAppendColumns }
     init(from decoder: any Decoder) throws {
-        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["id", "target", "draft", "after"])
+        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["id", "target", "draft", "after", "duckDBAppendColumns"])
         self.`id` = try c.decode(String.self, forKey: .`id`)
         self.`target` = try c.decode(StructureTarget.self, forKey: .`target`)
         self.`draft` = try c.decode(StructureDraft.self, forKey: .`draft`)
         self.`after` = try c.decode([String].self, forKey: .`after`)
+        duckDBAppendColumns = try c.decodeIfPresent([StructureColumn].self, forKey: .duckDBAppendColumns)
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
@@ -74,13 +76,15 @@ extension StructureMigrationDraft {
 struct StructureMigrationRequest: Codable, Equatable, Sendable {
     var `draft`: StructureMigrationDraft? = nil
     var `apply`: StructureApply? = nil
+    var duckDBInspection: DuckDBInspection? = nil
 }
 extension StructureMigrationRequest {
-    private enum CodingKeys: String, CodingKey { case `draft`, `apply` }
+    private enum CodingKeys: String, CodingKey { case `draft`, `apply`, duckDBInspection }
     init(from decoder: any Decoder) throws {
-        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["draft", "apply"])
+        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["draft", "apply", "duckDBInspection"])
         self.`draft` = try c.decodeIfPresent(StructureMigrationDraft.self, forKey: .`draft`)
         self.`apply` = try c.decodeIfPresent(StructureApply.self, forKey: .`apply`)
+        duckDBInspection = try c.decodeIfPresent(DuckDBInspection.self, forKey: .duckDBInspection)
     }
 }
 
@@ -147,6 +151,8 @@ struct StructureMigrationPlan: Codable, Equatable, Sendable {
     var `risks`: [String]
     var `destructive`: Bool
     var duckDBAtomicCreate: Bool? = nil
+    var duckDBAtomicCreateAppend: Bool? = nil
+    var isDuckDBAtomicMigration: Bool { duckDBAtomicCreate == true || duckDBAtomicCreateAppend == true }
 }
 
 enum MariaDBOrdinaryMigrationIntent: Equatable {
@@ -232,9 +238,9 @@ extension StructureMigrationDraft {
 }
 
 extension StructureMigrationPlan {
-    private enum CodingKeys: String, CodingKey { case `id`, `digest`, `engine`, `draft`, `baselines`, `steps`, `risks`, `destructive`, duckDBAtomicCreate }
+    private enum CodingKeys: String, CodingKey { case `id`, `digest`, `engine`, `draft`, `baselines`, `steps`, `risks`, `destructive`, duckDBAtomicCreate, duckDBAtomicCreateAppend }
     init(from decoder: any Decoder) throws {
-        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["id", "digest", "engine", "draft", "baselines", "steps", "risks", "destructive", "duckDBAtomicCreate"])
+        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["id", "digest", "engine", "draft", "baselines", "steps", "risks", "destructive", "duckDBAtomicCreate", "duckDBAtomicCreateAppend"])
         self.`id` = try c.decode(String.self, forKey: .`id`)
         self.`digest` = try c.decode(String.self, forKey: .`digest`)
         self.`engine` = try c.decode(String.self, forKey: .`engine`)
@@ -244,6 +250,7 @@ extension StructureMigrationPlan {
         self.`risks` = try c.decode([String].self, forKey: .`risks`)
         self.`destructive` = try c.decode(Bool.self, forKey: .`destructive`)
         duckDBAtomicCreate = try c.decodeIfPresent(Bool.self, forKey: .duckDBAtomicCreate)
+        if c.contains(.duckDBAtomicCreateAppend) { duckDBAtomicCreateAppend = try c.decode(Bool.self, forKey: .duckDBAtomicCreateAppend) }
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
@@ -292,17 +299,20 @@ struct StructureMigrationOutcome: Codable, Equatable, Sendable {
     var `steps`: [StructureMigrationStepOutcome]
     var `reconciliationRequired`: Bool
     var duckDBAtomicCreate: Bool? = nil
+    var duckDBAtomicCreateAppend: Bool? = nil
+    var isDuckDBAtomicMigration: Bool { duckDBAtomicCreate == true || duckDBAtomicCreateAppend == true }
 }
 extension StructureMigrationOutcome {
-    private enum CodingKeys: String, CodingKey { case `planId`, `executionId`, `state`, `steps`, `reconciliationRequired`, duckDBAtomicCreate }
+    private enum CodingKeys: String, CodingKey { case `planId`, `executionId`, `state`, `steps`, `reconciliationRequired`, duckDBAtomicCreate, duckDBAtomicCreateAppend }
     init(from decoder: any Decoder) throws {
-        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["planId", "executionId", "state", "steps", "reconciliationRequired", "duckDBAtomicCreate"])
+        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["planId", "executionId", "state", "steps", "reconciliationRequired", "duckDBAtomicCreate", "duckDBAtomicCreateAppend"])
         self.`planId` = try c.decode(String.self, forKey: .`planId`)
         self.`executionId` = try c.decode(String.self, forKey: .`executionId`)
         self.`state` = try c.decode(String.self, forKey: .`state`)
         self.`steps` = try c.decode([StructureMigrationStepOutcome].self, forKey: .`steps`)
         self.`reconciliationRequired` = try c.decode(Bool.self, forKey: .`reconciliationRequired`)
         duckDBAtomicCreate = try c.decodeIfPresent(Bool.self, forKey: .duckDBAtomicCreate)
+        if c.contains(.duckDBAtomicCreateAppend) { duckDBAtomicCreateAppend = try c.decode(Bool.self, forKey: .duckDBAtomicCreateAppend) }
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
@@ -329,23 +339,31 @@ struct StructureMigrationReply: Codable, Equatable, Sendable {
     var `outcome`: StructureMigrationOutcome? = nil
     var `observed`: [StructureBaseline]? = nil
     var `export`: StructureMigrationExport? = nil
+    var duckDBInspection: DuckDBInspectionResult? = nil
 }
 extension StructureMigrationReply {
-    private enum CodingKeys: String, CodingKey { case `plan`, `draft`, `outcome`, `observed`, `export` }
+    private enum CodingKeys: String, CodingKey { case `plan`, `draft`, `outcome`, `observed`, `export`, duckDBInspection }
     init(from decoder: any Decoder) throws {
-        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["plan", "draft", "outcome", "observed", "export"])
+        let c = try migrationKeys(decoder, CodingKeys.self, allowed: ["plan", "draft", "outcome", "observed", "export", "duckDBInspection"])
         self.`plan` = try c.decodeIfPresent(StructureMigrationPlan.self, forKey: .`plan`)
         self.`draft` = try c.decodeIfPresent(StructureMigrationDraft.self, forKey: .`draft`)
         self.`outcome` = try c.decodeIfPresent(StructureMigrationOutcome.self, forKey: .`outcome`)
         self.`observed` = try c.decodeIfPresent([StructureBaseline].self, forKey: .`observed`)
         self.`export` = try c.decodeIfPresent(StructureMigrationExport.self, forKey: .`export`)
+        duckDBInspection = try c.decodeIfPresent(DuckDBInspectionResult.self, forKey: .duckDBInspection)
         guard valid else { throw BackendTransportError(.invalidMessage) }
     }
 }
 
 
 extension StructureMigrationObject {
-    var valid: Bool { migrationID(id) && target.valid && target.reconcile == nil && draft.valid && !draft.mariaDBVarcharWiden && !draft.mariaDBVarcharNarrowing && !draft.mariaDBDecimalNarrowing && !draft.mariaDBMixedRebuild && !draft.mariaDBTimestampHistoryAppend && after.count <= 16 && after.allSatisfy(migrationID) && Set(after).count == after.count && !after.contains(id) }
+    var valid: Bool {
+        migrationID(id) && target.valid && target.reconcile == nil && draft.valid &&
+            !draft.mariaDBVarcharWiden && !draft.mariaDBVarcharNarrowing && !draft.mariaDBDecimalNarrowing &&
+            !draft.mariaDBMixedRebuild && !draft.mariaDBTimestampHistoryAppend && after.count <= 16 &&
+            after.allSatisfy(migrationID) && Set(after).count == after.count && !after.contains(id) &&
+            (duckDBAppendColumns == nil || DuckDBAtomicCreateMigrationAdmission.validAdditionalColumns(self))
+    }
 }
 extension StructureMigrationRepair {
     var valid: Bool {
@@ -355,6 +373,8 @@ extension StructureMigrationRepair {
     }
 }
 extension StructureMigrationDraft {
+    var hasDuckDBAppendColumns: Bool { objects.contains { $0.duckDBAppendColumns != nil } }
+    var duckDBStatementCount: Int { objects.reduce(objects.count) { $0 + ($1.duckDBAppendColumns?.count ?? 0) } }
     var valid: Bool {
         guard version == 1, !objects.isEmpty, objects.count <= 16, repairs.count <= 16, objects.allSatisfy(\.valid), repairs.allSatisfy(\.valid) else { return false }
         let ids = objects.map(\.id) + repairs.map(\.id)
@@ -367,6 +387,9 @@ extension StructureMigrationDraft {
 }
 extension StructureMigrationRequest {
     func valid(for type: String) -> Bool {
+        if let duckDBInspection {
+            return type == "structure.migration.reconcile" && draft == nil && apply == nil && duckDBInspection.valid
+        }
         switch type {
         case "structure.migration.preview": return draft?.valid == true && apply == nil
         case "structure.migration.apply", "structure.migration.export": return draft == nil && apply?.valid == true
@@ -434,7 +457,8 @@ extension StructureMigrationPlan {
 
     var valid: Bool {
         let admittedEngine = engine == "duckdb" ? DuckDBAtomicCreateMigrationAdmission.admitsPlan(self) :
-            duckDBAtomicCreate == nil && ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine)
+            duckDBAtomicCreate == nil && duckDBAtomicCreateAppend == nil && !draft.hasDuckDBAppendColumns &&
+                ["postgresql", "mysql", "mariadb", "sqlite"].contains(engine)
         guard migrationID(id), StructureBaseline.digest(digest), admittedEngine, draft.valid, !baselines.isEmpty, baselines.count <= 32, baselines.allSatisfy(\.valid), baselines.allSatisfy({ $0.engine == engine }), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count, risks.count <= 64, risks.allSatisfy({ migrationText($0) }) else { return false }
         guard (StructureTarget.intentBytes(self)?.count ?? Int.max) <= 6 * 1_048_576 else { return false }
         if engine == "mariadb" && draft.wantsMariaDBMigrationCreate {
@@ -496,7 +520,7 @@ extension StructureMigrationStepOutcome {
 extension StructureMigrationOutcome {
     var valid: Bool {
         guard migrationID(planId), migrationID(executionId), ["applying", "applied", "failed", "partiallyApplied", "outcomeUnknown", "cancelled"].contains(state), !steps.isEmpty, steps.count <= 96, steps.allSatisfy(\.valid), Set(steps.map(\.id)).count == steps.count else { return false }
-        if duckDBAtomicCreate != nil { return DuckDBAtomicCreateMigrationAdmission.admitsOutcome(self) }
+        if duckDBAtomicCreate != nil || duckDBAtomicCreateAppend != nil { return DuckDBAtomicCreateMigrationAdmission.admitsOutcome(self) }
         let lostAggregate = state == "outcomeUnknown" && steps.allSatisfy { $0.state == "outcomeUnknown" && $0.statements.allSatisfy { $0.state == "unknown" } }
         var stopped = false
         for step in steps {
@@ -518,7 +542,13 @@ extension StructureMigrationExport {
     var valid: Bool { version == 1 && draft.valid && migrationText(sql, limit: 1_114_112) && sql.hasPrefix("-- DBeer reviewed migration: MANUAL execution.") }
 }
 extension StructureMigrationReply {
-    var valid: Bool { (plan?.valid ?? true) && (draft?.valid ?? true) && (outcome?.valid ?? true) && (observed?.count ?? 0) <= 32 && (observed?.allSatisfy(\.valid) ?? true) && (self.export?.valid ?? true) }
+    var valid: Bool {
+        if let duckDBInspection {
+            return plan == nil && draft == nil && outcome == nil && observed == nil && self.export == nil &&
+                duckDBInspection.matches(duckDBInspection.request)
+        }
+        return (plan?.valid ?? true) && (draft?.valid ?? true) && (outcome?.valid ?? true) && (observed?.count ?? 0) <= 32 && (observed?.allSatisfy(\.valid) ?? true) && (self.export?.valid ?? true)
+    }
 }
 
 extension StructureMigrationDraft { static func == (a: Self, b: Self) -> Bool { StructureTarget.intentBytes(a) == StructureTarget.intentBytes(b) } }

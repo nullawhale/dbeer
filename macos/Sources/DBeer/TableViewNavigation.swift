@@ -99,7 +99,9 @@ struct TableForeignKey: Identifiable, Equatable, Sendable {
                 }
                 let column = sourceColumns[index]
                 if column.engine == .duckdb {
-                    guard DuckDBCatalogAdmission.filterOperators(for: column.nativeType).contains("eq"),
+                    guard DuckDBCatalogAdmission.filterOperators(for: column.nativeType, extended: true).contains("eq"),
+                          DuckDBSearchPredicates.kind(column.nativeType) == nil ||
+                            DuckDBSearchPredicates.canonical(text, as: column.nativeType) == text,
                           (value.kind == "binary") == (column.nativeType == "BLOB") else {
                         throw TableNavigationFailure("This DuckDB key type is outside the supported table filter scope.")
                     }

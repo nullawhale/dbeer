@@ -588,5 +588,321 @@
         ]
       }
     ]
+  },
+  "typed": {
+    "capability": "duckdbTypedStructureCreateV1",
+    "drafts": [
+      {
+        "columns": [
+          {
+            "name": "amount",
+            "type": {
+              "kind": "numeric",
+              "precision": 38,
+              "scale": 38
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "id",
+            "type": {
+              "kind": "bigint"
+            },
+            "nullable": false,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "active",
+            "type": {
+              "kind": "boolean"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ],
+        "keys": [
+          {
+            "action": "add",
+            "kind": "primary",
+            "name": "PRIMARY",
+            "columns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "columns": [
+          {
+            "name": "ID",
+            "type": {
+              "kind": "bigint"
+            },
+            "nullable": false,
+            "default": {
+              "kind": "none"
+            }
+          },
+          {
+            "name": "value",
+            "type": {
+              "kind": "blob"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ],
+        "keys": [
+          {
+            "action": "add",
+            "kind": "primary",
+            "name": "PRIMARY",
+            "columns": [
+              "ID"
+            ]
+          }
+        ]
+      }
+    ],
+    "sql": [
+      "CREATE TABLE \"native migration\".\"main\".\"New \"\"Records\" (\"amount\" DECIMAL(38,38), \"id\" BIGINT NOT NULL, \"active\" BOOLEAN, PRIMARY KEY (\"id\"));",
+      "CREATE TABLE \"native migration\".\"main\".\"Later Witness\" (\"ID\" BIGINT NOT NULL, \"value\" BLOB, PRIMARY KEY (\"ID\"));"
+    ],
+    "risk": "Create a persistent table in main with an ordered scalar primary key and nullable scalar columns without defaults."
+  },
+  "group": {
+    "capability": "duckdbAtomicCreateGroupV1",
+    "risk": "All tables are created in one DuckDB transaction. A failed CREATE rolls back the group before COMMIT.",
+    "additionalObjects": [
+      {
+        "id": "third",
+        "target": {
+          "schema": "main",
+          "table": "Extra facts",
+          "create": true
+        },
+        "draft": {
+          "columns": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            },
+            {
+              "name": "label",
+              "type": {
+                "kind": "text"
+              },
+              "nullable": true,
+              "default": {
+                "kind": "none"
+              }
+            }
+          ],
+          "keys": [
+            {
+              "action": "add",
+              "kind": "primary",
+              "name": "PRIMARY",
+              "columns": [
+                "id"
+              ]
+            }
+          ]
+        },
+        "after": []
+      },
+      {
+        "id": "fourth",
+        "target": {
+          "schema": "main",
+          "table": "Final facts",
+          "create": true
+        },
+        "draft": {
+          "columns": [
+            {
+              "name": "enabled",
+              "type": {
+                "kind": "boolean"
+              },
+              "nullable": true,
+              "default": {
+                "kind": "none"
+              }
+            },
+            {
+              "name": "id",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            }
+          ],
+          "keys": [
+            {
+              "action": "add",
+              "kind": "primary",
+              "name": "PRIMARY",
+              "columns": [
+                "id"
+              ]
+            }
+          ]
+        },
+        "after": []
+      }
+    ],
+    "sql": [
+      "CREATE TABLE \"native migration\".\"main\".\"Extra facts\" (\"id\" BIGINT NOT NULL, \"label\" VARCHAR, PRIMARY KEY (\"id\"));",
+      "CREATE TABLE \"native migration\".\"main\".\"Final facts\" (\"enabled\" BOOLEAN, \"id\" BIGINT NOT NULL, PRIMARY KEY (\"id\"));"
+    ]
+  },
+  "mixed": {
+    "capability": "duckdbAtomicCreateAppendV1",
+    "load": {
+      "type": "structure.load",
+      "requestId": "append-load",
+      "sessionId": "migration-owner",
+      "queryId": "append-load-query",
+      "structure": {
+        "target": {
+          "schema": "main",
+          "table": "sentinel",
+          "create": false
+        }
+      }
+    },
+    "appendObject": {
+      "id": "second",
+      "target": {
+        "schema": "main",
+        "table": "sentinel",
+        "create": false
+      },
+      "draft": {
+        "columns": [
+          {
+            "name": "verified \"amount",
+            "type": {
+              "kind": "numeric",
+              "precision": 38,
+              "scale": 38
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ]
+      },
+      "after": []
+    },
+    "appendBaseline": {
+      "id": "baseline-2",
+      "target": {
+        "schema": "main",
+        "table": "sentinel",
+        "create": false
+      },
+      "engine": "duckdb",
+      "duckDBCatalog": "native migration",
+      "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+      "duckDBColumnAppendTableIdentity": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT",
+          "nullable": false,
+          "canModify": false
+        },
+        {
+          "name": "value",
+          "nativeType": "BIGINT",
+          "nullable": true,
+          "canModify": false
+        }
+      ],
+      "keys": [
+        {
+          "kind": "primary",
+          "name": "PRIMARY",
+          "columns": [
+            "id"
+          ],
+          "supported": false
+        }
+      ],
+      "indexes": [],
+      "dependencyProof": false,
+      "limitations": [
+        "Append one nullable scalar column with no default to a plain two-column BIGINT table."
+      ]
+    },
+    "sql": "ALTER TABLE \"native migration\".\"main\".\"sentinel\" ADD COLUMN \"verified \"\"amount\" DECIMAL(38,38);",
+    "risk": "The table creation and column append run in one DuckDB transaction. A failed change rolls both back before COMMIT.",
+    "appendRisk": "Existing rows receive NULL in the new column. Apply verifies the original table and exact values."
+  },
+  "appendGroup": {
+    "capability": "duckdbAtomicCreateAppendGroupV1",
+    "risk": "All table changes run in one DuckDB transaction. A failed change rolls back the group before COMMIT.",
+    "additionalAppend": {
+      "id": "extra-append",
+      "target": {
+        "schema": "main",
+        "table": "second source",
+        "create": false
+      },
+      "draft": {
+        "columns": [
+          {
+            "name": "audit",
+            "type": {
+              "kind": "blob"
+            },
+            "nullable": true,
+            "default": {
+              "kind": "none"
+            }
+          }
+        ]
+      },
+      "after": []
+    },
+    "sql": "ALTER TABLE \"native migration\".\"main\".\"second source\" ADD COLUMN \"audit\" BLOB;"
+  },
+  "after": {
+    "capability": "duckdbAtomicMigrationAfterV1",
+    "prerequisites": [["third", "second"], [], ["second"], []],
+    "order": ["second", "third", "first", "fourth"]
+  },
+  "columns": {
+    "capability": "duckdbAtomicMigrationColumnsV1",
+    "risk": "Each additional nullable column is added in order and checked before COMMIT.",
+    "duckDBAppendColumns": [
+      { "name": "active flag", "type": { "kind": "boolean" }, "nullable": true, "default": { "kind": "none" } },
+      { "name": "audit\"note", "type": { "kind": "text" }, "nullable": true, "default": { "kind": "none" } }
+    ],
+    "sql": [
+      "ALTER TABLE \"native migration\".\"main\".\"sentinel\" ADD COLUMN \"active flag\" BOOLEAN;",
+      "ALTER TABLE \"native migration\".\"main\".\"sentinel\" ADD COLUMN \"audit\"\"note\" VARCHAR;"
+    ]
   }
 }

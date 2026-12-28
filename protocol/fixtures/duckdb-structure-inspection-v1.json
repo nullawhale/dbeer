@@ -1,0 +1,111 @@
+{
+  "capability": "duckdbStructureInspectionV1",
+  "metadataCapability": "duckdbReconstructionMetadataV1",
+  "viewsCapability": "duckdbStructureInspectionViewsV1",
+  "views": {
+    "request": {
+      "planId": "review",
+      "executionId": "unknown-outcome",
+      "device": "42",
+      "inode": "9223372036854775809",
+      "tables": ["witness"],
+      "includeMetadata": true,
+      "includeViews": true
+    },
+    "objects": [
+      {
+        "name": "witness",
+        "state": "table",
+        "definition": {
+          "columns": [
+            {"name": "label\"quoted", "nativeType": "VARCHAR", "nullable": true, "canModify": false},
+            {"name": "id", "nativeType": "BIGINT", "nullable": false, "canModify": false},
+            {"name": "bucket", "nativeType": "INTEGER", "nullable": false, "canModify": false}
+          ],
+          "keys": [{"name": "PRIMARY", "kind": "primary", "columns": ["bucket", "id"], "supported": false}],
+          "indexes": [],
+          "duckDBViews": [
+            {"name": "id_view", "table": "witness", "columns": ["id", "bucket"],
+             "definitionDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+          ]
+        }
+      }
+    ]
+  },
+  "metadata": {
+    "request": {
+      "planId": "review",
+      "executionId": "unknown-outcome",
+      "device": "42",
+      "inode": "9223372036854775809",
+      "tables": ["original", "renamed"],
+      "includeMetadata": true
+    },
+    "objects": [
+      {"name": "original", "state": "absent"},
+      {
+        "name": "renamed",
+        "state": "table",
+        "definition": {
+          "columns": [
+            {"name": "id", "nativeType": "BIGINT", "nullable": false, "canModify": false},
+            {"name": "memo", "nativeType": "VARCHAR", "nullable": true, "canModify": false}
+          ],
+          "keys": [{"name": "PRIMARY", "kind": "primary", "columns": ["id"], "supported": false}],
+          "indexes": [],
+          "duckDBComments": {"table": "Inventory", "columns": [null, ""]}
+        }
+      }
+    ]
+  },
+  "command": {
+    "type": "structure.migration.reconcile",
+    "requestId": "inspect",
+    "sessionId": "fresh-owner",
+    "queryId": "read-catalog",
+    "structure": {
+      "migration": {
+        "duckDBInspection": {
+          "planId": "review",
+          "executionId": "unknown-outcome",
+          "device": "42",
+          "inode": "9223372036854775809",
+          "tables": ["first", "second"]
+        }
+      }
+    }
+  },
+  "reply": {
+    "type": "structure.migration.reconcile.result",
+    "requestId": "inspect",
+    "sessionId": "fresh-owner",
+    "queryId": "read-catalog",
+    "connected": true,
+    "transactionStatus": "idle",
+    "structure": {
+      "migration": {
+        "duckDBInspection": {
+          "request": {
+            "planId": "review",
+            "executionId": "unknown-outcome",
+            "device": "42",
+            "inode": "9223372036854775809",
+            "tables": ["first", "second"]
+          },
+          "objects": [
+            {
+              "name": "first",
+              "state": "table",
+              "definition": {
+                "columns": [{"name": "id", "nativeType": "BIGINT", "nullable": false, "canModify": false}],
+                "keys": [{"name": "PRIMARY", "kind": "primary", "columns": ["id"], "supported": false}],
+                "indexes": []
+              }
+            },
+            {"name": "second", "state": "absent"}
+          ]
+        }
+      }
+    }
+  }
+}

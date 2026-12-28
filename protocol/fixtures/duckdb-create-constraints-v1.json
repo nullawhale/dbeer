@@ -1,0 +1,364 @@
+{
+  "version": 1,
+  "table": "ordered_requirements",
+  "drafts": [
+    {
+      "columns": [
+        {
+          "name": "row",
+          "type": {
+            "kind": "integer"
+          },
+          "nullable": false,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "local\"code",
+          "type": {
+            "kind": "text"
+          },
+          "nullable": false,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "parent_id",
+          "type": {
+            "kind": "bigint"
+          },
+          "nullable": true,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "bytes",
+          "type": {
+            "kind": "blob"
+          },
+          "nullable": true,
+          "default": {
+            "kind": "none"
+          }
+        }
+      ],
+      "authoringVersion": 2
+    },
+    {
+      "columns": [
+        {
+          "name": "row",
+          "type": {
+            "kind": "integer"
+          },
+          "nullable": false,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "local\"code",
+          "type": {
+            "kind": "text"
+          },
+          "nullable": false,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "parent_id",
+          "type": {
+            "kind": "bigint"
+          },
+          "nullable": true,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "bytes",
+          "type": {
+            "kind": "blob"
+          },
+          "nullable": true,
+          "default": {
+            "kind": "none"
+          }
+        }
+      ],
+      "keys": [
+        {
+          "kind": "unique",
+          "name": "UNIQUE",
+          "action": "add",
+          "columns": [
+            "local\"code",
+            "parent_id"
+          ]
+        },
+        {
+          "kind": "foreign",
+          "name": "FOREIGN",
+          "action": "add",
+          "columns": [
+            "parent_id"
+          ],
+          "reference": {
+            "schema": "main",
+            "table": "parent",
+            "create": false
+          },
+          "referenceColumns": [
+            "id"
+          ],
+          "onUpdate": "NO ACTION",
+          "onDelete": "NO ACTION"
+        },
+        {
+          "kind": "unique",
+          "name": "UNIQUE 2",
+          "action": "add",
+          "columns": [
+            "bytes"
+          ]
+        }
+      ],
+      "authoringVersion": 2
+    },
+    {
+      "columns": [
+        {
+          "name": "row",
+          "type": {
+            "kind": "integer"
+          },
+          "nullable": false,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "local\"code",
+          "type": {
+            "kind": "text"
+          },
+          "nullable": false,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "parent_id",
+          "type": {
+            "kind": "bigint"
+          },
+          "nullable": true,
+          "default": {
+            "kind": "none"
+          }
+        },
+        {
+          "name": "bytes",
+          "type": {
+            "kind": "blob"
+          },
+          "nullable": true,
+          "default": {
+            "kind": "none"
+          }
+        }
+      ],
+      "keys": [
+        {
+          "kind": "primary",
+          "name": "PRIMARY",
+          "action": "add",
+          "columns": [
+            "row"
+          ]
+        },
+        {
+          "kind": "unique",
+          "name": "UNIQUE",
+          "action": "add",
+          "columns": [
+            "local\"code",
+            "parent_id"
+          ]
+        },
+        {
+          "kind": "foreign",
+          "name": "FOREIGN",
+          "action": "add",
+          "columns": [
+            "parent_id"
+          ],
+          "reference": {
+            "schema": "main",
+            "table": "parent",
+            "create": false
+          },
+          "referenceColumns": [
+            "id"
+          ],
+          "onUpdate": "NO ACTION",
+          "onDelete": "NO ACTION"
+        },
+        {
+          "kind": "unique",
+          "name": "UNIQUE 2",
+          "action": "add",
+          "columns": [
+            "bytes"
+          ]
+        }
+      ],
+      "authoringVersion": 2
+    }
+  ],
+  "migration": {
+    "version": 1,
+    "objects": [
+      {
+        "id": "make-child",
+        "target": {
+          "schema": "main",
+          "table": "child",
+          "create": true
+        },
+        "draft": {
+          "columns": [
+            {
+              "name": "row",
+              "type": {
+                "kind": "integer"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            },
+            {
+              "name": "local\"code",
+              "type": {
+                "kind": "text"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            },
+            {
+              "name": "parent_id",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": true,
+              "default": {
+                "kind": "none"
+              }
+            },
+            {
+              "name": "bytes",
+              "type": {
+                "kind": "blob"
+              },
+              "nullable": true,
+              "default": {
+                "kind": "none"
+              }
+            }
+          ],
+          "keys": [
+            {
+              "kind": "primary",
+              "name": "PRIMARY",
+              "action": "add",
+              "columns": [
+                "row"
+              ]
+            },
+            {
+              "kind": "unique",
+              "name": "UNIQUE",
+              "action": "add",
+              "columns": [
+                "local\"code",
+                "parent_id"
+              ]
+            },
+            {
+              "kind": "foreign",
+              "name": "FOREIGN",
+              "action": "add",
+              "columns": [
+                "parent_id"
+              ],
+              "reference": {
+                "schema": "main",
+                "table": "parent",
+                "create": false
+              },
+              "referenceColumns": [
+                "id"
+              ],
+              "onUpdate": "NO ACTION",
+              "onDelete": "NO ACTION"
+            },
+            {
+              "kind": "unique",
+              "name": "UNIQUE 2",
+              "action": "add",
+              "columns": [
+                "bytes"
+              ]
+            }
+          ],
+          "authoringVersion": 2
+        },
+        "after": [
+          "make-parent"
+        ]
+      },
+      {
+        "id": "make-parent",
+        "target": {
+          "schema": "main",
+          "table": "parent",
+          "create": true
+        },
+        "draft": {
+          "columns": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "bigint"
+              },
+              "nullable": false,
+              "default": {
+                "kind": "none"
+              }
+            }
+          ],
+          "keys": [
+            {
+              "kind": "unique",
+              "action": "add",
+              "name": "UNIQUE",
+              "columns": [
+                "id"
+              ]
+            }
+          ],
+          "authoringVersion": 2
+        },
+        "after": []
+      }
+    ],
+    "repairs": []
+  }
+}

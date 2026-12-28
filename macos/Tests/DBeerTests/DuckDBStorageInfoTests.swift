@@ -26,6 +26,15 @@ struct DuckDBStorageInfoTests {
         #expect(fixture.reply.catalogRecords.map { $0["persistent"] } == ["true", "false"])
         #expect(fixture.reply.catalogRecords.map { $0["rowOffset"] } == ["0", "1"])
 
+        let managed = DuckDBStorageInfoAdmission.managedOwnerCapabilities
+        #expect(DuckDBCatalogAdmission.admits(request, capabilities: managed))
+        #expect(!DuckDBCatalogAdmission.admits(request, capabilities: managed.subtracting([DuckDBCheckpoint.capability])))
+        #expect(!DuckDBCatalogAdmission.admits(request, capabilities: managed.union(DuckDBStorageInfoAdmission.ownerCapabilities)))
+        #expect(DuckDBStorageInfoAdmission.summary(fixture.reply)?.contains("1 persistent · 1 transient") == true)
+        var duplicate = fixture.reply
+        duplicate.rows?[1][4] = "0"
+        #expect(!DuckDBStorageInfoAdmission.validReply(duplicate))
+
         var wrong = request
         wrong.objectKind = "view"
         #expect(!DuckDBStorageInfoAdmission.admits(wrong))

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "capability": "duckdbReviewedForeignKeyV1",
+  "command": {
+    "type": "catalog",
+    "requestId": "picker-request",
+    "sessionId": "original-owner",
+    "queryId": "parent-picker",
+    "resultValues": "nativeV1",
+    "catalog": {
+      "kind": "duckdbForeignKeyPicker",
+      "schema": "main",
+      "object": "Parent",
+      "objectKind": "table",
+      "duckdbForeignKeyPickerSourceQueryId": "child-browse",
+      "page": 0,
+      "filterExpression": {
+        "kind": "condition",
+        "condition": {
+          "column": "Native Key",
+          "operator": "eq",
+          "value": "-9223372036854775808"
+        }
+      }
+    }
+  }
+}

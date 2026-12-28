@@ -15,6 +15,7 @@ final class ERSchemaObservation: ObservableObject {
     private let isCurrent: @MainActor () -> Bool
     private let cancelPreparation: @MainActor () -> Void
     private let metadataChanged: @MainActor (String) -> Void
+    private let invalidated: @MainActor (String) -> Void
     private let changed: @MainActor () -> Void
     private var sessionID: String?
     private var queryID: String?
@@ -29,9 +30,11 @@ final class ERSchemaObservation: ObservableObject {
          isCurrent: @escaping @MainActor () -> Bool,
          cancelPreparation: @escaping @MainActor () -> Void,
          metadataChanged: @escaping @MainActor (String) -> Void,
+         invalidated: (@MainActor (String) -> Void)? = nil,
          changed: @escaping @MainActor () -> Void = {}) {
         self.engine = engine; self.tables = tables; self.connect = connect; self.send = send
         self.isCurrent = isCurrent; self.cancelPreparation = cancelPreparation; self.metadataChanged = metadataChanged; self.changed = changed
+        self.invalidated = invalidated ?? metadataChanged
     }
     deinit { timer?.cancel(); operation?.cancel() }
 
@@ -63,7 +66,7 @@ final class ERSchemaObservation: ObservableObject {
                 guard self.current(token) else { return }
                 guard result.complete else { throw ERDiagramFailure(result.notices.joined(separator: " ")) }
                 if let previous = self.revision, previous != result.revision {
-                    self.metadataChanged("A schema change was observed. Build explicitly to refresh diagram metadata.")
+                    self.invalidated("A schema change was observed. Build explicitly to refresh diagram metadata.")
                 }
                 self.revision = result.revision
                 self.notice = self.engine == .postgresql ? "Watching database DDL notifications." : "Checking selected table fingerprints every five seconds."
@@ -71,7 +74,8 @@ final class ERSchemaObservation: ObservableObject {
                 guard self.generation == token else { return }
                 self.enabled = false; self.timer?.cancel()
                 self.notice = "Observation stopped. \(error.localizedDescription) Enable it explicitly to retry."
-                self.metadataChanged("Schema observation ended. Existing metadata may be stale. Build explicitly to refresh.")
+                let reason = "Schema observation ended. Existing metadata may be stale. Build explicitly to refresh."
+                if self.revision != nil { self.invalidated(reason) } else { self.metadataChanged(reason) }
                 await self.disconnect()
             }
         }

@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct DataTransferView: View {
     @ObservedObject var model: DataTransferModel
@@ -21,7 +22,7 @@ struct DataTransferView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Transfer Data").font(.title2.weight(.semibold))
-                    Text("Create a table from a file or copy a table between connections").font(.caption).appSecondaryText()
+                    Text("Transfer data from a file or another database table").font(.caption).appSecondaryText()
                 }
                 Spacer()
                 if model.isBusy || model.isStopping || readingFile { ProgressView().controlSize(.small) }
@@ -33,9 +34,14 @@ struct DataTransferView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     configuration
                     if model.mode == "csv" { fileOptions }
-                    DataTransferPresetView(model: model, store: model.presets)
+                    if model.mode == "parquet" { parquetOptions }
+                    if !model.appendToExisting && model.mode != "parquet" && !model.copyBetweenDuckDBFiles {
+                        DataTransferPresetView(model: model, store: model.presets)
+                    }
                     if let parsed = model.parsed, model.mode == "csv" { sample(parsed) }
-                    if !model.columns.isEmpty { columnMapping }
+                    if model.copyBetweenDuckDBFiles && !model.columns.isEmpty { nativeColumns(title: "Reviewed DuckDB Columns") }
+                    else if let target = model.appendTarget { appendMapping(target) }
+                    else if !model.columns.isEmpty && model.mode != "parquet" { columnMapping }
                     if let reply = model.reply { result(reply) }
                     if let error = fileError ?? model.error {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -50,7 +56,7 @@ struct DataTransferView: View {
                         .disabled(model.isStopping)
                 }
                 Spacer()
-                Button(model.mode == "csv" ? "Suggest Types" : "Read Source Columns") { Task { await model.describe() } }
+                Button(model.appendToExisting ? "Read Columns" : model.mode == "csv" ? "Suggest Types" : "Read Source Columns") { Task { await model.describe() } }
                     .disabled(!model.canDescribe || readingFile).controlHover().accessibilityIdentifier("dataTransferDescribe")
                 Button("Preview") { Task { await model.preview() } }
                     .disabled(!model.canPreview || readingFile).controlHover().accessibilityIdentifier("dataTransferPreview")
@@ -68,8 +74,13 @@ struct DataTransferView: View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Source", selection: $model.mode) {
                 Text("CSV / TSV file").tag("csv")
+                if model.hasParquetTarget { Text("Parquet file").tag("parquet") }
                 Text("Database table").tag("table")
             }.pickerStyle(.segmented).accessibilityIdentifier("dataTransferMode")
+            if model.mode == "table" && model.sourceProfile?.engine == .duckdb && model.hasParquetTarget {
+                Toggle("Copy to a different DuckDB file", isOn: $model.copyBetweenDuckDBFiles)
+                    .toggleStyle(.checkbox).controlHover().accessibilityIdentifier("dataTransferDuckDBFilePair")
+            }
             HStack(alignment: .top, spacing: 20) {
                 if model.mode == "table" {
                     endpoint("Source", profiles: model.sourceProfiles, profileID: $model.sourceID, schema: $model.sourceSchema, table: $model.sourceTable)
@@ -78,8 +89,26 @@ struct DataTransferView: View {
                 endpoint("Destination", profiles: model.targetProfiles, profileID: $model.targetID, schema: $model.targetSchema, table: $model.targetTable,
                     fixedSchema: model.targetProfile?.engine == .duckdb)
             }
-            Text("The destination table must not already exist. Review the suggested column types before Preview and Apply.")
-                .font(.caption).appSecondaryText().textSelection(.enabled)
+            if model.targetProfile?.engine == .duckdb {
+                Picker("Destination table", selection: $model.appendToExisting) {
+                    Text("Create new").tag(false)
+                    Text("Append to existing").tag(true)
+                }.pickerStyle(.segmented).accessibilityIdentifier("dataTransferDuckDBAppend")
+            }
+            if model.copyBetweenDuckDBFiles {
+                Text("Choose two idle files with no pending WAL. Copy all columns in their original order with matching types and nullability. Apply checks both files again.")
+                    .font(.caption).appSecondaryText().textSelection(.enabled)
+                if model.targetProfile != nil && !model.filePairAvailable {
+                    Label("Choose different files and disconnect their sessions before reading columns.", systemImage: "lock")
+                        .foregroundStyle(.orange).font(.callout)
+                }
+            } else if model.appendToExisting {
+                Text("Read Columns checks the existing table in main. Map every destination column. A key conflict cancels the entire append.")
+                    .font(.caption).appSecondaryText().textSelection(.enabled)
+            } else {
+                Text("The destination table must not already exist. Review the suggested column types before Preview and Apply.")
+                    .font(.caption).appSecondaryText().textSelection(.enabled)
+            }
             if model.targetProfile?.policy.readOnly == true {
                 Label("The destination connection is readonly. Select a writable connection before Apply.", systemImage: "lock")
                     .foregroundStyle(.orange).font(.callout)
@@ -101,7 +130,7 @@ struct DataTransferView: View {
             }.labelsHidden().accessibilityIdentifier("dataTransfer\(title)Connection")
             HStack {
                 TextField("Schema / database", text: schema).disabled(fixedSchema)
-                TextField(title == "Source" ? "Source table" : "New table name", text: table)
+                TextField(title == "Source" ? "Source table" : model.appendToExisting ? "Existing table name" : "New table name", text: table)
             }.textFieldStyle(.roundedBorder)
             if let profile = profiles.first(where: { $0.id == profileID.wrappedValue }) {
                 Text("\(profile.endpointDescription) · \(profile.policy.label)")
@@ -109,6 +138,44 @@ struct DataTransferView: View {
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+    private var parquetOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button("Choose Parquet File…") {
+                    guard model.canEdit, let type = UTType(filenameExtension: "parquet") else { return }
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [type]
+                    panel.canChooseDirectories = false
+                    panel.allowsMultipleSelection = false
+                    guard panel.runModal() == .OK, let file = panel.url else { return }
+                    fileError = nil
+                    model.loadParquet(file)
+                }.controlHover().accessibilityIdentifier("dataTransferChooseParquet")
+                Text(model.parquetSelection?.path ?? "No file selected").lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
+            Text("Select a local file up to 16 MiB with 1–16 supported scalar columns and up to 10,000 rows within 8 MiB of values. Read Source Columns shows the exact stored types.")
+                .font(.caption).appSecondaryText()
+            if !model.appendToExisting && !model.columns.isEmpty {
+                nativeColumns(title: "Parquet Columns")
+            }
+        }.disabled(!model.canEdit || readingFile)
+    }
+
+    private func nativeColumns(title: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            ForEach(model.columns) { column in
+                HStack {
+                    Text(column.name).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    Spacer()
+                    let types = model.appendTarget?.nativeTypes ?? []
+                    let native = types.indices.contains(column.sourceIndex) ? types[column.sourceIndex] : column.parquetNativeType ?? ""
+                    Text(native + (column.nullable ? " · NULL" : " · NOT NULL")).appSecondaryText()
+                }
+            }
+        }
+    }
+
     private var fileOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -134,6 +201,10 @@ struct DataTransferView: View {
             }
             Text("Quoted fields remain text. Files use UTF-8 and the existing import size limits. Changing parser options requires Reparse and a new type review.")
                 .font(.caption).appSecondaryText().textSelection(.enabled)
+            if model.targetProfile?.engine == .duckdb, model.columns.contains(where: { $0.isDuckDBScalar }) {
+                Text("Use canonical values. FLOAT and DOUBLE require 8 or 16 lowercase IEEE hex digits. Zoned timestamps require an RFC 3339 offset. Preview rejects excess precision.")
+                    .font(.caption).appSecondaryText().textSelection(.enabled)
+            }
         }.disabled(!model.canEdit || readingFile)
     }
     private func sample(_ document: DelimitedImportDocument) -> some View {
@@ -165,6 +236,33 @@ struct DataTransferView: View {
                 .font(.caption).appSecondaryText()
             ForEach(model.columns) { column in
                 DataTransferColumnRow(model: model, sourceIndex: column.sourceIndex)
+            }
+        }.disabled(!model.canEdit || readingFile)
+    }
+
+    private func appendMapping(_ target: DuckDBTransferAppend) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Existing Table · \(target.rows) rows").font(.headline)
+            Text("Choose one source field per column. Database columns must match the type and nullability shown. Preview checks every value.")
+                .font(.caption).appSecondaryText()
+            ForEach(target.columns.indices, id: \.self) { i in
+                let column = target.columns[i]
+                HStack(spacing: 10) {
+                    Picker("Source for \(column.name)", selection: Binding(get: {
+                        model.columns.indices.contains(i) ? model.columns[i].sourceIndex : -1
+                    }, set: { model.mapAppendColumn(i, to: $0) })) {
+                        Text("Choose field").tag(-1)
+                        ForEach(model.headers.indices, id: \.self) { source in
+                            Text("\(source + 1) · \(model.headers[source])").tag(source)
+                                .disabled(!model.canMapAppendSource(source, to: column))
+                        }
+                    }.labelsHidden().frame(width: 260)
+                    Image(systemName: "arrow.right").appSecondaryText().accessibilityHidden(true)
+                    Text(column.name).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    if target.primaryKey.contains(i) { Image(systemName: "key").accessibilityLabel("Primary key") }
+                    Spacer()
+                    Text(target.nativeTypes[i] + (column.nullable ? " · NULL" : " · NOT NULL")).appSecondaryText()
+                }
             }
         }.disabled(!model.canEdit || readingFile)
     }
@@ -206,7 +304,7 @@ struct DataTransferView: View {
     }
     private func resultTitle(_ reply: DataTransferReply) -> String {
         switch reply.state {
-        case "described": "Suggested Types"
+        case "described": reply.duckDBAppend == nil ? "Suggested Types" : "Destination Checked"
         case "ready": "Preview Ready"
         case "completed": "Transfer Completed"
         case "outcomeUnknown": "Transfer Outcome Is Uncertain"
@@ -269,7 +367,11 @@ private struct DataTransferColumnRow: View {
                 model.columns[index].scale = type == "decimal" ? (model.columns[index].scale ?? 0) : nil
             })) {
                 ForEach(model.targetTypes, id: \.self) { type in
-                    Text(type == "json" && model.targetProfile?.engine.usesMySQLSyntax == true ? "JSON (validated text)" : type).tag(type)
+                    if model.targetProfile?.engine == .duckdb {
+                        Text(DuckDBTransferScalars.label(type)).tag(type)
+                    } else {
+                        Text(type == "json" && model.targetProfile?.engine.usesMySQLSyntax == true ? "JSON (validated text)" : type).tag(type)
+                    }
                 }
             }.labelsHidden().frame(width: 130)
             if column.type == "decimal" {

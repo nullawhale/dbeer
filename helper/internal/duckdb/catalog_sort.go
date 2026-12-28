@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"dbeer/helper/internal/duckscalar"
 	"dbeer/helper/internal/protocol"
 )
 
@@ -56,7 +57,7 @@ func (s *Session) catalogBrowseOrder(ctx context.Context, relation catalogRelati
 			column += ` COLLATE "binary"`
 		case "TINYINT", "SMALLINT", "INTEGER", "BIGINT":
 		default:
-			if precision == 0 {
+			if precision == 0 && !(s.SupportsDuckDBExactBrowse() && (nativeType == "BLOB" || duckscalar.ValueKind(nativeType) != "")) {
 				return nil, errDuckDBBrowseSort
 			}
 		}

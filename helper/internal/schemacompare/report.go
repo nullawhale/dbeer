@@ -431,6 +431,12 @@ func BuildWithDatabaseOptions(ctx context.Context, dir string, source, target Ca
 		// Cassandra's adapter also captures materialized-view structure.
 		s.Scope.ExcludedObjectKinds = []string{"routines", "triggers", "privileges", "statistics", "physicalContents"}
 	}
+	if source.IncludesDuckDBObjects() != target.IncludesDuckDBObjects() {
+		return nil, ErrInvalid
+	}
+	if source.IncludesDuckDBObjects() {
+		s.Scope.ExcludedObjectKinds = []string{"routines", "triggers", "privileges", "statistics", "physicalContents", "sequenceCounters", "autoIncrementCounters"}
+	}
 	for i, c := range []Capture{source, target} {
 		side := "source"
 		if i == 1 {

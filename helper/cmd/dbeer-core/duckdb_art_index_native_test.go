@@ -23,6 +23,8 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 	}
 	for _, statement := range []string{
 		"CREATE TABLE witness (id BIGINT PRIMARY KEY, payload BIGINT NOT NULL)",
+		"CREATE TABLE contacts (id BIGINT PRIMARY KEY, email VARCHAR, tenant INTEGER NOT NULL)",
+		"INSERT INTO contacts VALUES (1,'A',1),(2,'a',2),(3,NULL,1),(4,NULL,1)",
 		"INSERT INTO witness VALUES(-9223372036854775808,7),(2,7),(9223372036854775807,-9)",
 	} {
 		if _, err := fixture.ExecContext(t.Context(), statement); err != nil {
@@ -79,7 +81,7 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
 	if reply := read(); reply.Type != "hello.ack" || !slices.Contains(reply.Capabilities, protocol.DuckDBARTIndexCreateCapability) ||
-		!slices.Contains(reply.Capabilities, protocol.DuckDBARTIndexDropCapability) {
+		!slices.Contains(reply.Capabilities, protocol.DuckDBARTIndexDropCapability) || !slices.Contains(reply.Capabilities, protocol.DuckDBARTExpressionCapability) {
 		t.Fatal("helper did not negotiate scoped ART creation")
 	}
 	settings := protocol.Connection{Engine: "duckdb", SSLMode: "disable", SessionPurpose: protocol.DuckDBARTIndexPurpose,
@@ -103,7 +105,7 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 	want := []string{"cancel", "executionPolicy", "operationAssessment", tableedit.Capability,
 		protocol.DuckDBReviewedWriteCapability, protocol.DuckDBARTIndexCreateCapability}
 	if ordinary.Type != "connect.result" || !slices.Contains(ordinary.Capabilities, protocol.DuckDBARTIndexCreateCapability) ||
-		!slices.Contains(ordinary.Capabilities, protocol.DuckDBARTIndexDropCapability) ||
+		!slices.Contains(ordinary.Capabilities, protocol.DuckDBARTIndexDropCapability) || !slices.Contains(ordinary.Capabilities, protocol.DuckDBARTExpressionCapability) ||
 		!slices.Contains(ordinary.Capabilities, protocol.DuckDBStructureCreateCapability) || slices.Contains(ordinary.Capabilities, tableedit.Capability) ||
 		create.Type != "connect.result" || slices.Contains(create.Capabilities, protocol.DuckDBARTIndexCreateCapability) ||
 		owner.Type != "connect.result" || owner.TransactionStatus != "idle" || !slices.Equal(owner.Capabilities, want) {
@@ -232,6 +234,33 @@ func TestDuckDBFramedReviewedARTIndexRequiresDedicatedOriginalOwner(t *testing.T
 		t.Fatal("ordinary managed owner lost the unchanged exact BIGINT witness after removal")
 	}
 
+	owner = connect("computed", protocol.DuckDBARTIndexPurpose)
+	computed := structure("structure.load", "load-computed", tableedit.Request{Target: &tableedit.Target{Schema: "main", Table: "contacts"}}, "").Baseline
+	if computed == nil || len(computed.Indexes) != 0 {
+		t.Fatal("computed index target was not loaded")
+	}
+	terms := []tableedit.DuckDBARTTerm{{Column: "email", Function: "lower"}, {Column: "tenant"}}
+	computedDraft := tableedit.Draft{Columns: []tableedit.Column{}, AuthoringVersion: 3, Indexes: []tableedit.IndexEdit{
+		{Action: "add", Name: "by_email", Unique: true, Definition: tableedit.DuckDBARTDefinition(terms)},
+	}}
+	computedPlan := structure("structure.preview", "preview-computed", tableedit.Request{BaselineID: computed.ID, Draft: &computedDraft}, "").Plan
+	if computedPlan == nil || !computedPlan.Destructive || !slices.Equal(computedPlan.SQL, []string{`CREATE UNIQUE INDEX "by_email" ON "native art"."main"."contacts" USING ART ((system.main.lower("email")), "tenant");`}) {
+		t.Fatal("computed index preview did not preserve the exact function and key order")
+	}
+	attempt := tableedit.Apply{PlanID: computedPlan.ID, Digest: computedPlan.Digest, ExecutionID: "native-art-expression"}
+	send(protocol.Command{Type: "operation.assess", RequestID: "assess-computed", QueryID: "assess-computed-q", SessionID: owner.SessionID, Operations: []protocol.OperationRequest{{Type: "structure.apply", Structure: &attempt}}})
+	authorization := read().Assessment
+	if authorization == nil || authorization.Decision != "confirm" || authorization.Authorization == "" || len(authorization.Operations) != 1 || authorization.Operations[0].Kind != "destructive" {
+		t.Fatal("computed index did not require a separate confirmation")
+	}
+	receipt := structure("structure.apply", "apply-computed", tableedit.Request{Apply: &attempt}, authorization.Authorization).Outcome
+	if receipt == nil || receipt.State != "applied" || receipt.Observed == nil || len(receipt.Observed.Indexes) != 1 || !receipt.Observed.Indexes[0].Unique {
+		t.Fatal("computed index was not observed on the original table")
+	}
+	actual, ok := tableedit.DuckDBARTTerms(receipt.Observed.Indexes[0].Definition, receipt.Observed.Columns)
+	if !ok || !slices.Equal(terms, actual) {
+		t.Fatal("wire dropped or reordered the computed keys")
+	}
 	send(protocol.Command{Type: "shutdown", RequestID: "shutdown"})
 	if reply := read(); reply.Type != "shutdown.ack" {
 		t.Fatal("could not close disposable ART helper")

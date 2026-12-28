@@ -66,7 +66,14 @@ func PreviewParquet(ctx context.Context, request protocol.DuckDBParquetPreviewRe
 // DuckDB owners. Darwin can release a native owner's process-associated file
 // lock when any descriptor for its inode closes, even after rejecting a file.
 func previewSelectedParquet(ctx context.Context, choice parquetSelection, scratchParent string) (parquetPreviewResult, error) {
-	var empty parquetPreviewResult
+	return withSelectedParquet(ctx, choice, scratchParent, func(ctx context.Context, path string, _ backupSnapshotFile) (parquetPreviewResult, error) {
+		return previewPrivateParquet(ctx, path)
+	})
+}
+
+func withSelectedParquet[T any](ctx context.Context, choice parquetSelection, scratchParent string,
+	read func(context.Context, string, backupSnapshotFile) (T, error)) (T, error) {
+	var empty T
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
@@ -129,7 +136,7 @@ func previewSelectedParquet(ctx context.Context, choice parquetSelection, scratc
 	if !stage.matchesPath() || !original.sameCopy(stage.fd, copyName) || !original.samePath(directory, base) || !sameDirectory(directory, selectedParent) {
 		return empty, errParquetSelection
 	}
-	preview, err := previewPrivateParquet(ctx, filepath.Join(stage.path, copyName))
+	result, err := read(ctx, filepath.Join(stage.path, copyName), original)
 	if err != nil {
 		return empty, err
 	}
@@ -141,7 +148,7 @@ func previewSelectedParquet(ctx context.Context, choice parquetSelection, scratc
 		!stage.matchesPath() || !original.sameCopy(stage.fd, copyName) {
 		return empty, errParquetSelection
 	}
-	return preview, nil
+	return result, nil
 }
 
 func admitParquetFooter(original backupSnapshotFile) error {

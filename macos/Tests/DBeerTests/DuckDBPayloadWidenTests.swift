@@ -80,7 +80,7 @@ struct DuckDBPayloadWidenTests {
             await workspace.openTableStructure(table, create: false, duckDBEdit: .payloadWiden)
             let editor = try #require(workspace.structureEditor)
             let baseline = try #require(editor.baseline, Comment(rawValue: editor.error ?? "No widening baseline"))
-            #expect(editor.duckDBPayloadColumn == "value" && !editor.canOpenDraft && !editor.canPreview)
+            #expect(editor.duckDBPayloadColumn == "value" && editor.canOpenDraft && !editor.canSaveDraft && !editor.canPreview)
             editor.setDuckDBPayloadWiden(true)
             await editor.preparePreview()
             let plan = try #require(editor.preview, Comment(rawValue: editor.error ?? "No widening preview"))
@@ -102,7 +102,7 @@ struct DuckDBPayloadWidenTests {
             let widened = try #require(rows.tableResult, Comment(rawValue: rows.tableFailure?.message ?? "No widened rows"))
             #expect(widened.rows == initial.rows && widened.columns?.map(\.nativeType) == ["BIGINT", "DECIMAL(38,0)"])
             #expect(widened.nativeValues?.first?[1].kind == "decimal")
-            #expect(rows.grid?.canEdit == false && workspace.services[profile.id]?.sessionId == session)
+            #expect(rows.grid?.canEdit == true && workspace.services[profile.id]?.sessionId == session)
         } catch {
             await workspace.closeTableStructure()
             await workspace.shutdown()

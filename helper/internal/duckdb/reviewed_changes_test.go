@@ -55,10 +55,14 @@ func openManagedChangesFixture(t *testing.T) (writer, observer *Session) {
 		t.Fatal(err)
 	}
 	const nonce = "bc190893ba522c0aba31ae539c1bbe0855fd6f260e60cd9190bec641ad3df035"
-	writer = &Session{conn: first, selected: selected, resolved: path, identity: identity, managedWrites: true, managedChangesIdentity: nonce}
-	observer = &Session{conn: second, selected: selected, resolved: path, identity: identity, managedWrites: true, managedChangesIdentity: nonce}
+	permit := make(chan struct{}, 1)
+	writer = &Session{conn: first, selected: selected, resolved: path, identity: identity,
+		managedWrites: true, managedChangesIdentity: nonce, managedWriter: permit}
+	observer = &Session{conn: second, selected: selected, resolved: path, identity: identity,
+		managedWrites: true, managedChangesIdentity: nonce, managedWriter: permit}
 	instances.Lock()
-	instances.byFile[identity] = &localInstance{database: database, path: path, owners: 2}
+	instances.byFile[identity] = &localInstance{database: database, path: path, owners: 2, managedOwners: 2,
+		managedWrites: true, managedChangesIdentity: nonce, managedWriter: permit}
 	instances.byPath[path] = identity
 	instances.Unlock()
 	registered = true
@@ -258,6 +262,30 @@ func TestDuckDBManagedReviewedChangesRecheckCatalogAfterBegin(t *testing.T) {
 	expectManagedValue(t, observer, 1, &old)
 }
 
+func TestDuckDBManagedReviewedChangesRefuseTriggerAddedAfterPreview(t *testing.T) {
+	writer, observer := openManagedChangesFixture(t)
+	request := managedFixtureRequest(t, observer, managedFixtureUpdate("1", duckDBText("10"), duckDBText("11")))
+	if out := callReviewedChanges(t, writer, "preview", request); out.Type != "query.result" {
+		t.Fatal("fixture preview failed", out.Message)
+	}
+	managedFixtureSQL(t, observer.conn, `CREATE TABLE audit(id BIGINT PRIMARY KEY, marker BIGINT);
+		CREATE TRIGGER record_update AFTER UPDATE ON MAIN."N""ROWS" FOR EACH STATEMENT INSERT INTO audit VALUES (1, 99)`)
+	if result := managedFixtureBrowse(t, observer, `n"rows`); result.Source != nil {
+		t.Fatal("a triggered table advertised reviewed write provenance")
+	}
+	if result := managedFixtureBrowse(t, observer, "audit"); result.Source == nil {
+		t.Fatal("the table without a trigger lost its reviewed write provenance")
+	}
+	if out := callReviewedChanges(t, writer, "apply", request); out.Category != "conflict" || !out.SQLNotExecuted || out.OutcomeUnknown {
+		t.Fatal("a trigger added after Preview did not prevent Apply")
+	}
+	original := "10"
+	expectManagedValue(t, observer, 1, &original)
+	if result := managedFixtureBrowse(t, observer, "audit"); len(result.Rows) != 0 {
+		t.Fatal("the trigger wrote an unreviewed row")
+	}
+}
+
 func TestDuckDBManagedReviewedChangesRejectSourceRetargetAndUnsupportedShape(t *testing.T) {
 	writer, observer := openManagedChangesFixture(t)
 	request := managedFixtureRequest(t, observer, managedFixtureUpdate("1", duckDBText("10"), duckDBText("11")))
@@ -283,10 +311,14 @@ func TestDuckDBManagedReviewedChangesRejectSourceRetargetAndUnsupportedShape(t *
 		CREATE TABLE referenced(id BIGINT PRIMARY KEY, n BIGINT);
 		CREATE TABLE refs(id BIGINT PRIMARY KEY, n BIGINT REFERENCES referenced(id));
 		CREATE TABLE indexed(id BIGINT PRIMARY KEY, n BIGINT); CREATE INDEX an_index ON indexed(n);`)
-	for _, name := range []string{"checks", "more", "defaults", "referenced", "refs", "indexed"} {
-		if browse := managedFixtureBrowse(t, observer, name); browse.Source != nil {
-			t.Fatal("unsupported table acquired managed change provenance")
+	for _, name := range []string{"checks", "defaults", "referenced", "refs", "indexed"} {
+		want := name != "checks" && TypedReviewedRowsAvailable()
+		if browse := managedFixtureBrowse(t, observer, name); (browse.Source != nil) != want {
+			t.Fatal("table provenance does not match the reviewed constraint scope", name)
 		}
+	}
+	if result := managedFixtureBrowse(t, observer, "more"); (result.Source != nil) != TypedReviewedRowsAvailable() {
+		t.Fatal("wider all-BIGINT table did not match typed grid capability")
 	}
 	request = managedFixtureRequest(t, observer, managedFixtureUpdate("1", duckDBText("10"), duckDBText("11")))
 	if callReviewedChanges(t, writer, "preview", request).Type != "query.result" {

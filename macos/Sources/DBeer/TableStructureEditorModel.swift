@@ -6,6 +6,7 @@ struct TableStructureExecutionReview: Identifiable, Sendable {
     let plan: StructurePlan
     let draft: StructureDraft
     var validation: StructureValidationOutcome? = nil
+    var duckDBEvidence: DuckDBStructureEvidence? = nil
     var id: String { outcome.executionId }
 }
 
@@ -29,12 +30,23 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     let schema: String
     private let originalCreate: Bool
     let duckDBStructureScope: DuckDBStructureScope?
+    private let supportsTypedDuckDBCreate: () -> Bool
+    private let supportsDuckDBColumnDefinitions: () -> Bool
+    private let supportsDuckDBRebuildMetadata: () -> Bool
+    private let supportsDuckDBRebuildChecks: () -> Bool
+    private let supportsDuckDBARTExpressions: () -> Bool
     @Published private(set) var closing = false
     @Published private(set) var create: Bool
     @Published var table: String { didSet { if !StructureTarget.sameIdentifier(table, oldValue) { baseline = nil; preview = nil; validation = nil } } }
     @Published var draft = StructureDraft(columns: [TableStructureEditorModel.emptyColumn]) {
         didSet {
-            let required = profile.engine == .mariadb && draft.isMariaDBNativeStorageAppend ? 4 : draft.minimumAuthoringVersion
+            duckDBCreateKeyOrder = nil
+            duckDBBackfillRawValue = nil
+            duckDBBackfillRawSource = nil
+            let needsVersionFour = (profile.engine == .mariadb && draft.isMariaDBNativeStorageAppend) ||
+                (isDuckDBReconstruction && draft.authoringVersion == 4)
+            let explicitCreate = isDuckDBCreate && draft.authoringVersion == 2
+            let required = needsVersionFour ? 4 : (explicitCreate ? 2 : draft.minimumAuthoringVersion)
             if draft.authoringVersion != required {
                 var normalized = draft; normalized.authoringVersion = required; draft = normalized
             }
@@ -60,9 +72,20 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private(set) var draftFileVersion: SQLFileVersion?
     private var savedDraftDocument: StructureDraftDocument?
     private var restoredDraftDocument: StructureDraftDocument?
+    private var duckDBDraftRevision: String?
+    private var duckDBInspectionOwner: DuckDBInspectionOwner?
+    @Published private(set) var comparedTable: DuckDBComparedTable?
+    private var comparisonProfilesCurrent: (@MainActor () -> Bool)?
+    private var unacknowledgedDuckDBExecutionID: String?
+    @Published private(set) var duckDBInspection: DuckDBInspectionResult?
+    @Published private(set) var importedDuckDBEvidence: DuckDBStructureEvidence?
+    private var reboundDuckDBDraft = false
     private var sessionID: String?
     private var executionSessionID: String?
-    private var columnAppendExecutionBaseline: StructureBaseline?
+    private var columnEditExecutionBaseline: StructureBaseline?
+    private var duckDBCreateKeyOrder: [Int]?
+    private var duckDBBackfillRawValue: String?
+    private var duckDBBackfillRawSource: String?
     private var sessionNeedsReplacement = false
     private var queryID: String?
     private var cancelRequested = false
@@ -108,6 +131,11 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     private let changed: (TableStructureExecutionReview) -> Void
 
     init(profile: SavedConnection, schema: String, table: String, create: Bool, duckDBScope: DuckDBStructureScope? = nil,
+         supportsTypedDuckDBCreate: @escaping () -> Bool = { false },
+         supportsDuckDBColumnDefinitions: @escaping () -> Bool = { false },
+         supportsDuckDBRebuildMetadata: @escaping () -> Bool = { false },
+         supportsDuckDBRebuildChecks: @escaping () -> Bool = { false },
+         supportsDuckDBARTExpressions: @escaping () -> Bool = { false },
          history: [StructureOutcome] = [], historyReviews: [TableStructureExecutionReview] = [],
          connect: @escaping () async throws -> String,
          send: @escaping (BackendCommand) async throws -> BackendMessage,
@@ -115,6 +143,11 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
          bindingIsCurrent: @escaping () -> Bool, authoringSupported: @escaping () -> Bool = { false }, indexAuthoringSupported: @escaping () -> Bool = { false }, destructiveSupported: @escaping () -> Bool = { false }, reconstructionSupported: @escaping () -> Bool = { false }, mariaDBGeneratedColumnsSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementCreateSupported: @escaping () -> Bool = { false }, mariaDBDropColumnSupported: @escaping () -> Bool = { false }, mariaDBDropTableSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementRemovalSupported: @escaping () -> Bool = { false }, mariaDBAutoIncrementEnableSupported: @escaping () -> Bool = { false }, mariaDBSignednessSupported: @escaping () -> Bool = { false }, mariaDBRequiredBackfillSupported: @escaping () -> Bool = { false }, mariaDBExplicitCreateSupported: @escaping () -> Bool = { false }, mariaDBNumericReorderSupported: @escaping () -> Bool = { false }, mariaDBNumericRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedRebuildSupported: @escaping () -> Bool = { false }, mariaDBMixedReorderSupported: @escaping () -> Bool = { false }, mariaDBVirtualExpressionSupported: @escaping () -> Bool = { false }, mariaDBCollationSupported: @escaping () -> Bool = { false }, mariaDBNativeStorageAppendSupported: @escaping () -> Bool = { false }, mariaDBIntegerNarrowingSupported: @escaping () -> Bool = { false }, mariaDBCharsetSupported: @escaping () -> Bool = { false }, mariaDBVarcharWidenSupported: @escaping () -> Bool = { false }, mariaDBDecimalNarrowingSupported: @escaping () -> Bool = { false }, mariaDBVarcharNarrowingSupported: @escaping () -> Bool = { false }, mariaDBStoredAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistoryAppendSupported: @escaping () -> Bool = { false }, mariaDBTimestampHistorySupported: @escaping () -> Bool = { false }, confirmPlan: @escaping (StructurePlan, StructureDraft) async -> Bool = { _, _ in false }, authorizeValidation: @escaping (StructureApply, StructurePlan, String) async throws -> String? = { _, _, _ in nil }, operationsAllowed: @escaping () -> Bool = { true }, sessionIsKnownClosed: @escaping () async -> Bool = { false }, changed: @escaping (TableStructureExecutionReview) -> Void) {
         self.profile = profile; self.schema = schema; self.table = table; self.create = create; self.originalCreate = create; self.history = history + historyReviews.map(\.outcome); self.historyReviews = historyReviews
         self.duckDBStructureScope = profile.engine == .duckdb ? (duckDBScope ?? (create ? .table : .artIndex)) : nil
+        self.supportsTypedDuckDBCreate = supportsTypedDuckDBCreate
+        self.supportsDuckDBColumnDefinitions = supportsDuckDBColumnDefinitions
+        self.supportsDuckDBRebuildMetadata = supportsDuckDBRebuildMetadata
+        self.supportsDuckDBRebuildChecks = supportsDuckDBRebuildChecks
+        self.supportsDuckDBARTExpressions = supportsDuckDBARTExpressions
         self.connect = connect; self.send = send; self.authorize = authorize; self.authoringSupported = authoringSupported; self.indexAuthoringSupported = indexAuthoringSupported
         self.reconstructionSupported = reconstructionSupported; self.destructiveSupported = destructiveSupported; self.confirmPlan = confirmPlan; self.authorizeValidation = authorizeValidation
         self.mariaDBGeneratedColumnsSupported = mariaDBGeneratedColumnsSupported
@@ -142,13 +175,183 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         self.mariaDBMixedRebuildSupported = mariaDBMixedRebuildSupported
         self.mariaDBMixedReorderSupported = mariaDBMixedReorderSupported
         self.bindingIsCurrent = bindingIsCurrent; self.operationsAllowed = operationsAllowed; self.sessionIsKnownClosed = sessionIsKnownClosed; self.changed = changed
-        if isDuckDBCreate { draft = initialDraft }
+        if duckDBStructureScope != nil { draft = initialDraft }
     }
-    var isDuckDBCreate: Bool { duckDBStructureScope == .table }
+    var isDuckDBCreate: Bool { duckDBStructureScope == .table || duckDBStructureScope == .sequenceCreate || duckDBStructureScope == .enumCreate }
+    var duckDBCreateColumnLimit: Int { DuckDBStructureCreateAdmission.maximumColumns - (duckDBStructureScope == .enumCreate ? 1 : 0) }
+    var typedDuckDBCreateAvailable: Bool { isDuckDBCreate && supportsTypedDuckDBCreate() }
+    var duckDBRebuildMetadataAvailable: Bool { isDuckDBReconstruction && supportsDuckDBRebuildMetadata() }
+    var duckDBColumnDefinitionsAvailable: Bool { typedDuckDBCreateAvailable && supportsDuckDBColumnDefinitions() }
+    var canEditDuckDBCreateDraft: Bool {
+        isDuckDBCreate && baseline != nil && outcome == nil && !isBusy && !closing && !invalidated
+    }
+
+    var duckDBCreatePrimaryKeyColumns: [Int] {
+        if let duckDBCreateKeyOrder { return duckDBCreateKeyOrder }
+        var remaining = draft.columns.indices.filter { !draft.columns[$0].nullable }
+        return (draft.keys?.first(where: { $0.kind == "primary" })?.columns ?? []).compactMap { name in
+            guard let index = remaining.firstIndex(where: { StructureTarget.sameIdentifier(draft.columns[$0].name, name) })
+            else { return nil }
+            return remaining.remove(at: index)
+        }
+    }
+
+    func updateDuckDBCreateDraft(_ edited: StructureDraft, keyOrder: [Int]) {
+        var edited = edited
+        let secondary = (edited.keys ?? []).filter { $0.kind != "primary" }
+        var keys: [StructureKeyEdit] = []
+        if !keyOrder.isEmpty {
+            keys.append(.init(action: "add", kind: "primary", name: "PRIMARY",
+                              columns: keyOrder.map { edited.columns[$0].name }))
+        }
+        var counts: [String: Int] = [:]
+        for var key in secondary {
+            counts[key.kind, default: 0] += 1
+            let ordinal = counts[key.kind] ?? 1
+            key.name = key.kind.uppercased() + (ordinal == 1 ? "" : " \(ordinal)")
+            keys.append(key)
+        }
+        let required = edited.columns.indices.contains { !keyOrder.contains($0) && !edited.columns[$0].nullable }
+        let extended = edited.duckDBEnum != nil || edited.duckDBSequence != nil || required || keyOrder.isEmpty || !secondary.isEmpty || DuckDBColumnDefinition.needed(edited)
+        edited.authoringVersion = typedDuckDBCreateAvailable && extended ? 2 : nil
+        edited.keys = keys.isEmpty ? nil : keys
+        draft = edited
+        // Preserve key positions while an in-progress rename leaves duplicate or empty names.
+        duckDBCreateKeyOrder = keyOrder
+    }
+
+    func setDuckDBCreateColumnName(_ name: String, at index: Int) {
+        guard canEditDuckDBCreateDraft, draft.columns.indices.contains(index) else { return }
+        var edited = draft
+        let old = edited.columns[index].name
+        if !old.isEmpty, edited.columns.filter({ StructureTarget.sameIdentifier($0.name, old) }).count == 1 {
+            if edited.duckDBSequence?.column.utf8.elementsEqual(old.utf8) == true {
+                edited.duckDBSequence?.column = name
+            }
+            for i in edited.columns.indices where i != index {
+                if var recipe = DuckDBVirtualColumn.parse(edited.columns[i], in: draft.columns),
+                   StructureTarget.sameIdentifier(recipe.source, old) {
+                    recipe.source = name
+                    edited.columns[i].generated = .init(storage: "virtual", expression: recipe.expression)
+                }
+            }
+            for i in (edited.keys ?? []).indices {
+                let operands = edited.keys?[i].columns
+                edited.keys?[i].columns = operands?.map { StructureTarget.sameIdentifier($0, old) ? name : $0 }
+            }
+        }
+        edited.columns[index].name = name
+        updateDuckDBCreateDraft(edited, keyOrder: duckDBCreatePrimaryKeyColumns)
+    }
+
+    func setDuckDBCreateColumnType(_ type: StructureDataType, at index: Int) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable, draft.columns.indices.contains(index) else { return }
+        var edited = draft
+        if edited.columns[index].type.kind != type.kind {
+            edited.columns[index].generated = nil
+            edited.columns[index].default = .init(kind: "none")
+        }
+        edited.columns[index].type = type
+        updateDuckDBCreateDraft(edited, keyOrder: duckDBCreatePrimaryKeyColumns)
+    }
+
+    func addDuckDBCreateColumn() {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable,
+              draft.columns.count < duckDBCreateColumnLimit else { return }
+        var edited = draft
+        edited.columns.append(.init(name: "", type: .init(kind: "bigint"), nullable: true, default: .init(kind: "none")))
+        updateDuckDBCreateDraft(edited, keyOrder: duckDBCreatePrimaryKeyColumns)
+    }
+
+    func removeDuckDBCreateColumn(at index: Int) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable, draft.columns.count > 1,
+              draft.columns.indices.contains(index) else { return }
+        let order = duckDBCreatePrimaryKeyColumns.filter { $0 != index }.map { $0 > index ? $0 - 1 : $0 }
+        var edited = draft
+        edited.columns.remove(at: index)
+        updateDuckDBCreateDraft(edited, keyOrder: order)
+    }
+
+    func setDuckDBCreatePrimaryKey(_ selected: Bool, at index: Int) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable, draft.columns.indices.contains(index) else { return }
+        var order = duckDBCreatePrimaryKeyColumns
+        guard order.contains(index) != selected, !selected || draft.columns[index].generated == nil else { return }
+        if selected { order.append(index) }
+        else { order.removeAll { $0 == index } }
+        var edited = draft
+        edited.columns[index].nullable = !selected
+        if selected && edited.columns[index].default.kind == "null" { edited.columns[index].default = .init(kind: "none") }
+        updateDuckDBCreateDraft(edited, keyOrder: order)
+    }
+
+    func setDuckDBCreateNullable(_ nullable: Bool, at index: Int) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable, draft.columns.indices.contains(index),
+              !duckDBCreatePrimaryKeyColumns.contains(index), draft.columns[index].generated == nil else { return }
+        var edited = draft
+        edited.columns[index].nullable = nullable
+        if !nullable && edited.columns[index].default.kind == "null" { edited.columns[index].default = .init(kind: "none") }
+        updateDuckDBCreateDraft(edited, keyOrder: duckDBCreatePrimaryKeyColumns)
+    }
+
+    var duckDBCreateSecondaryKeys: [StructureKeyEdit] {
+        (draft.keys ?? []).filter { $0.kind != "primary" }
+    }
+
+    func addDuckDBCreateKey(_ kind: String) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable, ["unique", "foreign"].contains(kind),
+              duckDBCreateSecondaryKeys.count < DuckDBReconstructionAdmission.maximumSecondaryKeys else { return }
+        let key = kind == "foreign" ? DuckDBReconstructionAdmission.foreignDraft().keys?.first :
+            StructureKeyEdit(action: "add", kind: "unique", name: "UNIQUE", columns: [])
+        guard let key else { return }
+        var edited = draft
+        edited.keys = (edited.keys ?? []) + [key]
+        updateDuckDBCreateDraft(edited, keyOrder: duckDBCreatePrimaryKeyColumns)
+    }
+
+    func editDuckDBCreateKey(_ name: String, edit: (inout StructureKeyEdit) -> Void) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable,
+              let index = draft.keys?.firstIndex(where: { $0.name == name && $0.kind != "primary" }) else { return }
+        var edited = draft
+        if var key = edited.keys?[index] {
+            edit(&key)
+            edited.keys?[index] = key
+            updateDuckDBCreateDraft(edited, keyOrder: duckDBCreatePrimaryKeyColumns)
+        }
+    }
+
+    func removeDuckDBCreateKey(_ name: String) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable else { return }
+        var edited = draft
+        edited.keys?.removeAll { $0.name == name && $0.kind != "primary" }
+        updateDuckDBCreateDraft(edited, keyOrder: duckDBCreatePrimaryKeyColumns)
+    }
+
+    func moveDuckDBCreatePrimaryKey(at index: Int, by offset: Int) {
+        guard canEditDuckDBCreateDraft, typedDuckDBCreateAvailable, offset == -1 || offset == 1 else { return }
+        var order = duckDBCreatePrimaryKeyColumns
+        guard order.indices.contains(index), order.indices.contains(index + offset) else { return }
+        order.swapAt(index, index + offset)
+        updateDuckDBCreateDraft(draft, keyOrder: order)
+    }
+
+    func adoptDuckDBTuningProposal(_ proposal: DuckDBTuningProposal) -> Bool {
+        guard bindingIsCurrent(), operationsAllowed(), isDuckDBARTIndex,
+              !isBusy, !closing, !invalidated, preview == nil, outcome == nil, let baseline,
+              profile.duckdb?.reviewedWrites == true, !profile.policy.readOnly else { return false }
+        guard usesTypedDuckDBART, let candidate = proposal.draft(for: baseline) else {
+            error = "The selected table does not match the tested columns, primary key, indexes or rows. No tuning draft was loaded."
+            return false
+        }
+        draft = candidate
+        statusNotice = "Loaded the tested ART column for this table on " + profile.name + ". Review a fresh Preview before applying."
+        return true
+    }
+
     var isDuckDBARTIndex: Bool { duckDBStructureScope == .artIndex }
     var isDuckDBARTIndexDrop: Bool { duckDBStructureScope == .artIndexDrop }
     var duckDBARTIndexToRemove: String? {
         guard isDuckDBARTIndexDrop, let baseline, DuckDBARTIndexAdmission.admitsDropLoad(baseline) else { return nil }
+        if usesTypedDuckDBART { return draft.indexes?.first?.name }
         return baseline.indexes?.first?.name
     }
     func setDuckDBARTIndexRemoval(_ selected: Bool) {
@@ -157,8 +360,147 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     }
     var isDuckDBColumnAppend: Bool { duckDBStructureScope == .columnAppend }
     func setDuckDBAppendedColumnName(_ name: String) {
+        setDuckDBAppendedColumn(name: name, type: draft.columns.first?.type ?? DuckDBAppendColumnType.bigint.initialType)
+    }
+
+    func setDuckDBAppendedColumn(name: String, type: StructureDataType) {
         guard isDuckDBColumnAppend, baseline != nil, outcome == nil, !isBusy, !closing, !invalidated else { return }
-        draft = name.isEmpty ? initialDraft : DuckDBColumnAppendAdmission.draft(name: name)
+        draft = name.isEmpty && type == DuckDBAppendColumnType.bigint.initialType ? initialDraft :
+            DuckDBColumnAppendAdmission.draft(name: name, type: type)
+    }
+    var isDuckDBColumnRename: Bool { duckDBStructureScope == .columnRename }
+    var duckDBRenameColumn: String? { baseline.flatMap(DuckDBColumnRenameAdmission.payload) }
+
+    func setDuckDBRenamedColumnName(_ name: String) {
+        guard isDuckDBColumnRename, let column = duckDBRenameColumn, outcome == nil, !isBusy, !closing, !invalidated else { return }
+        draft = name.isEmpty ? initialDraft : DuckDBColumnRenameAdmission.draft(column: column, newName: name)
+    }
+
+    var isDuckDBReconstruction: Bool { duckDBStructureScope == .reconstruction }
+
+    var duckDBReconstructionKeys: [StructureKey] {
+        guard isDuckDBReconstruction else { return [] }
+        return baseline?.keys ?? []
+    }
+
+    var duckDBSecondaryKeys: [StructureKey] {
+        duckDBReconstructionKeys.filter { $0.kind != "primary" }
+    }
+
+    var duckDBPrimaryCandidates: [String] {
+        guard isDuckDBReconstruction, let columns = baseline?.columns else { return [] }
+        return columns.filter { !$0.nullable }.map(\.name)
+    }
+
+    var duckDBExistingForeignKey: StructureKey? {
+        duckDBSecondaryKeys.first { $0.kind == "foreign" }
+    }
+
+    func setDuckDBForeignKeyChange(_ action: String) {
+        guard let key = duckDBExistingForeignKey else { return }
+        setDuckDBKeyChange(name: key.name, action: action)
+    }
+
+    func setDuckDBKeyChange(name: String, action: String) {
+        guard let key = duckDBReconstructionKeys.first(where: { $0.name == name }),
+              outcome == nil, !isBusy, !closing, !invalidated else { return }
+        draft = ["replace", "drop"].contains(action) ? DuckDBReconstructionAdmission.keyChange(key, action: action) : initialDraft
+    }
+
+    func setDuckDBNewKey(_ kind: String?) {
+        guard isDuckDBReconstruction, baseline != nil, outcome == nil, !isBusy, !closing, !invalidated else { return }
+        guard let kind else { draft = initialDraft; return }
+        if kind == "primary" {
+            guard duckDBReconstructionKeys.first?.kind != "primary", !duckDBPrimaryCandidates.isEmpty else { return }
+            draft = DuckDBReconstructionAdmission.keyDraft(.init(action: "add", kind: "primary", name: "PRIMARY", columns: []))
+            return
+        }
+        guard duckDBSecondaryKeys.count < DuckDBReconstructionAdmission.maximumSecondaryKeys else { return }
+        switch kind {
+        case "foreign": draft = DuckDBReconstructionAdmission.foreignDraft()
+        case "unique": draft = DuckDBReconstructionAdmission.keyDraft(.init(action: "add", kind: "unique", name: "UNIQUE", columns: []))
+        default: break
+        }
+    }
+
+    func setDuckDBForeignKey(_ selected: Bool) {
+        setDuckDBNewKey(selected ? "foreign" : nil)
+    }
+
+    var duckDBConversionTypes: [DuckDBAppendColumnType] {
+        supportsDuckDBRebuildChecks() ? DuckDBReconstructionAdmission.numericTypes : DuckDBReconstructionAdmission.basicNumericTypes
+    }
+
+    var duckDBConversionColumns: [StructureObservedColumn] {
+        guard isDuckDBReconstruction, let baseline else { return [] }
+        return DuckDBReconstructionAdmission.convertibleColumns(baseline).filter {
+            supportsDuckDBRebuildChecks() || !DuckDBAppendColumnType.extendedNative($0.nativeType)
+        }
+    }
+
+    func setDuckDBConversion(column: String?, type: StructureDataType? = nil) {
+        guard isDuckDBReconstruction, baseline != nil, outcome == nil, !isBusy, !closing, !invalidated else { return }
+        guard let column else { draft = initialDraft; return }
+        guard let original = duckDBConversionColumns.first(where: { $0.name.utf8.elementsEqual(column.utf8) }) else { return }
+        let selection = type ?? (original.nativeType == "INTEGER" ? DuckDBAppendColumnType.bigint : .numeric).initialType
+        draft = DuckDBReconstructionAdmission.conversionDraft(name: column, type: selection)
+    }
+
+    func setDuckDBReconstruction(_ selected: Bool) {
+        guard isDuckDBReconstruction, baseline != nil, outcome == nil, !isBusy, !closing, !invalidated,
+              (draft.reconstruct == true) != selected else { return }
+        draft = selected ? DuckDBReconstructionAdmission.draft() : initialDraft
+    }
+
+    func setDuckDBReconstructionColumnOrder(_ selected: Bool) {
+        guard isDuckDBReconstruction, draft.reconstruct == true, draft.columns.isEmpty,
+              let baseline, baseline.columns.count > 1,
+              outcome == nil, !isBusy, !closing, !invalidated, (draft.columnOrder != nil) != selected else { return }
+        draft = DuckDBReconstructionAdmission.draft(columnOrder: selected ? baseline.columns.map(\.name) : nil)
+    }
+
+    var duckDBBackfillAvailable: Bool {
+        isDuckDBReconstruction && baseline.map(DuckDBReconstructionAdmission.admitsBackfill) == true
+    }
+
+    var duckDBBackfillValue: String? {
+        duckDBBackfillRawValue ?? DuckDBReconstructionAdmission.backfillValue(draft)
+    }
+
+    var duckDBBackfillSources: [String] {
+        guard let type = draft.columns.first?.type, let native = DuckDBAppendColumnType.nativeType(type) else { return [] }
+        return baseline?.columns.filter { $0.nativeType == native }.map(\.name) ?? []
+    }
+
+    var duckDBBackfillSource: String? {
+        duckDBBackfillRawSource ?? DuckDBReconstructionAdmission.parsedBackfill(draft)?.source
+    }
+
+    func setDuckDBBackfillSource(_ source: String?) {
+        guard canEditDuckDBBackfill, let column = draft.columns.first else { return }
+        if let source, !duckDBBackfillSources.contains(where: { $0.utf8.elementsEqual(source.utf8) }) { return }
+        updateDuckDBBackfill(name: column.name, type: column.type, value: duckDBBackfillValue, source: source)
+    }
+
+    private var canEditDuckDBBackfill: Bool {
+        duckDBBackfillAvailable && draft.reconstruct == true && draft.columnOrder == nil &&
+            outcome == nil && !isBusy && !closing && !invalidated
+    }
+
+    func setDuckDBBackfill(_ selected: Bool) {
+        guard canEditDuckDBBackfill, draft.columns.isEmpty == selected else { return }
+        draft = selected ? DuckDBReconstructionAdmission.backfillDraft() : DuckDBReconstructionAdmission.draft()
+    }
+
+    func setDuckDBBackfill(name: String, type: StructureDataType, value: String?) {
+        guard canEditDuckDBBackfill, !draft.columns.isEmpty else { return }
+        updateDuckDBBackfill(name: name, type: type, value: value, source: draft.columns.first?.type == type ? duckDBBackfillSource : nil)
+    }
+
+    private func updateDuckDBBackfill(name: String, type: StructureDataType, value: String?, source: String?) {
+        draft = DuckDBReconstructionAdmission.backfillDraft(name: name, type: type, value: value, source: source)
+        duckDBBackfillRawValue = value
+        duckDBBackfillRawSource = source
     }
 
     var isDuckDBPayloadWiden: Bool { duckDBStructureScope == .payloadWiden }
@@ -172,16 +514,39 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         draft = selected ? DuckDBPayloadWidenAdmission.draft(column: column) : initialDraft
     }
     var duckDBARTIndexColumn: String? {
-        guard isDuckDBARTIndex, let baseline else { return nil }
+        guard isDuckDBARTIndex, let baseline, !usesTypedDuckDBART else { return nil }
         return DuckDBARTIndexAdmission.valueColumn(baseline)
     }
 
+    var duckDBARTExpressionsAvailable: Bool { usesTypedDuckDBART && isDuckDBARTIndex && supportsDuckDBARTExpressions() }
+
+    var duckDBUniqueARTIndexAvailable: Bool {
+        guard isDuckDBARTIndex, let baseline, DuckDBStructureScope.artIndex.admitsLoad(baseline) else { return false }
+        return usesTypedDuckDBART || baseline.limitations == [DuckDBARTIndexAdmission.uniqueAvailable]
+    }
+
     func setDuckDBARTIndexName(_ name: String) {
-        guard let column = duckDBARTIndexColumn, outcome == nil else { return }
-        draft = name.isEmpty ? initialDraft : DuckDBARTIndexAdmission.draft(name: name, column: column)
+        setDuckDBARTIndex(name: name, unique: draft.indexes?.first?.unique == true)
+    }
+
+    func setDuckDBARTIndexUnique(_ unique: Bool) {
+        guard duckDBUniqueARTIndexAvailable else { return }
+        setDuckDBARTIndex(name: draft.indexes?.first?.name ?? "", unique: unique)
+    }
+
+    private func setDuckDBARTIndex(name: String, unique: Bool) {
+        if usesTypedDuckDBART {
+            updateTypedARTIndex(name: name, columns: typedARTColumns, unique: unique)
+            return
+        }
+        guard let column = duckDBARTIndexColumn, !isBusy, !closing, !invalidated, outcome == nil else { return }
+        draft = name.isEmpty && !unique ? initialDraft :
+            DuckDBARTIndexAdmission.draft(name: name, column: column, unique: unique ? true : nil)
     }
 
     private var initialDraft: StructureDraft {
+        if duckDBStructureScope == .enumCreate { return DuckDBEnumCreate.initialDraft }
+        if duckDBStructureScope == .sequenceCreate { return DuckDBSequenceCreate.initialDraft }
         if isDuckDBCreate { return DuckDBStructureCreateAdmission.draft() }
         return .init(columns: create ? [Self.emptyColumn] : [])
     }
@@ -375,7 +740,14 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     var indexAuthoringAvailable: Bool { profile.engine != .sqlite && indexAuthoringSupported() }
     private var authoringPermitted: Bool {
         if let scope = duckDBStructureScope {
-            return baseline.map { scope.validDraft(draft, for: $0) } == true
+            if let comparedTable, scope != .table || target != comparedTable.object.target ||
+                draft != comparedTable.object.draft || comparisonProfilesCurrent?() != true { return false }
+            if scope == .artIndex && draft.requiresIndexAuthoring && !duckDBARTExpressionsAvailable { return false }
+            if scope == .reconstruction, let baseline, !supportsDuckDBRebuildChecks(),
+               DuckDBReconstructionAdmission.requiresExtendedConversion(draft, baseline: baseline) { return false }
+            if scope == .reconstruction && DuckDBReconstructionAdmission.needsMetadata(draft) && !duckDBRebuildMetadataAvailable { return false }
+            if scope == .table && DuckDBColumnDefinition.needed(draft) && !duckDBColumnDefinitionsAvailable { return false }
+            return baseline.map { scope.validDraft(draft, for: $0, supportsTypedCreate: typedDuckDBCreateAvailable) } == true
         }
         return (!draft.mariaDBMixedRebuild || mariaDBMixedReconstructionDraftPermitted) &&
             (!draft.mariaDBVarcharWiden || mariaDBVarcharWidenDraftPermitted) &&
@@ -415,12 +787,12 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             autoIncrementCreateSupported: mariaDBAutoIncrementCreateAvailable)
     }
     private var needsAuthoring: Bool { draft.requiresAuthoringV2 || !create && draft.columns.count > 1 }
-    var canReconcileRenamedTarget: Bool { outcomeReview?.plan.resultTarget != nil && outcome?.state == "outcomeUnknown" }
+    var canReconcileRenamedTarget: Bool { !isDuckDBTableAction && outcomeReview?.plan.resultTarget != nil && outcome?.state == "outcomeUnknown" }
     var canPreview: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && baseline != nil && advancedDraftPermitted &&
         draft.valid(for: profile.engine) && hasExactReconstructionOrder && authoringPermitted && outcome == nil && (operationSupport?.permits("structure.preview", legacyAllowed: true) ?? true) }
     var canApply: Bool { !isBusy && !closing && operationsAllowed() && !invalidated && preview != nil && authoringPermitted && outcome == nil && !profile.policy.readOnly && (operationSupport?.availability("structure.apply").map { $0.state == .available } ?? true) }
     var canValidateData: Bool {
-        !isBusy && !closing && operationsAllowed() && !invalidated && (destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted || mariaDBDecimalNarrowingDraftPermitted) &&
+        !isBusy && !closing && operationsAllowed() && !invalidated && (isDuckDBReconstruction || destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted || mariaDBDecimalNarrowingDraftPermitted) &&
             preview?.validationChecks.isEmpty == false && authoringPermitted && outcome == nil &&
             (operationSupport?.permits("structure.validate", legacyAllowed: true) ?? true)
     }
@@ -432,11 +804,13 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         return expected.count == actual.count && Set(expected).count == expected.count && Set(actual) == Set(expected)
     }
     func moveReconstructionColumn(at index: Int, by offset: Int) {
-        guard !isBusy, !closing, !invalidated, outcome == nil, reconstructionAvailable || mariaDBNumericReorderAvailable || mariaDBMixedReorderAvailable && draft.isMariaDBMixedReorder,
+        guard !isBusy, !closing, !invalidated, outcome == nil,
+              isDuckDBReconstruction && draft.reconstruct == true || reconstructionAvailable ||
+                  mariaDBNumericReorderAvailable || mariaDBMixedReorderAvailable && draft.isMariaDBMixedReorder,
               var order = draft.columnOrder, order.indices.contains(index), order.indices.contains(index + offset) else { return }
         order.swapAt(index, index + offset)
         draft.columnOrder = order
-        draft.allowDestructive = nil
+        if !isDuckDBReconstruction { draft.allowDestructive = nil }
     }
     var target: StructureTarget { .init(schema: schema, table: table, create: create) }
     var canCheckExecutionStatus: Bool {
@@ -454,7 +828,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         }
         return !invalidated
     }
-    func invalidate() { invalidated = true; preview = nil; baseline = nil; validation = nil; error = "The catalog changed. Close and reopen this draft before applying any changes." }
+    func invalidate() { duckDBInspection = nil; invalidated = true; preview = nil; baseline = nil; validation = nil; error = "The catalog changed. Close and reopen this draft before applying any changes." }
     private func requireBinding() throws {
         guard validateBinding(), !cancelRequested, !closing, operationsAllowed() else { throw ExecutionPolicyError(message: "The structure operation was cancelled or its connection changed.") }
     }
@@ -482,6 +856,30 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         operationSupport = response.operationSupport
         return reply
     }
+    func loadComparedTable(_ item: DuckDBComparedTable, profilesCurrent: @escaping @MainActor () -> Bool) async {
+        guard duckDBStructureScope == .table, create, schema == "main", table.isEmpty, baseline == nil,
+              preview == nil, outcome == nil, sessionID == nil, comparedTable == nil, !hasPendingDuckDBDraft,
+              !isBusy, !closing, item.matchesManagedTarget(profile) else { return }
+        comparedTable = item
+        comparisonProfilesCurrent = profilesCurrent
+        table = item.object.target.table
+        draft = item.object.draft
+        await load()
+    }
+
+    // Verify both original snapshots through the last approval. Once Apply
+    // dispatches, the target can legitimately change and Status stays usable.
+    private func requireCurrentComparison() async throws {
+        guard let item = comparedTable else { return }
+        let unchanged = await Task.detached { item.inputsUnchanged() }.value
+        try requireBinding()
+        guard unchanged, comparisonProfilesCurrent?() == true, item.matchesManagedTarget(profile),
+              target == item.object.target, draft == item.object.draft else {
+            preview = nil
+            throw ExecutionPolicyError(message: "The comparison inputs or table draft changed. Compare the source and target again.")
+        }
+    }
+
     func load(useResultTarget: Bool = false) async {
         guard duckDBStructureScope == nil || outcome == nil else { return }
         guard !isBusy, !closing, !targetWasDropped, operationsAllowed(), target.valid, validateBinding() else { return }
@@ -489,6 +887,13 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         let reconcilingExecution = outcomeReview != nil
         defer { isBusy = false }
         do {
+            let file = DuckDBInspectionOwner(profile)
+            let revision = duckDBStructureScope == nil ? nil : DuckDBStructureDraftBinding.fileRevision(profile)
+            try await requireCurrentComparison()
+            if duckDBStructureScope != nil, let pending = restoredDraftDocument {
+                try await verifyDuckDBDraftFile(pending, baseline: nil)
+                try requireBinding()
+            }
             if sessionID != nil {
                 let helperClosed = await sessionIsKnownClosed()
                 try requireBinding()
@@ -550,6 +955,20 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             } else if freshBaseline.mariaDBTimestampHistory != nil {
                 throw BackendTransportError(.invalidMessage)
             }
+            if duckDBStructureScope != nil {
+                if let pending = restoredDraftDocument {
+                    try await verifyDuckDBDraftFile(pending, baseline: freshBaseline)
+                    try requireBinding()
+                    guard draft == pending.draft, target == pending.target else { throw StructureDraftFileError.changedDraft }
+                }
+                guard file == DuckDBInspectionOwner(profile) else { throw DuckDBInspectionOwner.changedFile }
+                try await requireCurrentComparison()
+                duckDBInspectionOwner = file
+                duckDBInspection = nil
+                let current = DuckDBStructureDraftBinding.fileRevision(profile)
+                duckDBDraftRevision = revision == current ? current : nil
+                reboundDuckDBDraft = restoredDraftDocument != nil
+            }
             if let outcome { history.append(outcome) }
             if let outcomeReview, !historyReviews.contains(where: { $0.id == outcomeReview.id }) { historyReviews.append(outcomeReview) }
             if !StructureTarget.sameIdentifier(table, freshBaseline.target.table) { table = freshBaseline.target.table }
@@ -560,8 +979,8 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             outcomeReview = nil
             outcome = nil
             executionSessionID = nil
-            columnAppendExecutionBaseline = nil
-            draft = restoredDraftDocument?.draft ?? initialDraft
+            columnEditExecutionBaseline = nil
+            draft = comparedTable?.object.draft ?? restoredDraftDocument?.draft ?? initialDraft
             restoredDraftDocument = nil
             fileNotice = nil
             if reconcilingExecution {
@@ -587,7 +1006,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         guard sessionID == originalSession else { throw BackendTransportError(.invalidMessage) }
         sessionID = nil
         executionSessionID = nil
-        columnAppendExecutionBaseline = nil
+        columnEditExecutionBaseline = nil
         sessionNeedsReplacement = false
         operationSupport = nil
         try requireBinding()
@@ -599,12 +1018,24 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         let frozen = draft
         defer { isBusy = false }
         do {
+            try await requireCurrentComparison()
+            if reboundDuckDBDraft, let savedDraftDocument {
+                try await verifyDuckDBDraftFile(savedDraftDocument, baseline: baseline)
+                try requireBinding()
+                guard draft == frozen else { throw StructureDraftFileError.changedDraft }
+            }
             var scoped = frozen
             if mariaDBStoredAppendDraftPermitted { scoped.mariaDBStoredAppend = true }
             let reply = try await request("preview", .init(baselineId: baseline.id, draft: scoped))
             try requireBinding()
+            try await requireCurrentComparison()
             let expectedResult = frozen.renameTable.map { StructureTarget(schema: schema, table: $0, create: false) }
             guard draft == frozen, reply.plan?.valid == true, reply.plan?.baselineId.utf8.elementsEqual(baseline.id.utf8) == true, reply.plan?.target == target, reply.plan?.resultTarget == expectedResult, reply.plan?.droppedTarget == frozen.dropTable else { throw BackendTransportError(.invalidMessage) }
+            if comparedTable != nil || isDuckDBARTIndex || isDuckDBReconstruction || duckDBStructureScope == .tableActions || duckDBStructureScope == .sequenceCreate || duckDBStructureScope == .enumCreate {
+                guard let plan = reply.plan, duckDBStructureScope?.matchesPlan(plan, frozen, baseline) == true else {
+                    throw BackendTransportError(.invalidMessage)
+                }
+            }
             if scoped.mariaDBStoredAppend {
                 guard reply.plan?.matchesMariaDBStoredAppend(scoped, baseline: baseline) == true else {
                     throw BackendTransportError(.invalidMessage)
@@ -676,7 +1107,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         do {
             guard let authorization = try await authorizeValidation(invocation, plan, sessionID) else { return }
             try requireBinding()
-            guard preview == plan, draft == frozen, destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted || mariaDBDecimalNarrowingDraftPermitted else {
+            guard preview == plan, draft == frozen, isDuckDBReconstruction || destructiveAvailable || mariaDBSignednessDraftPermitted || mariaDBIntegerNarrowingDraftPermitted || mariaDBCharsetDraftPermitted || mariaDBVarcharNarrowingDraftPermitted || mariaDBDecimalNarrowingDraftPermitted else {
                 throw ExecutionPolicyError(message: "The draft changed. Prepare a fresh preview before validation.")
             }
             let reply = try await request("validate", .init(validation: invocation), authorization: authorization)
@@ -693,10 +1124,24 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         isBusy = true; cancelRequested = false; error = nil
         let reviewedDraft = draft
         let reviewedValidation = validation
+        let reviewedBaseline = baseline
+        let file = duckDBInspectionOwner
+        func record(_ execution: StructureOutcome) {
+            var review = TableStructureExecutionReview(outcome: execution, plan: plan, draft: reviewedDraft, validation: reviewedValidation)
+            if let file, let scope = duckDBStructureScope, let reviewedBaseline,
+               let comparison = DuckDBInspectionComparison(baseline: reviewedBaseline, draft: reviewedDraft, scope: scope) {
+                review.duckDBEvidence = .init(owner: file.digest, operation: scope.rawValue, digest: plan.digest,
+                                             comparison: comparison, outcome: execution)
+            }
+            outcomeReview = review
+            changed(review)
+        }
         let apply = StructureApply(planId: plan.id, digest: plan.digest, executionId: UUID().uuidString)
         defer { isBusy = false; isApplying = false }
         do {
-            let confirmsOnAssessment = duckDBStructureScope == .artIndexDrop
+            try await requireCurrentComparison()
+            let confirmsOnAssessment = duckDBStructureScope?.confirmsOnAssessment == true ||
+                (duckDBStructureScope != nil && plan.destructive == true)
             if !confirmsOnAssessment && (duckDBStructureScope != nil || plan.requiresDestructiveAuthoring ||
                 reviewedDraft.requiresDestructiveAuthoring || reviewedDraft.hasReconstructionIntent) {
                 guard await confirmPlan(plan, reviewedDraft) else { return }
@@ -706,11 +1151,23 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
                 }
             }
             guard let authorization = try await authorize(apply, plan, sessionID) else { return }
+            try await requireCurrentComparison()
+            if reboundDuckDBDraft, let savedDraftDocument {
+                do { try await verifyDuckDBDraftFile(savedDraftDocument, baseline: baseline) }
+                catch { preview = nil; throw error }
+            }
             try requireBinding()
             guard preview == plan, draft == reviewedDraft, authoringPermitted else { throw ExecutionPolicyError(message: "The draft changed. Prepare a fresh preview.") }
+            guard duckDBStructureScope == nil || file == DuckDBInspectionOwner(profile) else {
+                preview = nil
+                throw DuckDBInspectionOwner.changedFile
+            }
+            duckDBInspection = nil
             isApplying = true
             executionSessionID = sessionID
-            if isDuckDBColumnAppend { columnAppendExecutionBaseline = baseline }
+            if isDuckDBColumnAppend || isDuckDBColumnRename || isDuckDBReconstruction || isDuckDBARTIndex || isDuckDBARTIndexDrop || isDuckDBTableAction {
+                columnEditExecutionBaseline = baseline
+            }
             let reply = try await request("apply", .init(apply: apply), authorization: authorization)
             guard reply.valid(for: "structure.apply.result"), let acknowledged = reply.outcome,
                   matchesExecution(acknowledged, plan: plan, executionID: apply.executionId) else {
@@ -720,7 +1177,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             outcome = reply.outcome; preview = nil; baseline = nil
             if let observed = outcome?.observed { create = observed.target.create }
             else if outcome?.state == "applied" { create = false }
-            if let outcome { let review = TableStructureExecutionReview(outcome: outcome, plan: plan, draft: reviewedDraft, validation: reviewedValidation); outcomeReview = review; changed(review) }
+            if let outcome { record(outcome) }
             _ = validateBinding()
         } catch {
             self.error = error.localizedDescription
@@ -739,7 +1196,9 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
                     state: unknown ? "outcomeUnknown" : (cancelled ? "cancelled" : "failed"),
                     steps: evidence,
                     refreshError: "Reconcile explicitly to load the current structure.")
-                preview = nil; baseline = nil; if let outcome { let review = TableStructureExecutionReview(outcome: outcome, plan: plan, draft: reviewedDraft, validation: reviewedValidation); outcomeReview = review; changed(review) }
+                if unknown && duckDBStructureScope != nil { unacknowledgedDuckDBExecutionID = apply.executionId }
+                preview = nil; baseline = nil
+                if let outcome { record(outcome) }
             }
         }
     }
@@ -786,6 +1245,10 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             }
             var updated = review
             updated.outcome = retained
+            if retained.state != "applying" {
+                updated.duckDBEvidence = review.duckDBEvidence?.replacingOutcome(retained)
+                unacknowledgedDuckDBExecutionID = nil
+            }
             if let report = reply.validation { updated.validation = report }
             outcomeReview = updated
             outcome = retained
@@ -817,11 +1280,16 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         guard value.valid, value.executionId.utf8.elementsEqual(executionID.utf8),
               value.planId.utf8.elementsEqual(plan.id.utf8), value.steps.count == plan.sql.count,
               value.droppedTarget == (plan.droppedTarget && value.state == "applied") else { return false }
+        if isDuckDBTableAction {
+            guard let original = columnEditExecutionBaseline else { return false }
+            return DuckDBTableActions.matchesReceipt(value, plan: plan, draft: outcomeReview?.draft ?? draft, original: original)
+        }
         if plan.droppedTarget && profile.engine == .mariadb { return value.observed == nil }
         if let scope = duckDBStructureScope {
             guard let observed = value.observed else { return value.state == "applying" || value.refreshError?.isEmpty == false }
-            if scope == .columnAppend && columnAppendExecutionBaseline == nil { return false }
-            let original = columnAppendExecutionBaseline ?? baseline
+            if (scope == .columnAppend || scope == .columnRename || scope == .reconstruction ||
+                scope == .artIndex || scope == .artIndexDrop) && columnEditExecutionBaseline == nil { return false }
+            let original = columnEditExecutionBaseline ?? baseline
             return value.state == "applied" && scope.observes(observed, target: plan.target, draft: outcomeReview?.draft ?? draft, original: original)
         }
         guard let observed = value.observed else { return true }
@@ -848,25 +1316,134 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     }
 
     private func preservesAcknowledgements(_ value: StructureOutcome, from previous: StructureOutcome, plan: StructurePlan) -> Bool {
+        if duckDBStructureScope != nil && previous.state != "applying" &&
+            unacknowledgedDuckDBExecutionID != previous.executionId {
+            return StructureTarget.intentBytes(previous) == StructureTarget.intentBytes(value)
+        }
         guard previous.steps.count == plan.sql.count else { return true }
         return previous.steps.indices.allSatisfy { index in
             previous.steps[index].state != "applied" || value.steps[index].state == "applied"
         }
     }
 
+    var duckDBReports: [DuckDBStructureEvidence] {
+        var ids = Set<String>()
+        return ([outcomeReview?.duckDBEvidence, importedDuckDBEvidence] + historyReviews.map(\.duckDBEvidence))
+            .compactMap { $0 }.filter { ids.insert($0.id).inserted }
+    }
+
+    var canInspectDuckDB: Bool {
+        duckDBStructureScope != nil && !isBusy && !closing && !invalidated && operationsAllowed() &&
+            preview == nil && outcome?.state != "applying"
+    }
+
+    func inspectDuckDB(_ evidence: DuckDBStructureEvidence) async {
+        guard canInspectDuckDB, duckDBReports.contains(evidence), evidence.valid else { return }
+        isBusy = true; cancelRequested = false; error = nil; statusNotice = nil; duckDBInspection = nil
+        defer { isBusy = false }
+        do {
+            try requireBinding()
+            guard let owner = DuckDBInspectionOwner(profile), owner.digest == evidence.owner else {
+                throw DuckDBInspectionOwner.changedFile
+            }
+            if evidence.comparison.renameTo != nil, duckDBStructureScope != .tableActions {
+                throw ExecutionPolicyError(message: "Open the table actions editor to inspect both names in a rename report.")
+            }
+            if evidence.comparison.needsViews, duckDBStructureScope != .reconstruction {
+                throw ExecutionPolicyError(message: "Open the reconstruction editor to inspect the table and its views together.")
+            }
+            if (evidence.comparison.planned?.duckDBEnum != nil) != (duckDBStructureScope == .enumCreate) {
+                throw ExecutionPolicyError(message: "Open the matching structure editor to inspect the table and type together.")
+            }
+            if (evidence.comparison.planned?.sequence != nil) != (duckDBStructureScope == .sequenceCreate) {
+                throw ExecutionPolicyError(message: "Open the matching structure editor to inspect the table and sequence together.")
+            }
+            if sessionID != nil {
+                let closed = await sessionIsKnownClosed()
+                try requireBinding()
+                if sessionNeedsReplacement || closed {
+                    try await retireSessionForReload(helperClosed: closed)
+                    baseline = nil
+                    validation = nil
+                }
+            }
+            if sessionID == nil { sessionID = try await connect() }
+            try requireBinding()
+            guard owner == DuckDBInspectionOwner(profile) else { throw DuckDBInspectionOwner.changedFile }
+            let inspection = DuckDBInspection(planId: evidence.outcome.planId, executionId: evidence.id,
+                device: owner.device, inode: owner.inode, tables: evidence.comparisons.map(\.table),
+                includeMetadata: evidence.comparison.needsMetadata ? true : nil, includeViews: evidence.comparison.needsViews ? true : nil,
+                sequence: evidence.comparison.planned?.sequence, duckDBEnum: evidence.comparison.planned?.duckDBEnum)
+            let reply = try await request("migration.reconcile", .init(migration: .init(duckDBInspection: inspection)))
+            try requireBinding()
+            guard owner == DuckDBInspectionOwner(profile), !sessionNeedsReplacement,
+                  reply.valid(for: "structure.migration.reconcile.result"),
+                  let result = reply.migration?.duckDBInspection, result.matches(inspection) else {
+                throw BackendTransportError(.invalidMessage)
+            }
+            duckDBInspection = result
+        } catch { self.error = "Unable to inspect the current structure. " + error.localizedDescription }
+    }
+
+    func openDuckDBReport(from url: URL) async {
+        guard duckDBStructureScope != nil, !isBusy, !closing else { return }
+        isBusy = true; error = nil; fileNotice = nil
+        defer { isBusy = false }
+        do {
+            let evidence = try await Task.detached {
+                let file = try SQLFileBinding.read(url, maximumBytes: DuckDBStructureEvidence.maximumBytes)
+                return try DuckDBStructureEvidence.decode(file.text)
+            }.value
+            guard !closing else { return }
+            if let previous = duckDBReports.first(where: { $0.id == evidence.id }) {
+                guard previous == evidence else {
+                    throw ExecutionPolicyError(message: "A different receipt already exists for this execution. The original evidence is unchanged.")
+                }
+            } else { importedDuckDBEvidence = evidence }
+            fileNotice = "Opened saved evidence for review. No database connection or SQL was requested."
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func saveDuckDBReport(to url: URL, expected: DuckDBStructureEvidence, version: SQLFileVersion?) async {
+        guard !isBusy, !closing, duckDBReports.contains(expected) else { return }
+        isBusy = true; error = nil; fileNotice = nil
+        defer { isBusy = false }
+        do {
+            let text = try expected.encoded()
+            _ = try await Task.detached {
+                try SQLFileBinding.write(text, to: url, expectedVersion: version, maximumBytes: DuckDBStructureEvidence.maximumBytes)
+            }.value
+            fileNotice = "Saved the structure report. It cannot authorize or replay an execution."
+        } catch { self.error = error.localizedDescription }
+    }
+
     var portableDraft: StructureDraftDocument {
+        if duckDBStructureScope != nil {
+            if let pending = restoredDraftDocument, pending.target == target, pending.draft == draft { return pending }
+            if let document = duckDBDraftDocument(revision: duckDBDraftRevision) { return document }
+        }
         if let review = outcomeReview {
             return .init(engine: profile.engine, target: review.plan.target, draft: review.draft)
         }
         return .init(engine: profile.engine, target: target, draft: draft)
     }
-    var canSaveDraft: Bool { !isBusy && !closing && portableDraft.valid }
-    var canOpenDraft: Bool { duckDBStructureScope == nil && !isBusy && !closing && !invalidated && outcome == nil }
+    var canSaveDraft: Bool {
+        comparedTable == nil && !isBusy && !closing && (duckDBStructureScope == nil || !invalidated && outcome == nil && baseline != nil) && portableDraft.valid
+    }
+    var canOpenDraft: Bool { comparedTable == nil && !isBusy && !closing && !invalidated && outcome == nil }
+    var hasPendingDuckDBDraft: Bool { duckDBStructureScope != nil && restoredDraftDocument != nil }
     var draftFileLabel: String? {
         guard let draftFileURL else { return nil }
         return draftFileURL.lastPathComponent + (savedDraftDocument == portableDraft ? " · Saved" : " · Edited")
     }
-    var exportablePlan: StructurePlan? { preview ?? outcomeReview?.plan }
+    var exportablePlan: StructurePlan? {
+        guard let scope = duckDBStructureScope else { return preview ?? outcomeReview?.plan }
+        guard canApply, bindingIsCurrent(), sessionID != nil, !sessionNeedsReplacement, !cancelRequested,
+              let owner = duckDBInspectionOwner, let revision = duckDBDraftRevision, let baseline, let preview,
+              baseline.target == target, preview.valid, scope.matchesPlan(preview, draft, baseline),
+              owner == DuckDBInspectionOwner(profile), revision == DuckDBStructureDraftBinding.fileRevision(profile) else { return nil }
+        return preview
+    }
 
     func saveDraft(to url: URL, expectedDocument: StructureDraftDocument, expectedVersion: SQLFileVersion?) async {
         guard canSaveDraft else { return }
@@ -875,6 +1452,15 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         error = nil
         defer { isBusy = false }
         do {
+            if let scope = duckDBStructureScope {
+                guard validateBinding(), let binding = expectedDocument.duckDBBinding, let baseline,
+                      let path = profile.duckdb?.path else { throw StructureDraftFileError.incompatibleTarget }
+                let destination = url.resolvingSymlinksInPath().standardizedFileURL
+                let database = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+                guard destination != database, destination.path != database.path + ".wal" else { throw SQLFileBindingError.invalidTarget }
+                try binding.verify(scope, profile: profile, document: expectedDocument, baseline: baseline,
+                                   supportsTypedCreate: typedDuckDBCreateAvailable)
+            }
             let version = try await Task.detached {
                 try StructureDraftStore.write(expectedDocument, to: url, expectedVersion: expectedVersion)
             }.value
@@ -904,6 +1490,13 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
             guard portableDraft == expectedDocument, outcome == nil, validateBinding() else {
                 throw StructureDraftFileError.changedDraft
             }
+            if let scope = duckDBStructureScope {
+                guard let binding = document.duckDBBinding else { throw StructureDraftFileError.incompatibleTarget }
+                try binding.verify(scope, profile: profile, document: document, baseline: baseline,
+                                   supportsTypedCreate: typedDuckDBCreateAvailable)
+                duckDBDraftRevision = nil
+                reboundDuckDBDraft = false
+            }
             table = document.target.table
             baseline = nil
             preview = nil
@@ -917,7 +1510,8 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         } catch { self.error = error.localizedDescription }
     }
 
-    func exportSQL(to url: URL, expectedPlan: StructurePlan, expectedVersion: SQLFileVersion?) async {
+    func exportSQL(to url: URL, expectedPlan: StructurePlan, expectedVersion: SQLFileVersion?,
+                   duckDBDestination: DuckDBStructureSQLExport.Destination? = nil) async {
         guard !isBusy, !closing, exportablePlan == expectedPlan else {
             error = StructureDraftFileError.changedDraft.localizedDescription
             return
@@ -926,6 +1520,32 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
         error = nil
         defer { isBusy = false }
         do {
+            if let scope = duckDBStructureScope {
+                guard expectedVersion == nil, let baseline, let path = profile.duckdb?.path,
+                      let revision = duckDBDraftRevision, let owner = duckDBInspectionOwner,
+                      let session = sessionID else { throw StructureDraftFileError.changedDraft }
+                let destination = try duckDBDestination ?? DuckDBStructureSQLExport.Destination(url)
+                guard destination.url.absoluteString.utf8.elementsEqual(url.absoluteString.utf8) else {
+                    throw SQLFileBindingError.invalidTarget
+                }
+                if reboundDuckDBDraft, let savedDraftDocument {
+                    try await verifyDuckDBDraftFile(savedDraftDocument, baseline: baseline)
+                }
+                guard !(await sessionIsKnownClosed()) else {
+                    throw ExecutionPolicyError(message: "The original connection is unavailable. Reload the structure and preview again.")
+                }
+                try await requireCurrentComparison()
+                try requireBinding()
+                guard sessionID == session, !sessionNeedsReplacement, outcome == nil, preview == expectedPlan,
+                      self.baseline == baseline, target == baseline.target, owner == DuckDBInspectionOwner(profile),
+                      authoringPermitted else { throw StructureDraftFileError.changedDraft }
+                let text = try DuckDBStructureSQLExport.text(expectedPlan, scope: scope, baseline: baseline, draft: draft)
+                try await Task.detached {
+                    try destination.write(text, database: path, revision: revision)
+                }.value
+                fileNotice = "Reviewed SQL saved for manual execution. The script omits DBeer’s data checks and approval."
+                return
+            }
             let text = try StructureDraftStore.sql(expectedPlan)
             _ = try await Task.detached {
                 try SQLFileBinding.write(text, to: url, expectedVersion: expectedVersion)
@@ -939,6 +1559,7 @@ final class TableStructureEditorModel: ObservableObject, Identifiable {
     func discard(forClosing: Bool = false) {
         guard !isBusy, forClosing || !closing else { return }
         restoredDraftDocument = nil
+        reboundDuckDBDraft = false
         draft = initialDraft; preview = nil
     }
     func stop() async {

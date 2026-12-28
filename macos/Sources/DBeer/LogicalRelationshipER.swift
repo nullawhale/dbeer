@@ -16,7 +16,10 @@ enum LogicalRelationshipER {
             let sourceProfile = currentProfiles[relationship.source.profileID]
             let targetProfile = currentProfiles[relationship.target.profileID]
             let notice: String?
-            if identities[relationship.source.profileID] != relationship.source.profileFingerprint || identities[relationship.target.profileID] != relationship.target.profileFingerprint {
+            if identities[relationship.source.profileID] != relationship.source.profileFingerprint ||
+                identities[relationship.target.profileID] != relationship.target.profileFingerprint ||
+                relationship.source.engine == .duckdb &&
+                    (sourceProfile.map(relationship.source.matches) != true || targetProfile.map(relationship.target.matches) != true) {
                 notice = "The original profile is missing or changed. Edit and validate the local mapping before use."
             } else if !metadataIsCurrent || currentSources.map({ !$0.contains(relationship.source.profileID) || !$0.contains(relationship.target.profileID) }) == true {
                 notice = "Saved user-confirmed mapping. Current-session column metadata is not verified; navigation validates it again."
@@ -73,6 +76,12 @@ extension ApplicationWorkspace {
     func openLogicalRelationshipEndpoint(_ edge: ERRelationship, target: Bool, from document: SQLDocument) async {
         guard let id = edge.logicalID, let relationship = logicalRelationships.relationship(id: id),
               logicalRelationshipProfilesMatch(relationship), canStartOperation(document) else { return }
+        if relationship.source.engine == .duckdb && relationship.isCrossProfile {
+            guard edge.source == relationship.source.tableID, edge.target == relationship.target.tableID,
+                  edge.key.sameMapping(as: relationship.key) else { return }
+            await openDuckDBLinkEndpoint(relationship, target: target, from: document)
+            return
+        }
         let endpoint = target ? relationship.target : relationship.source
         _ = await openData(.init(profileID: endpoint.profileID, name: endpoint.name, kind: .object,
             schema: endpoint.schema, object: endpoint.name, objectKind: endpoint.kind), inNewTab: true)

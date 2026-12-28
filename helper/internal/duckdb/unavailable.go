@@ -19,6 +19,10 @@ func PreviewParquet(context.Context, protocol.DuckDBParquetPreviewRequest, strin
 	return protocol.DuckDBParquetPreviewResult{}, &adapter.ConnectionError{Category: "capability", Message: "DuckDB Parquet preview is unavailable in this helper build."}
 }
 
+func RunParquetImportWorker(context.Context, io.Reader, io.Writer) error {
+	return errors.New("DuckDB Parquet import is unavailable in this helper build.")
+}
+
 func Create(context.Context, string) error {
 	return &adapter.ConnectionError{Category: "capability", Message: "DuckDB is unavailable in this helper build."}
 }

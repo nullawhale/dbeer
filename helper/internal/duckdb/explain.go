@@ -30,7 +30,7 @@ func (s *Session) canExplain() bool {
 }
 
 func (s *Session) PrepareExplain(request protocol.ExplainRequest) (adapter.PreparedExplain, error) {
-	if !s.canExplain() || request.Parameters != nil && !s.SupportsDuckDBTypedParameters() || request.Context == nil || request.Context.TransactionStatus != "idle" {
+	if !s.canExplain() || request.Parameters != nil && !s.admitsTypedParameters(request.Parameters) || request.Context == nil || request.Context.TransactionStatus != "idle" {
 		return adapter.PreparedExplain{}, errors.New("DuckDB Explain requires its original idle read-only owner.")
 	}
 	if request.DuckDBWorkingCopy {
@@ -81,7 +81,7 @@ func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) 
 		failed.SQLCompleted = receipt.completed
 		return failed
 	}
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		category, message := "sql", "DuckDB could not complete the selected Explain."
 		if errors.Is(err, errRawShape) {
 			category, message = "result", "DuckDB returned an unsupported native Explain result."
@@ -97,6 +97,13 @@ func (s *Session) ExecuteExplain(ctx context.Context, command protocol.Command) 
 		normalize = nil
 	}
 	response := adapter.FinishExplain(ctx, command, native, prepared, &capture, normalize)
+	// Materialization may finish before a cancellation during normalization.
+	// Keep the native completion receipt and discard the retired plan.
+	if ctx.Err() != nil {
+		failed := s.failure(ctx, command, "cancelled", errRawInterrupted.Error(), receipt.dispatched)
+		failed.SQLCompleted = receipt.completed
+		return failed
+	}
 	if normalize != nil && response.Explain.Status == "rawOnly" && prepared.Request.Mode == "analyze" && len(capture.Raw) <= 128 {
 		var state map[string]string
 		if json.Unmarshal([]byte(capture.Raw), &state) == nil && len(state) == 1 &&
@@ -158,6 +165,9 @@ func collectDuckDBExplain(ctx context.Context, conn db.Connection, sql, mode str
 		return capture, receipt, errRawShape
 	}
 	receipt.completed = true
+	if err := ctx.Err(); err != nil {
+		return capture, receipt, err
+	}
 	if db.ResultStatementType(result) != db.StatementTypeExecute || db.ResultReturnType(result) != db.ResultTypeQueryResult ||
 		db.ColumnCount(&result) != 2 || db.ColumnName(&result, 0) != "explain_key" || db.ColumnName(&result, 1) != "explain_value" ||
 		db.ColumnType(&result, 0) != db.TypeVarchar || db.ColumnType(&result, 1) != db.TypeVarchar {
@@ -198,6 +208,9 @@ func collectDuckDBExplain(ctx context.Context, conn db.Connection, sql, mode str
 	end = db.FetchChunk(result)
 	if end.Ptr != nil || db.ResultError(&result) != "" {
 		return capture, receipt, errRawShape
+	}
+	if err := ctx.Err(); err != nil {
+		return adapter.ExplainCapture{}, receipt, err
 	}
 	return capture, receipt, nil
 }

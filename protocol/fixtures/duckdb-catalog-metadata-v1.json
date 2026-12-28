@@ -1,6 +1,24 @@
 {
   "version": 6,
   "capability": "duckdbCatalogMetadataV1",
+  "relationCapability": "duckdbRelationMetadataV1",
+  "relations": {
+    "type": "catalog.batch",
+    "requestId": "relations",
+    "sessionId": "original",
+    "queryId": "relation-inventory",
+    "catalogMetadata": {
+      "selectors": [
+        {"kind": "objects", "schema": "main", "objectKind": "view"},
+        {"kind": "columns", "schema": "main", "object": "visible_view", "objectKind": "view"},
+        {"kind": "columns", "schema": "main", "object": "visible_view"},
+        {"kind": "indexes", "schema": "main", "object": "wide", "objectKind": "table"},
+        {"kind": "search", "schema": "main", "search": "VISIBLE"},
+        {"kind": "search", "search": "t00"}
+      ],
+      "pageSize": 1
+    }
+  },
   "batch": {
     "type": "catalog.batch",
     "requestId": "batch",

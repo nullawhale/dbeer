@@ -82,7 +82,7 @@ final class LogicalRelationshipEditorModel: ObservableObject, Identifiable {
     }
     var scopeDescription: String {
         if availableProfiles.contains(where: { $0.engine == .duckdb && ($0.id == sourceProfileID || $0.id == targetProfileID) }) {
-            return "Choose two tables in the same read-only DuckDB profile and map columns with identical supported types. Following a link uses the current table tab and its existing connection."
+            return "Choose stored tables in read-only DuckDB profiles and map columns with identical supported types. Connect both profiles to follow a link. A different profile opens in its own tab. JOIN SQL stays within one profile."
         }
         return "Local user-confirmed metadata only. This does not create a database constraint. Each target column uses its database equality, affinity and collation. Validation explicitly connects the selected profiles and reads column metadata. Cross-profile links navigate to independent tabs; they do not create cross-server JOIN SQL."
     }
@@ -208,12 +208,17 @@ enum LogicalRelationshipInference {
         let primary = targetColumns.filter { $0.primaryKeyPosition != nil }.sorted { $0.primaryKeyPosition! < $1.primaryKeyPosition! }
         guard !primary.isEmpty, primary.count <= LogicalRelationshipLimits.columns,
               primary.map(\.primaryKeyPosition) == Array(1...primary.count).map(Optional.some) else { return [] }
+        let duckDB = source.engine == .duckdb && target.engine == .duckdb
         let table = target.name.hasSuffix("s") && target.name.count > 1 ? String(target.name.dropLast()) : target.name
         var pairs: [LogicalRelationshipColumn] = []
         for column in primary {
             let candidates = sourceColumns.filter { item in
                 let expected = asciiFold(table + "_" + column.name)
-                return asciiFold(item.name) == expected && family(item.nativeType) != nil && family(item.nativeType) == family(column.nativeType)
+                guard asciiFold(item.name) == expected else { return false }
+                if duckDB {
+                    return item.nativeType.utf8.elementsEqual(column.nativeType.utf8) && DuckDBERJoin.supports(column.nativeType)
+                }
+                return family(item.nativeType) != nil && family(item.nativeType) == family(column.nativeType)
             }
             guard candidates.count == 1, let match = candidates.first else { return [] }
             pairs.append(.init(source: match.name, target: column.name, sourceType: match.nativeType, targetType: column.nativeType,
@@ -222,6 +227,9 @@ enum LogicalRelationshipInference {
         let label = String((source.name + " → " + target.name).prefix(256))
         let relationship = LogicalRelationship(name: label, source: source, target: target, columns: pairs, origin: .nameTypeSuggestion)
         guard relationship.isValid else { return [] }
+        if duckDB {
+            return [.init(relationship: relationship, reason: "Column names match the complete target primary key with identical DuckDB types. Review the mapping before confirming this local link.")]
+        }
         return [.init(relationship: relationship, reason: "Column names resemble the target table and its complete primary key, with matching broad type families. This is a suggestion only.")]
     }
     private static func asciiFold(_ text: String) -> Data { Data(text.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }) }

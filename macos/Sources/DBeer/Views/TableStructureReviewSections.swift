@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TableStructureBaselineDetails: View {
     let baseline: StructureBaseline
+    var limitations: [String]? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             DisclosureGroup("Columns (\(baseline.columns.count))") {
@@ -48,7 +49,16 @@ struct TableStructureBaselineDetails: View {
                     }
                 }.padding(.leading, 8)
             }
-            ForEach(Array(baseline.limitations.enumerated()), id: \.offset) { _, limitation in
+            if let views = baseline.duckDBViews {
+                Text("Preserved view projections").font(.subheadline)
+                ForEach(views, id: \.name) { view in
+                    Text("\(view.name) reads \(view.table) (\(view.columns.joined(separator: ", ")))")
+                        .font(.caption).textSelection(.enabled)
+                }
+                Text("The rebuild keeps these views and their source columns. Review a new plan if a definition changes.")
+                    .font(.caption).appSecondaryText()
+            }
+            ForEach(Array((limitations ?? baseline.limitations).enumerated()), id: \.offset) { _, limitation in
                 Text(limitation).font(.caption).appSecondaryText().textSelection(.enabled)
             }
         }
@@ -75,7 +85,11 @@ struct TableStructureExecutionReportView: View {
             }
             if let error = review.outcome.refreshError { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
             if let observed = review.outcome.observed {
-                DisclosureGroup("Observed structure after this execution") { TableStructureBaselineDetails(baseline: observed) }
+                DisclosureGroup("Observed structure after this execution") {
+                    TableStructureBaselineDetails(baseline: observed,
+                        limitations: observed.engine == "duckdb" && review.plan.risks == [DuckDBStructureCreateAdmission.typedLimitation] ?
+                            review.plan.risks : nil)
+                }
             } else if review.outcome.droppedTarget {
                 Text("Table deletion was acknowledged. Review the per-step evidence and any warnings; no resulting table structure was loaded.").font(.caption).appSecondaryText()
             } else {
@@ -272,9 +286,9 @@ struct TableStructureValidationView: View {
     var body: some View {
         GroupBox("Separate data validation") {
             VStack(alignment: .leading, spacing: 8) {
-                Text(outcome.map { "Validation observation: " + $0.state } ?? "Not run. Preview reads structure metadata and does not run these data checks.")
+                Text(outcome.map { "Validation observation: " + $0.state } ?? "Not run. Preview prepares these checks. Choose Validate Data to run them.")
                     .font(.subheadline).textSelection(.enabled)
-                Text("These reads may scan all rows and evaluate the disclosed builtin expressions. Results describe the observed data; later writes and server behavior can change the result. Validation does not authorize or execute Apply.")
+                Text("These reads may scan all rows and evaluate the disclosed builtin expressions. Later writes and server behavior can change the result. Validation does not authorize or execute Apply.")
                     .font(.caption).appSecondaryText()
                 ForEach(Array(checks.enumerated()), id: \.offset) { _, check in
                     VStack(alignment: .leading, spacing: 4) {

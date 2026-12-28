@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+const DuckDBReconstructionViewsCapability = "duckdbReconstructionViewsV1"
+const DuckDBReconstructionChecksCapability = "duckdbReconstructionChecksV1"
+
 const StructureAdvancedKindsCapability = tableedit.AdvancedKindsCapability
 
 const StructureAuthoringCapability = tableedit.AuthoringCapability
@@ -52,7 +55,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 	if !JSONUnicodeValid(raw) || !structureNoNull(raw) {
 		return r, false
 	}
-	fields, ok := changesObject(raw, "target|baselineId|draft|apply|validation|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|observeMariaDBMixedRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|observeMariaDBVarcharNarrowing|observeMariaDBDecimalNarrowing|reconcileMariaDBTimestampHistory|observeMariaDBTimestampHistoryAppend")
+	fields, ok := changesObject(raw, "target|baselineId|draft|duckDBReconstructionChecks|apply|validation|observeDuckDBViews|observeDuckDBARTContent|observeMariaDBSignedness|observeMariaDBVirtualExpression|observeMariaDBAutoIncrementRemoval|observeMariaDBAutoIncrementEnable|observeMariaDBCollation|observeMariaDBNumericRebuild|observeMariaDBMixedRebuild|mariaDBCreateEngine|observeMariaDBNativeStorageAppend|observeMariaDBIntegerNarrowing|observeMariaDBCharset|observeMariaDBVarcharWiden|observeMariaDBVarcharNarrowing|observeMariaDBDecimalNarrowing|reconcileMariaDBTimestampHistory|observeMariaDBTimestampHistoryAppend")
 	if !ok {
 		return r, false
 	}
@@ -64,7 +67,7 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			delete(fields, key)
 		}
 	}
-	for _, name := range []string{"observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBMixedRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBDecimalNarrowing", "observeMariaDBAutoIncrementEnable", "observeMariaDBTimestampHistoryAppend"} {
+	for _, name := range []string{"observeDuckDBViews", "observeDuckDBARTContent", "observeMariaDBVirtualExpression", "observeMariaDBCollation", "observeMariaDBNativeStorageAppend", "observeMariaDBNumericRebuild", "observeMariaDBMixedRebuild", "observeMariaDBIntegerNarrowing", "observeMariaDBCharset", "observeMariaDBVarcharWiden", "observeMariaDBVarcharNarrowing", "observeMariaDBDecimalNarrowing", "observeMariaDBAutoIncrementEnable", "observeMariaDBTimestampHistoryAppend"} {
 		if marker, present := fields[name]; present {
 			if string(marker) != "true" || command != "structure.load" {
 				return r, false
@@ -92,7 +95,14 @@ func parseStructure(raw json.RawMessage, command string) (tableedit.Request, boo
 			return r, false
 		}
 	case "structure.preview":
-		if len(fields) != 2 || !structureDraftShape(fields["draft"]) {
+		expected := 2
+		if checks, exists := fields["duckDBReconstructionChecks"]; exists {
+			if string(checks) != "true" {
+				return r, false
+			}
+			expected++
+		}
+		if len(fields) != expected || !structureDraftShape(fields["draft"]) {
 			return r, false
 		}
 	case "structure.apply", "structure.validate":
@@ -153,14 +163,36 @@ func structureAuthoredShape(fields map[string]json.RawMessage) bool {
 	}
 	return true
 }
+func duckDBEnumShape(raw json.RawMessage) bool {
+	f, ok := changesObject(raw, "name|column|labels", "name", "column", "labels")
+	var labels []*string
+	if !ok || json.Unmarshal(f["labels"], &labels) != nil || len(labels) < 1 || len(labels) > 32 {
+		return false
+	}
+	for _, label := range labels {
+		if label == nil {
+			return false
+		}
+	}
+	return true
+}
+
 func structureDraftShape(raw json.RawMessage) bool {
-	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden|mariaDBVarcharNarrowing|mariaDBDecimalNarrowing|mariaDBMixedRebuild|mariaDBTimestampHistoryAppend", "columns")
+	f, ok := changesObject(raw, "columns|changes|indexes|keys|allowDestructive|renameTable|authoringVersion|dropTable|backfills|columnOrder|reconstruct|mariaDBCreateEngine|mariaDBTimestampHistory|mariaDBStoredAppend|mariaDBVarcharWiden|mariaDBVarcharNarrowing|mariaDBDecimalNarrowing|mariaDBMixedRebuild|mariaDBTimestampHistoryAppend|duckDBSequence|duckDBEnum", "columns")
 	if !ok {
 		return false
 	}
 	value := 0
 	if version, present := f["authoringVersion"]; present {
 		if json.Unmarshal(version, &value) != nil || value != 2 && value != 3 && value != 4 && value != 5 {
+			return false
+		}
+	}
+	if raw, present := f["duckDBEnum"]; present && (value != 2 || f["duckDBSequence"] != nil || !duckDBEnumShape(raw)) {
+		return false
+	}
+	if raw, present := f["duckDBSequence"]; present {
+		if _, valid := changesObject(raw, "name|column", "name", "column"); value != 2 || !valid {
 			return false
 		}
 	}

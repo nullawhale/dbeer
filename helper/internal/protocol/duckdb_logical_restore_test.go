@@ -17,6 +17,7 @@ func TestDuckDBLogicalRestoreSharedContract(t *testing.T) {
 	var fixture struct {
 		Capability     string
 		WorkerArgument string
+		ExtendedReview json.RawMessage
 		Commands       []json.RawMessage
 		Replies        []json.RawMessage
 	}
@@ -34,7 +35,7 @@ func TestDuckDBLogicalRestoreSharedContract(t *testing.T) {
 			t.Fatal("restore command acquired a SQL/session field")
 		}
 	}
-	for _, raw := range fixture.Replies {
+	for _, raw := range append(fixture.Replies, fixture.ExtendedReview) {
 		var response Response
 		var expected, observed map[string]any
 		if err := json.Unmarshal(raw, &response); err != nil || json.Unmarshal(raw, &expected) != nil {
@@ -43,6 +44,20 @@ func TestDuckDBLogicalRestoreSharedContract(t *testing.T) {
 		encoded, err := json.Marshal(response)
 		if err != nil || json.Unmarshal(encoded, &observed) != nil || !reflect.DeepEqual(observed, expected) {
 			t.Fatalf("fixture reply shape differs: %v", err)
+		}
+	}
+	var response Response
+	if err := json.Unmarshal(fixture.ExtendedReview, &response); err != nil || response.DuckDBLogicalRestoreReview == nil {
+		t.Fatal("missing extended review")
+	}
+	review := response.DuckDBLogicalRestoreReview
+	if !review.Valid() || review.Objects == nil || *review.Objects != (DuckDBLogicalObjects{Sequences: 1, EnumTypes: 1, Views: 1, Defaults: 3, Generated: 1}) {
+		t.Fatal("invalid review inventory")
+	}
+	for _, objects := range []DuckDBLogicalObjects{{}, {Views: 17}, {Sequences: -1}, {EnumTypes: 17}, {Defaults: 16, Generated: 1}} {
+		review.Objects = &objects
+		if review.Valid() {
+			t.Fatal("admitted an out-of-scope inventory")
 		}
 	}
 }

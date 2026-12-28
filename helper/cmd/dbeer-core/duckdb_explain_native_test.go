@@ -70,9 +70,14 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	}
 	send(protocol.Command{Type: "hello", RequestID: "hello", ProtocolVersion: protocol.Version})
 	if hello := read(); hello.Type != "hello.ack" || !slices.Contains(hello.Capabilities, protocol.DuckDBExplainCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBOperationSupportCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBScalarParametersCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBExactParametersCapability) ||
 		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
 		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) ||
-		!slices.Contains(hello.Capabilities, protocol.DuckDBRawExplainFormatsCapability) {
+		!slices.Contains(hello.Capabilities, protocol.DuckDBWorkingCopyDMLCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBRawExplainFormatsCapability) ||
+		!slices.Contains(hello.Capabilities, protocol.DuckDBAdditionalRawExplainFormatsCapability) {
 		t.Fatal("compiled native Explain did not negotiate")
 	}
 	send(protocol.Command{Type: "duckdb.create", RequestID: "create", Connection: &settings})
@@ -94,14 +99,23 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send(protocol.Command{Type: "connect", RequestID: "owner", Connection: &settings})
+	scalarSettings := settings
+	scalarSettings.DuckDBScalarParameters = true
+	send(protocol.Command{Type: "connect", RequestID: "owner", Connection: &scalarSettings, DuckDBOperationSupport: true})
 	owner := read()
 	if owner.Type != "connect.result" || owner.Engine != "duckdb" || owner.ExplainSupport == nil || !owner.ExplainSupport.Valid() ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBOperationSupportCapability) ||
+		owner.OperationSupport == nil || !owner.OperationSupport.Valid() ||
+		!slices.Contains(owner.OperationSupport.Operations, protocol.OperationAvailability{Operation: "explain.selection", State: "available"}) ||
 		!slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || !slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyDMLCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.DuckDBRawExplainFormatsCapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBAdditionalRawExplainFormatsCapability) ||
 		!slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || !slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBExactParametersCapability) ||
+		!slices.Contains(owner.Capabilities, protocol.DuckDBScalarParametersCapability) ||
 		owner.TransactionStatus != "idle" {
 		t.Fatal("only the exact native read-only mode should be offered")
 	}
@@ -117,6 +131,33 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		return read()
 	}
 	const query = "SELECT i % 3 AS k, count(*) FROM range(1000) AS source(i) GROUP BY k ORDER BY k"
+	// Even identical selections in the same file require fresh grants with
+	// the original source range and the actual chosen target session.
+	selected := makeRequest("SELECT :n AS n", "analyze")
+	value := "7"
+	selected.Parameters = []protocol.QueryParameter{{Name: "n", Type: "integer", Value: &value}}
+	selected.Context.TargetDocumentID = "selected-target"
+	selected.Context.RangeLocation = 17
+	selectionReview := assess("selected", selected)
+	if selectionReview.Assessment == nil || selectionReview.Assessment.Decision != "confirm" || selectionReview.Assessment.Authorization == "" {
+		t.Fatal("selected read did not receive an independent assessment")
+	}
+	selected.Context.RangeLocation = 42
+	send(protocol.Command{Type: "explain.run", RequestID: "moved", QueryID: "moved", SessionID: owner.SessionID, Explain: &selected,
+		Authorization: selectionReview.Assessment.Authorization})
+	if denied := read(); denied.Type != "error" || !denied.SQLNotExecuted {
+		t.Fatal("a moved selection reused the previous approval")
+	}
+	selectionReview = assess("moved", selected)
+	if selectionReview.Assessment == nil || selectionReview.Assessment.Decision != "confirm" || selectionReview.Assessment.Authorization == "" {
+		t.Fatal("second selection was not reviewed independently")
+	}
+	send(protocol.Command{Type: "explain.run", RequestID: "selected", QueryID: "selected", SessionID: owner.SessionID, Explain: &selected,
+		Authorization: selectionReview.Assessment.Authorization})
+	if started, done := read(), read(); started.Type != "query.started" || done.Type != "explain.result" ||
+		done.Explain == nil || !done.Explain.Valid() || !done.SQLCompleted || done.SessionID != owner.SessionID {
+		t.Fatal("selected read did not settle on its original target")
+	}
 	for _, mode := range []string{"plan", "analyze"} {
 		request := makeRequest(query, mode)
 		review := assess(mode, request)
@@ -155,10 +196,32 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 	}
 	send(protocol.Command{Type: "connect", RequestID: "copy-same-file-peer", Connection: &settings})
 	sameFilePeer := read()
-	if sameFilePeer.Type != "connect.result" || sameFilePeer.SessionID == owner.SessionID ||
+	if sameFilePeer.Type != "connect.result" || sameFilePeer.SessionID == owner.SessionID || sameFilePeer.OperationSupport != nil ||
+		slices.Contains(sameFilePeer.Capabilities, protocol.DuckDBScalarParametersCapability) ||
 		!slices.Contains(sameFilePeer.Capabilities, protocol.DuckDBReadOnlyCapability) ||
 		!slices.Contains(sameFilePeer.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) {
 		t.Fatal("ordinary profile and editor connections could not share the original file")
+	}
+	instant := "1970-01-01 05:29:59.999999+05:30"
+	instantParameters := []protocol.QueryParameter{{Name: "moment", Type: "duckdbTimestampTZ", Value: &instant}}
+	const instantSQL = "SELECT :moment AS instant"
+	for _, kind := range []string{"execute", "explain.run"} {
+		op := protocol.OperationRequest{Type: kind, SQL: instantSQL, Parameters: instantParameters}
+		if kind == "explain.run" {
+			plan := makeRequest(instantSQL, "analyze")
+			plan.Context.SessionID, plan.Parameters = sameFilePeer.SessionID, instantParameters
+			op = protocol.OperationRequest{Type: kind, Explain: &plan}
+		}
+		send(protocol.Command{Type: "operation.assess", RequestID: "old-scalar-" + kind, QueryID: "old-scalar-" + kind,
+			SessionID: sameFilePeer.SessionID, Operations: []protocol.OperationRequest{op}})
+		if denied := read(); denied.Type != "error" || denied.Category != "capability" || denied.Assessment != nil {
+			t.Fatal("scalar intent crossed over to a legacy connection on the same file")
+		}
+		send(protocol.Command{Type: kind, RequestID: "old-run-" + kind, QueryID: "old-run-" + kind,
+			SessionID: sameFilePeer.SessionID, SQL: op.SQL, Parameters: op.Parameters, Explain: op.Explain})
+		if denied := read(); denied.Type != "error" || denied.Category != "capability" || !denied.SQLNotExecuted {
+			t.Fatal("scalar dispatch did not stop at the legacy owner")
+		}
 	}
 	const copySQL = "UPDATE main.witness SET payload=-42 WHERE id=1 RETURNING id"
 	for _, sql := range []string{"SELECT 42", "WITH v AS (SELECT 1) INSERT INTO witness VALUES (2,9)",
@@ -280,6 +343,46 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 			t.Fatal("the one-use CTE review was replayed", mode)
 		}
 	}
+	for _, scope := range []string{"changed-value", "changed-type", "changed-null", "changed-owner", "unchanged"} {
+		const sql = "WITH changed AS (UPDATE main.witness SET payload=:amount WHERE id=:id RETURNING *) SELECT * FROM changed"
+		const prepared = "EXPLAIN (ANALYZE, FORMAT JSON)\nWITH changed AS (UPDATE main.witness SET payload=CAST($1 AS HUGEINT) WHERE id=CAST($2 AS BIGINT) RETURNING *) SELECT * FROM changed"
+		request := makeRequest(sql, "analyze")
+		request.DuckDBWorkingCopy = true
+		id, amount := "1", "9007199254740993"
+		request.Parameters = []protocol.QueryParameter{{Name: "id", Type: "integer", Value: &id}, {Name: "amount", Type: "hugeint", Value: &amount}}
+		review := assess("copy-bound-"+scope, request)
+		if review.Assessment == nil || review.Assessment.Decision != "confirm" || review.Assessment.Authorization == "" ||
+			len(review.Assessment.Operations) != 1 || review.Assessment.Operations[0].Explain == nil ||
+			review.Assessment.Operations[0].Explain.SQL != prepared || review.Assessment.Operations[0].Explain.DuckDBWorkingCopy != "updateCTE" {
+			t.Fatal("bound update CTE lost its prepared slots or review")
+		}
+		switch scope {
+		case "changed-value":
+			amount = "9007199254740992"
+		case "changed-type":
+			request.Parameters[1].Type = "integer"
+		case "changed-null":
+			request.Parameters[1].Value = nil
+		case "changed-owner":
+			request.Context.SessionID = sameFilePeer.SessionID
+		}
+		command := protocol.Command{Type: "explain.run", RequestID: "copy-bound-" + scope, QueryID: "copy-bound-run-" + scope,
+			SessionID: request.Context.SessionID, Explain: &request, Authorization: review.Assessment.Authorization}
+		send(command)
+		if scope == "unchanged" {
+			started, terminal := read(), read()
+			if started.Type != "query.started" || terminal.Type != "explain.result" || terminal.Explain == nil ||
+				terminal.Explain.DuckDBWorkingCopy != "updateCTE" || terminal.TransactionStatus != "idle" || terminal.SessionID != owner.SessionID ||
+				!terminal.SQLCompleted || terminal.OutcomeUnknown {
+				t.Fatal("approved bound CTE did not complete")
+			}
+			command.RequestID, command.QueryID = "copy-bound-replay", "copy-bound-run-replay"
+			send(command)
+		}
+		if refused := read(); refused.Type != "error" || !refused.SQLNotExecuted {
+			t.Fatal("changed or replayed bound CTE dispatched")
+		}
+	}
 	send(protocol.Command{Type: "execute", RequestID: "copy-sibling-read", QueryID: "copy-sibling-query",
 		SessionID: sameFilePeer.SessionID, SQL: "SELECT payload FROM main.witness WHERE id=1",
 		ResultValues: protocol.NativeResultValuesFormat})
@@ -350,6 +453,32 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		}
 	}
 	executeRead("no-grant", exactRead, "", parameters)
+	mustRefuse(read())
+	instantReview := assessRead("instant", instantSQL, instantParameters)
+	if instantReview.Assessment == nil || instantReview.Assessment.Authorization == "" {
+		t.Fatal("time-zone binding could not be reviewed")
+	}
+	instant = "1969-12-31 23:59:59.999999Z"
+	executeRead("equivalent-instant", instantSQL, instantReview.Assessment.Authorization, instantParameters)
+	mustRefuse(read())
+	instantReview = assessRead("instant-again", instantSQL, instantParameters)
+	if instantReview.Assessment == nil || instantReview.Assessment.Authorization == "" {
+		t.Fatal("replacement instant could not be reviewed")
+	}
+	executeRead("instant", instantSQL, instantReview.Assessment.Authorization, instantParameters)
+	if started, done := read(), read(); started.Type != "query.started" || done.Type != "query.result" || len(done.NativeValues) != 1 ||
+		len(done.NativeValues[0]) != 1 || done.NativeValues[0][0].NativeType != "TIMESTAMP WITH TIME ZONE" ||
+		done.NativeValues[0][0].Value == nil || *done.NativeValues[0][0].Value != "1969-12-31 23:59:59.999999+00" {
+		t.Fatal("authorized instant changed offset or precision")
+	}
+	const nanosRead = "SELECT :nanos"
+	nanos := []protocol.QueryParameter{parameter("nanos", "timestamp_ns", "2024-02-29 12:34:56.123456789")}
+	nanosReview := assessRead("nanos", nanosRead, nanos)
+	if nanosReview.Assessment == nil || nanosReview.Assessment.Authorization == "" {
+		t.Fatal("exact nanosecond review was unavailable")
+	}
+	nanos[0] = parameter("nanos", "timestamp_ns", "2024-02-29 12:34:56.123456788")
+	executeRead("changed-nanos", nanosRead, nanosReview.Assessment.Authorization, nanos)
 	mustRefuse(read())
 	for _, scope := range []string{"value", "type", "null", "sql", "unused", "original"} {
 		frozen := append(slices.Clone(parameters), parameter("unused", "text", "retained"))
@@ -434,7 +563,9 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 		}
 	}
 
-	for _, format := range []string{"text", "graphviz"} {
+	for format, rawPrefix := range map[string]string{
+		"text": "╭", "graphviz": "digraph G {", "html": "<!DOCTYPE html>", "mermaid": "flowchart TD", "yaml": "- name:",
+	} {
 		for _, mode := range []string{"plan", "analyze"} {
 			id := "raw-" + format + "-" + mode
 			request := makeRequest(boundPlan, mode)
@@ -483,8 +614,7 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 				!terminal.Connected || !terminal.SQLCompleted || terminal.OutcomeUnknown || result == nil || !result.Valid() ||
 				result.Format != format || result.Status != "rawOnly" || result.Mode != mode || !result.Complete ||
 				len(result.Roots) != 0 || len(result.Nodes) != 0 || len(result.Metrics) != 0 ||
-				format == "text" && !strings.HasPrefix(strings.TrimSpace(result.Raw), "╭") ||
-				format == "graphviz" && !strings.HasPrefix(strings.TrimSpace(result.Raw), "digraph G {") {
+				!strings.HasPrefix(strings.TrimSpace(result.Raw), rawPrefix) {
 				t.Fatal("raw Explain did not settle on the reviewed original owner", format, mode, terminal.Type, terminal.Category)
 			}
 			command.RequestID, command.QueryID = "replay-"+id, "replay-"+id
@@ -555,7 +685,9 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 			slices.Contains(owner.Capabilities, protocol.VisualExplainCapability) || slices.Contains(owner.Capabilities, protocol.DuckDBExplainCapability) ||
 			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCapability) ||
 			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyExplainCTECapability) ||
-			slices.Contains(owner.Capabilities, protocol.DuckDBRawExplainFormatsCapability) {
+			slices.Contains(owner.Capabilities, protocol.DuckDBWorkingCopyDMLCapability) ||
+			slices.Contains(owner.Capabilities, protocol.DuckDBRawExplainFormatsCapability) ||
+			slices.Contains(owner.Capabilities, protocol.DuckDBAdditionalRawExplainFormatsCapability) {
 			t.Fatal("a scoped owner could not connect or was offered Explain")
 		}
 		scopeCapability := protocol.DuckDBReviewedWriteCapability
@@ -566,6 +698,7 @@ func TestDuckDBFramedExplainKeepsReviewedReadAndOriginalTerminal(t *testing.T) {
 			t.Fatal("the owner scope was lost while adding Explain")
 		}
 		if slices.Contains(owner.Capabilities, protocol.ExplainParametersCapability) || slices.Contains(owner.Capabilities, protocol.QueryParametersCapability) ||
+			slices.Contains(owner.Capabilities, protocol.DuckDBExactParametersCapability) ||
 			assessRead("bound-scoped-"+scope, exactRead, parameters).Category != "capability" {
 			t.Fatal("a nonordinary owner acquired a typed query review")
 		}

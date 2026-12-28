@@ -224,6 +224,11 @@ func (a *analysis) query(lo, hi int, inherited []*binding, outer []source, depth
 				candidate.name = t[i+2]
 				i += 2
 			}
+			if a.context.Engine == "duckdb" && i+1 < hi && punct(t[i+1], ".") {
+				// A third component would name a catalog we never captured.
+				expectSource = false
+				continue
+			}
 			if a.context.Engine != "cassandra" && i+1 < hi && punct(t[i+1], "(") {
 				// Unknown table-valued functions do not acquire the columns of
 				// an unrelated catalog table with the same spelling.
@@ -246,6 +251,10 @@ func (a *analysis) query(lo, hi int, inherited []*binding, outer []source, depth
 			j++
 		}
 		if a.context.Engine != "cassandra" && j < hi && punct(t[j], "(") {
+			if a.context.Engine == "duckdb" {
+				// A column alias list breaks the stored ordinal/name proof.
+				candidate.logicalIdentityProven = false
+			}
 			close := a.close(j, hi)
 			names := a.columnList(j+1, close)
 			for k, name := range names {
@@ -324,6 +333,11 @@ func (a *analysis) resolve(candidate *source, ctes []*binding) {
 	}
 	// Remote active namespace/search_path is not supplied to this offline
 	// service. Only qualified, unambiguous names prove a logical endpoint.
+	if a.context.Engine == "duckdb" {
+		candidate.logicalIdentityProven = len(candidate.entries) == 1 &&
+			(candidate.schema.value != "" || candidate.entries[0].Schema == "main")
+		return
+	}
 	if len(candidate.entries) == 1 && candidate.schema.value != "" {
 		entry := candidate.entries[0]
 		candidate.logicalIdentityProven = true

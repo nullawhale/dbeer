@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"dbeer/helper/internal/adapter"
 	"dbeer/helper/internal/protocol"
@@ -25,9 +26,18 @@ func (owner *owner) runMigration(ctx context.Context, physical adapter.Session, 
 	request := c.Structure.Migration
 	var reply tableedit.MigrationReply
 	var err error
-	if atomic, ok := physical.(duckDBAtomicCreateMigrationOwner); ok && atomic.DuckDBAtomicCreateMigrationOwner() {
-		if !c.Structure.ValidDuckDBAtomicCreateMigration(c.Type) {
-			return reject("capability", "Use the dedicated DuckDB atomic CREATE migration workflow.")
+	if request.DuckDBInspection != nil {
+		inspector, ok := physical.(interface {
+			InspectDuckDBStructure(context.Context, tableedit.DuckDBInspection) (*tableedit.DuckDBInspectionResult, error)
+		})
+		if !ok || !duckDBAllowsCommand(physical, c) {
+			return reject("capability", "This owner cannot inspect current DuckDB structures.")
+		}
+		reply.DuckDBInspection, err = inspector.InspectDuckDBStructure(ctx, *request.DuckDBInspection)
+	} else if atomic, ok := physical.(duckDBAtomicCreateMigrationOwner); ok && atomic.DuckDBAtomicCreateMigrationOwner() {
+		mixedPreview := duckDBAllowsAtomicCreateAppend(physical) && c.Structure.ValidDuckDBAtomicCreateAppend(c.Type)
+		if !mixedPreview && !c.Structure.ValidDuckDBAtomicCreateMigration(c.Type) {
+			return reject("capability", "Use the dedicated DuckDB atomic migration workflow.")
 		}
 		a, ok := physical.(tableedit.DuckDBAtomicCreateMigrationAdapter)
 		if !ok {
@@ -37,7 +47,11 @@ func (owner *owner) runMigration(ctx context.Context, physical adapter.Session, 
 		case "structure.migration.preview":
 			owner.invalidateGrant()
 			owner.structure.Close()
-			reply, err = owner.migration.PreviewDuckDBAtomicCreate(ctx, a, *request.Draft)
+			if mixedPreview {
+				reply, err = owner.migration.PreviewDuckDBAtomicCreateAppend(ctx, a, *request.Draft)
+			} else {
+				reply, err = owner.migration.PreviewDuckDBAtomicCreate(ctx, a, *request.Draft)
+			}
 		case "structure.migration.apply":
 			reply, err = owner.migration.ApplyDuckDBAtomicCreate(ctx, a, *request.Apply)
 		case "structure.migration.close":
@@ -76,6 +90,18 @@ func (owner *owner) runMigration(ctx context.Context, physical adapter.Session, 
 	}
 	if err != nil {
 		return reject("validation", err.Error())
+	}
+	if reply.Plan != nil && reply.Plan.DuckDBAtomicCreateAppend {
+		plan := *reply.Plan
+		plan.Baselines = slices.Clone(plan.Baselines)
+		for i := range plan.Baselines {
+			baseline := &plan.Baselines[i]
+			if baseline.DuckDBColumnAppend {
+				projected := structureWireReply(tableedit.Reply{Baseline: baseline}, tableedit.Request{})
+				plan.Baselines[i] = *projected.Baseline
+			}
+		}
+		reply.Plan = &plan
 	}
 	r := protocol.Response{Type: c.Type + ".result", Connected: physical.TransactionStatus() != "unknown", TransactionStatus: physical.TransactionStatus(), Structure: &tableedit.Reply{Migration: &reply}}
 	raw, encodeErr := json.Marshal(r)

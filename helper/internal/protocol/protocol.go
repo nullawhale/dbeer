@@ -41,6 +41,12 @@ type Connection struct {
 	SSLRootCert           string           `json:"sslRootCert,omitempty"`
 	Policy                *ExecutionPolicy `json:"policy,omitempty"`
 
+	DuckDBLinkOwner           string                   `json:"duckdbLinkOwner,omitempty"`
+	DuckDBScalarParameters    bool                     `json:"duckdbScalarParameters,omitempty"`
+	DuckDBSearchPredicates    bool                     `json:"duckdbSearchPredicates,omitempty"`
+	DuckDBSearchPreview       bool                     `json:"duckdbSearchPreview,omitempty"`
+	DuckDBSearchRelations     bool                     `json:"duckdbSearchRelations,omitempty"`
+	DuckDBSearchScalarMatches bool                     `json:"duckdbSearchScalarMatches,omitempty"`
 	DuckDBFileIdentity        *DuckDBAgentFileIdentity `json:"duckdbFileIdentity,omitempty"`
 	DuckDBSchemaWatchSource   string                   `json:"duckdbSchemaWatchSource,omitempty"`
 	DuckDBSchemaWatchIdentity string                   `json:"-"`
@@ -56,6 +62,8 @@ func (connection Connection) DatabaseEngine() string {
 }
 
 type Command struct {
+	DuckDBOperationSupport   bool                             `json:"duckdbOperationSupport,omitempty"`
+	DuckDBCheckpointReview   string                           `json:"duckdbCheckpointReview,omitempty"`
 	TuningSettingObservation *TuningSettingObservationRequest `json:"tuningSettingObservation,omitempty"`
 	TuningInspect            *TuningInspectRequest            `json:"tuningInspect,omitempty"`
 	TuningValidation         *TuningValidationRequest         `json:"tuningValidation,omitempty"`
@@ -176,21 +184,25 @@ func parseExportRequest(raw json.RawMessage) (*ExportRequest, bool) {
 }
 
 type CatalogRequest struct {
-	DuckDBIncomingSourceQueryID string                      `json:"duckdbIncomingSourceQueryId,omitempty"`
-	DuckDBProfileSample         *DuckDBProfileSampleRequest `json:"duckdbProfileSample,omitempty"`
-	RelationshipScope           *SQLiteRelationshipScope    `json:"relationshipScope,omitempty"`
-	TypeChange                  *TypeChange                 `json:"typeChange,omitempty"`
-	Kind                        string                      `json:"kind"`
-	Schema                      string                      `json:"schema,omitempty"`
-	Object                      string                      `json:"object,omitempty"`
-	ObjectKind                  string                      `json:"objectKind,omitempty"`
-	Identity                    string                      `json:"identity,omitempty"`
-	Search                      string                      `json:"search,omitempty"`
-	Cursor                      string                      `json:"cursor,omitempty"`
-	Page                        int                         `json:"page,omitempty"`
-	Sort                        []CatalogSort               `json:"sort,omitempty"`
-	Filters                     []CatalogFilter             `json:"filters,omitempty"`
-	FilterExpression            *CatalogFilterExpression    `json:"filterExpression,omitempty"`
+	DuckDBSearchSourceQueryID           string                      `json:"duckdbSearchSourceQueryId,omitempty"`
+	DuckDBForeignKeyPickerLabel         bool                        `json:"duckdbForeignKeyPickerLabel,omitempty"`
+	DuckDBForeignKeyPickerType          string                      `json:"duckdbForeignKeyPickerType,omitempty"`
+	DuckDBForeignKeyPickerSourceQueryID string                      `json:"duckdbForeignKeyPickerSourceQueryId,omitempty"`
+	DuckDBIncomingSourceQueryID         string                      `json:"duckdbIncomingSourceQueryId,omitempty"`
+	DuckDBProfileSample                 *DuckDBProfileSampleRequest `json:"duckdbProfileSample,omitempty"`
+	RelationshipScope                   *SQLiteRelationshipScope    `json:"relationshipScope,omitempty"`
+	TypeChange                          *TypeChange                 `json:"typeChange,omitempty"`
+	Kind                                string                      `json:"kind"`
+	Schema                              string                      `json:"schema,omitempty"`
+	Object                              string                      `json:"object,omitempty"`
+	ObjectKind                          string                      `json:"objectKind,omitempty"`
+	Identity                            string                      `json:"identity,omitempty"`
+	Search                              string                      `json:"search,omitempty"`
+	Cursor                              string                      `json:"cursor,omitempty"`
+	Page                                int                         `json:"page,omitempty"`
+	Sort                                []CatalogSort               `json:"sort,omitempty"`
+	Filters                             []CatalogFilter             `json:"filters,omitempty"`
+	FilterExpression                    *CatalogFilterExpression    `json:"filterExpression,omitempty"`
 }
 
 // TypeChange is a preview request, never an executable catalog operation.
@@ -248,13 +260,36 @@ type CatalogFilter struct {
 }
 
 func (request CatalogRequest) Valid() bool {
+	if request.Kind == DuckDBSearchPreviewKind {
+		if !ValidID(request.DuckDBSearchSourceQueryID) || strings.ContainsRune(request.DuckDBSearchSourceQueryID, 0) ||
+			!(CatalogRelationTarget{Schema: request.Schema, Name: request.Object}).Valid() ||
+			request.ObjectKind != "table" && request.ObjectKind != "view" || request.FilterExpression == nil || request.Filters != nil ||
+			request.Identity != "" || request.Search != "" || request.Cursor != "" || request.Page != 0 || request.Sort != nil ||
+			request.RelationshipScope != nil || request.TypeChange != nil || request.DuckDBProfileSample != nil ||
+			request.DuckDBIncomingSourceQueryID != "" || request.DuckDBForeignKeyPickerSourceQueryID != "" ||
+			request.DuckDBForeignKeyPickerType != "" || request.DuckDBForeignKeyPickerLabel {
+			return false
+		}
+		request.Kind, request.DuckDBSearchSourceQueryID = "browse", ""
+		original := Command{Type: "catalog", Catalog: &request, ResultValues: NativeResultValuesFormat}
+		return original.ValidDuckDBRelationSearch(true, true)
+	}
+	if request.DuckDBSearchSourceQueryID != "" {
+		return false
+	}
+	if request.Kind == DuckDBForeignKeyPickerCatalogKind {
+		return request.validDuckDBForeignKeyPicker()
+	}
+	if request.DuckDBForeignKeyPickerSourceQueryID != "" || request.DuckDBForeignKeyPickerType != "" || request.DuckDBForeignKeyPickerLabel {
+		return false
+	}
 	if request.Kind == DuckDBStorageInfoCatalogKind {
 		return (CatalogRelationTarget{Schema: request.Schema, Name: request.Object}).Valid() && request.ObjectKind == "table" &&
 			request.Identity == "" && request.Search == "" && request.Cursor == "" && request.Page == 0 && request.Sort == nil &&
 			request.Filters == nil && request.FilterExpression == nil && request.RelationshipScope == nil && request.TypeChange == nil &&
 			request.DuckDBProfileSample == nil && request.DuckDBIncomingSourceQueryID == ""
 	}
-	if request.Kind == DuckDBIncomingRelationsCatalogKind {
+	if IsDuckDBIncomingCatalog(request.Kind) {
 		return (CatalogRelationTarget{Schema: request.Schema, Name: request.Object}).Valid() && request.ObjectKind == "table" &&
 			ValidID(request.DuckDBIncomingSourceQueryID) && !strings.ContainsRune(request.DuckDBIncomingSourceQueryID, 0) &&
 			request.Identity == "" && request.Search == "" && request.Cursor == "" && request.Page == 0 && request.Sort == nil &&
@@ -421,6 +456,13 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 		command.Connection = &connection
+		if raw, present := fields["duckdbOperationSupport"]; present {
+			allowed["duckdbOperationSupport"] = true
+			command.DuckDBOperationSupport = true
+			if string(raw) != "true" || !command.ValidDuckDBOperationSupportRequest() {
+				return command, failure
+			}
+		}
 		if command.Type != "connect" && command.Type != "sqlite.create" && command.Type != "duckdb.create" && connection.SSH == nil {
 			return command, failure
 		}
@@ -448,7 +490,7 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 		command.DatabaseTools = &request
-	case "data.describe", "data.start", "data.status", "data.page", "data.value", "data.diff", "data.plan", "data.cancel", "data.close":
+	case "data.describe", "data.start", "data.status", "data.page", "data.value", "data.diff", "data.plan", "data.duckdbPreview", "data.duckdbApply", "data.cancel", "data.close":
 		allowed["dataComparison"] = true
 		request, ok := parseDataComparison(fields["dataComparison"], command.Type)
 		if !ok {
@@ -483,7 +525,7 @@ func ParseCommand(frame []byte) (Command, error) {
 			return command, failure
 		}
 		command.Insert = &request
-	case "duckdb.backup", "duckdb.logicalBackup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.status", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "cancel", "disconnect", "stream.ack", "changes.preview", "changes.apply", "operation.assess":
+	case DuckDBCheckpointPreview, DuckDBCheckpointApply, "duckdb.backup", "duckdb.logicalBackup", "tuning.setting.observe", "tuning.inspect", "tuning.validate", "tuning.setting", "monitor.snapshot", "monitor.schema", "import.describe", "import.preview", "import.apply", "structure.physical.inspect", "structure.physical.preview", "structure.physical.apply", "structure.physical.status", "structure.physical.reconcile", "structure.physical.close", "structure.migration.preview", "structure.migration.apply", "structure.migration.export", "structure.migration.status", "structure.migration.reconcile", "structure.migration.close", "structure.load", "structure.preview", "structure.apply", "structure.validate", "structure.status", "structure.close", "execute", "command.execute", "explain.run", "catalog", "catalog.page", "catalog.batch", "catalog.close", "cancel", "disconnect", "stream.ack", "changes.preview", "changes.apply", "operation.assess":
 		allowed["sessionId"] = true
 		if !stringField(fields, "sessionId", &command.SessionID) || !ValidID(command.SessionID) {
 			return command, failure
@@ -495,6 +537,17 @@ func ParseCommand(frame []byte) (Command, error) {
 			}
 		}
 		switch command.Type {
+		case DuckDBCheckpointPreview, DuckDBCheckpointApply:
+			if command.Type == DuckDBCheckpointApply {
+				allowed["duckdbCheckpointReview"], allowed["authorization"] = true, true
+				if !stringField(fields, "duckdbCheckpointReview", &command.DuckDBCheckpointReview) ||
+					!stringField(fields, "authorization", &command.Authorization) {
+					return command, failure
+				}
+			}
+			if !command.ValidDuckDBCheckpoint() || !JSONUnicodeValid(frame) {
+				return command, failure
+			}
 		case "duckdb.backup":
 			allowed["duckdbBackup"] = true
 			request, ok := parseDuckDBBackup(fields["duckdbBackup"])
@@ -653,12 +706,20 @@ func ParseCommand(frame []byte) (Command, error) {
 		if len(fields) != 5 || !command.ValidDuckDBStorageInfo() || !uniqueObjectKeys(frame) || !JSONUnicodeValid(frame) {
 			return command, failure
 		}
-	} else if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBIncomingRelationsCatalogKind {
+	} else if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBSearchPreviewKind {
+		if len(fields) != 6 || !command.ValidDuckDBSearchPreview() || !uniqueObjectKeys(frame) || !JSONUnicodeValid(frame) {
+			return command, failure
+		}
+	} else if command.Type == "catalog" && command.Catalog != nil && IsDuckDBIncomingCatalog(command.Catalog.Kind) {
 		if !command.ValidDuckDBIncomingRelations() || !uniqueObjectKeys(frame) || !JSONUnicodeValid(frame) {
 			return command, failure
 		}
 	} else if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBFreshSampleCatalogKind {
 		if !command.ValidDuckDBProfileSample() || !uniqueObjectKeys(frame) {
+			return command, failure
+		}
+	} else if command.Type == "catalog" && command.Catalog != nil && command.Catalog.Kind == DuckDBForeignKeyPickerCatalogKind {
+		if len(fields) != 6 || !command.ValidDuckDBForeignKeyPicker() || !uniqueObjectKeys(frame) {
 			return command, failure
 		}
 	} else if command.ResultValues != "" && command.Type == "catalog" && (command.Catalog == nil || command.Catalog.Kind != "browse") {
@@ -682,12 +743,25 @@ func parseCatalog(raw json.RawMessage) (CatalogRequest, bool) {
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &fields) != nil || fields == nil || !stringField(fields, "kind", &request.Kind) {
 		return request, false
 	}
+	if request.Kind == DuckDBSearchPreviewKind {
+		var expression CatalogFilterExpression
+		if len(fields) != 6 || !stringField(fields, "schema", &request.Schema) || !stringField(fields, "object", &request.Object) ||
+			!stringField(fields, "objectKind", &request.ObjectKind) || !stringField(fields, "duckdbSearchSourceQueryId", &request.DuckDBSearchSourceQueryID) ||
+			json.Unmarshal(fields["filterExpression"], &expression) != nil {
+			return request, false
+		}
+		request.FilterExpression = &expression
+		return request, request.Valid()
+	}
+	if request.Kind == DuckDBForeignKeyPickerCatalogKind {
+		return parseDuckDBForeignKeyPicker(raw)
+	}
 	if request.Kind == DuckDBStorageInfoCatalogKind {
 		valid := len(fields) == 4 && stringField(fields, "schema", &request.Schema) &&
 			stringField(fields, "object", &request.Object) && stringField(fields, "objectKind", &request.ObjectKind) && request.Valid()
 		return request, valid
 	}
-	if request.Kind == DuckDBIncomingRelationsCatalogKind {
+	if IsDuckDBIncomingCatalog(request.Kind) {
 		valid := len(fields) == 5 && stringField(fields, "schema", &request.Schema) &&
 			stringField(fields, "object", &request.Object) && stringField(fields, "objectKind", &request.ObjectKind) &&
 			stringField(fields, "duckdbIncomingSourceQueryId", &request.DuckDBIncomingSourceQueryID) && request.Valid()
@@ -955,6 +1029,39 @@ func parseConnectionFields(raw json.RawMessage, allowDuckDBSessionOptions bool) 
 		}
 		connection.DuckDBSearchMatches = true
 	}
+	if _, exists := fields["duckdbLinkOwner"]; exists && (!allowDuckDBSessionOptions || !stringField(fields, "duckdbLinkOwner", &connection.DuckDBLinkOwner) || !ValidID(connection.DuckDBLinkOwner)) {
+		return connection, false
+	}
+	if raw, exists := fields["duckdbSearchPredicates"]; exists {
+		if !allowDuckDBSessionOptions || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+			return connection, false
+		}
+		connection.DuckDBSearchPredicates = true
+	}
+	if raw, exists := fields["duckdbScalarParameters"]; exists {
+		if !allowDuckDBSessionOptions || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+			return connection, false
+		}
+		connection.DuckDBScalarParameters = true
+	}
+	if raw, exists := fields["duckdbSearchPreview"]; exists {
+		if !allowDuckDBSessionOptions || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+			return connection, false
+		}
+		connection.DuckDBSearchPreview = true
+	}
+	if raw, exists := fields["duckdbSearchRelations"]; exists {
+		if !allowDuckDBSessionOptions || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+			return connection, false
+		}
+		connection.DuckDBSearchRelations = true
+	}
+	if raw, exists := fields["duckdbSearchScalarMatches"]; exists {
+		if !allowDuckDBSessionOptions || !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
+			return connection, false
+		}
+		connection.DuckDBSearchScalarMatches = true
+	}
 	if _, exists := fields["duckdbSearchMatchOpen"]; exists &&
 		(!allowDuckDBSessionOptions || !stringField(fields, "duckdbSearchMatchOpen", &connection.DuckDBSearchMatchOpen) ||
 			!ValidDuckDBSearchMatchReceipt(connection.DuckDBSearchMatchOpen)) {
@@ -965,7 +1072,7 @@ func parseConnectionFields(raw json.RawMessage, allowDuckDBSessionOptions bool) 
 	}
 	for name := range fields {
 		switch name {
-		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite", "duckdb", "duckdbFileIdentity", "duckdbSchemaWatchSource", "duckdbSearchMatches", "duckdbSearchMatchOpen":
+		case "sessionPurpose", "engine", "host", "port", "database", "user", "password", "sslMode", "sslRootCert", "policy", "contactPoints", "localDatacenter", "consistency", "ssh", "passwordCommand", "mongodb", "sqlite", "duckdb", "duckdbFileIdentity", "duckdbSchemaWatchSource", "duckdbSearchMatches", "duckdbSearchScalarMatches", "duckdbSearchPredicates", "duckdbSearchRelations", "duckdbSearchPreview", "duckdbLinkOwner", "duckdbSearchMatchOpen", "duckdbScalarParameters":
 		default:
 			return connection, false
 		}
@@ -1035,6 +1142,7 @@ func (result ResultSet) MarshalJSON() ([]byte, error) {
 }
 
 type Response struct {
+	DuckDBCheckpoint            *DuckDBCheckpoint
 	DuckDBSearchMatch           string
 	DuckDBParquetPreview        *DuckDBParquetPreviewResult
 	TuningSettingObservation    *TuningSettingObservation
@@ -1135,9 +1243,7 @@ func (response Response) MarshalJSON() ([]byte, error) {
 		fields["sqliteValues"] = response.SQLiteValues
 	}
 	if response.DuckDBSearchMatch != "" {
-		if response.Type != "query.result" || !ValidDuckDBSearchMatchReceipt(response.DuckDBSearchMatch) ||
-			response.Truncated || response.RowCount != 1 || response.DisplayedRowCount != 1 ||
-			len(response.Columns) != 1 || response.Columns[0].Engine != "duckdb" || response.Columns[0].NativeType != "BIGINT" {
+		if !ValidDuckDBSearchMatchReceipt(response.DuckDBSearchMatch) || !response.ValidDuckDBSearchObservation() {
 			return nil, errors.New("invalid DuckDB search match receipt")
 		}
 		fields["duckdbSearchMatch"] = response.DuckDBSearchMatch
@@ -1194,7 +1300,7 @@ func (response Response) MarshalJSON() ([]byte, error) {
 		if response.TransactionStatus != "" && response.TransactionStatus != "unknown" {
 			fields["transactionStatus"] = response.TransactionStatus
 		}
-	case "data.describe.result", "data.start.result", "data.status.result", "data.page.result", "data.value.result", "data.diff.result", "data.plan.result", "data.cancel.result", "data.close.result":
+	case "data.describe.result", "data.start.result", "data.status.result", "data.page.result", "data.value.result", "data.diff.result", "data.plan.result", "data.duckdbPreview.result", "data.duckdbApply.result", "data.cancel.result", "data.close.result":
 		fields["dataComparison"] = response.DataComparison
 	case "schema.import.start.result", "schema.import.status.result", "schema.import.cancel.result", "schema.import.close.result", "schema.bundle.start.result", "schema.bundle.status.result", "schema.bundle.export.result", "schema.bundle.cancel.result", "schema.bundle.close.result", "schema.start.result", "schema.status.result", "schema.page.result", "schema.value.result", "schema.diff.result", "schema.export.result", "schema.plan.result", "schema.cancel.result", "schema.close.result":
 		fields["schemaComparison"] = response.SchemaComparison
@@ -1272,6 +1378,13 @@ func (response Response) MarshalJSON() ([]byte, error) {
 			return nil, errors.New("invalid DuckDB logical restore receipt")
 		}
 		fields["duckdbLogicalRestoreReceipt"] = response.DuckDBLogicalRestoreReceipt
+	case DuckDBCheckpointPreview + ".result", DuckDBCheckpointApply + ".result":
+		if !ValidID(response.RequestID) || !ValidID(response.SessionID) || !ValidID(response.QueryID) ||
+			!response.Connected || response.TransactionStatus != "idle" || response.OutcomeUnknown ||
+			response.DuckDBCheckpoint == nil || !response.DuckDBCheckpoint.Valid(response.Type) {
+			return nil, errors.New("invalid DuckDB checkpoint observation")
+		}
+		fields["duckdbCheckpoint"], fields["connected"], fields["transactionStatus"] = response.DuckDBCheckpoint, true, "idle"
 	case "duckdb.backup.result", "duckdb.logicalBackup.result":
 		if !ValidID(response.RequestID) || !ValidID(response.SessionID) || !ValidID(response.QueryID) ||
 			!response.Connected || response.TransactionStatus != "idle" || response.OutcomeUnknown {

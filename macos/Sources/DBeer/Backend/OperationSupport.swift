@@ -17,7 +17,7 @@ struct OperationSupport: Codable, Sendable, Equatable {
     var operations: [OperationAvailability]
 
     var valid: Bool {
-        version == 1 && (1...64).contains(operations.count) &&
+        version == 1 && (engine != .duckdb || scope == .session) && (1...64).contains(operations.count) &&
             Set(operations.map(\.operation)).count == operations.count && operations.allSatisfy(\.valid)
     }
 
@@ -29,7 +29,7 @@ struct OperationSupport: Codable, Sendable, Equatable {
     func permits(_ operation: String, legacyAllowed: Bool) -> Bool {
         guard let value = availability(operation) else { return legacyAllowed }
         switch value.state {
-        case .available: return true
+        case .available: return engine == .duckdb ? legacyAllowed : true
         case .unavailable: return false
         case .requiresMetadata: return legacyAllowed
         }

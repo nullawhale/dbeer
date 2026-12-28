@@ -80,3 +80,36 @@ func TestDuckDBWorkingCopyInsertCTEAccountsForExactlyOneWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckDBWorkingCopyMutationCTERequiresOneTargetAndPredicate(t *testing.T) {
+	for _, test := range []struct{ body, marker string }{
+		{"UPDATE main.witness SET v=42, w=abs(1) WHERE id=2", "updateCTE"},
+		{"DELETE FROM \"source\".main.\"witness\" WHERE id IN (1, 2)", "deleteCTE"},
+		{"UPDATE t SET v=1", ""},
+		{"DELETE FROM t", ""},
+		{"DELETE FROM t USING u WHERE t.id=u.id", ""},
+		{"UPDATE t SET v=u.v FROM u WHERE t.id=u.id", ""},
+		{"UPDATE t SET v=(SELECT a FROM u) WHERE id=2", ""},
+		{"UPDATE t SET v=1 WHERE id IN (SELECT id FROM u)", ""},
+		{"UPDATE t SET v=1 WHERE id=2; DELETE FROM t", ""},
+		{"UPDATE t SET v=1 WHERE id=?", ""},
+		{"UPDATE t SET v=1 WHERE id=:n", ""},
+		{"UPDATE t SET v=1 WHERE id=$1", ""},
+		{"UPDATE t SET v=1 WHERE id=query('SELECT 1')", ""},
+		{"DELETE FROM t WHERE id=system.main.\"query_table\"('t')", ""},
+		{"DELETE FROM t WHERE", ""},
+		{"UPDATE t SET v=1, WHERE id=2", ""},
+	} {
+		sql := "WITH changed AS (" + test.body + " RETURNING *) SELECT * FROM changed"
+		statement, kind, ok := DuckDBWorkingCopyDML(sql)
+		if kind != test.marker || ok != (test.marker != "") || ok && (statement.Kind != Read || statement.End != len(sql)) {
+			t.Fatalf("unexpected working-copy mutation admission for %q", test.body)
+		}
+		if _, ok := ClassifyExplainTarget("duckdb", sql); ok {
+			t.Fatal("ordinary Explain acquired a writable CTE")
+		}
+		if parts := Classify("duckdb", sql); len(parts) == 1 && parts[0].Kind == Read {
+			t.Fatal("ordinary read SQL acquired a writable CTE")
+		}
+	}
+}

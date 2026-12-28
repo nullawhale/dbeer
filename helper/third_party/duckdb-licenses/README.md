@@ -19,6 +19,9 @@ at commit `d54cbbe3df17e8e5ce68312f483b4155836112aa`.
 
 The helper registers autocomplete, core_functions, ICU, JSON and Parquet.
 The loader links the native HTTP and loadable-extension support libraries.
+For local database files on Darwin, `scripts/duckdb-go.sh` links
+`scripts/duckdb-darwin-file-lock.c` into the pinned filesystem object to use
+open file description locks. The remaining native objects are linked as supplied.
 The TPC-H and TPC-DS benchmark extensions and their archives are excluded
 from this build. Optional Go Apache Arrow integration is disabled.
 

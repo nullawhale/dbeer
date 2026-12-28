@@ -153,14 +153,15 @@ struct LogicalRelationship: Identifiable, Codable, Equatable, Sendable {
             Set(columns.map { Data($0.target.utf8) }).count == columns.count &&
             (source.engine != .duckdb || columns.allSatisfy {
                 $0.sourceType.utf8.elementsEqual($0.targetType.utf8) && $0.sqliteStorage == "preserve" &&
-                    DuckDBCatalogAdmission.filterOperators(for: $0.sourceType).contains("eq")
+                    DuckDBERJoin.supports($0.sourceType)
             }) &&
             (source.engine == target.engine || source.engine != .sqlite && target.engine != .sqlite || columns.allSatisfy { $0.sqliteStorage != "preserve" })
     }
+    static let duckDBLinkCapability = "duckdbLogicalLinkV1"
     static func allowsEndpoints(_ source: LogicalRelationshipEndpoint, _ target: LogicalRelationshipEndpoint) -> Bool {
         guard source.engine == .duckdb || target.engine == .duckdb else { return true }
-        return source.engine == .duckdb && target.engine == .duckdb && source.profileID == target.profileID &&
-            source.profileFingerprint == target.profileFingerprint
+        return source.engine == .duckdb && target.engine == .duckdb &&
+            (source.profileID != target.profileID || source.profileFingerprint == target.profileFingerprint)
     }
     var isCrossProfile: Bool { source.profileID != target.profileID }
     var key: TableForeignKey {

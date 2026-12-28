@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "capability": "duckdbReconstructionViewsV1",
+  "load": {
+    "type": "structure.load",
+    "requestId": "load",
+    "sessionId": "reviewed-rebuild-owner",
+    "queryId": "q-load",
+    "structure": {
+      "target": {
+        "schema": "main",
+        "table": "witness",
+        "create": false
+      },
+      "observeDuckDBViews": true
+    }
+  },
+  "baseline": {
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target": {
+      "schema": "main",
+      "table": "witness",
+      "create": false
+    },
+    "engine": "duckdb",
+    "duckDBCatalog": "native rebuild",
+    "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+    "columns": [
+      {
+        "name": "id",
+        "nativeType": "BIGINT",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "bucket",
+        "nativeType": "INTEGER",
+        "nullable": false,
+        "canModify": false
+      },
+      {
+        "name": "label\"quoted",
+        "nativeType": "VARCHAR",
+        "nullable": true,
+        "canModify": false
+      }
+    ],
+    "keys": [
+      {
+        "name": "PRIMARY",
+        "kind": "primary",
+        "columns": [
+          "bucket",
+          "id"
+        ],
+        "supported": false
+      }
+    ],
+    "indexes": [],
+    "dependencyProof": false,
+    "limitations": [
+      "Rebuild a plain table with up to 16 supported scalar columns and an ordered primary key. The proof is limited to 1,000 rows and 8 MiB."
+    ],
+    "duckDBReconstructionTableIdentity": "1111111111111111111111111111111111111111111111111111111111111111",
+    "duckDBViews": [
+      {
+        "name": "id_view",
+        "table": "witness",
+        "columns": [
+          "id",
+          "bucket"
+        ],
+        "definitionDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  "draft": {
+    "columns": [],
+    "authoringVersion": 5,
+    "reconstruct": true,
+    "allowDestructive": true,
+    "columnOrder": [
+      "label\"quoted",
+      "id",
+      "bucket"
+    ]
+  }
+}

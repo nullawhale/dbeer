@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"dbeer/helper/internal/duckscalar"
 )
 
 const Capability = "tableStructureEditorV1"
@@ -52,6 +54,9 @@ func (t DataType) Valid() bool {
 	if t.Reference != nil {
 		return false
 	}
+	if duckscalar.NativeType(t.Kind) != "" {
+		return t.Length == 0 && t.Precision == 0 && t.Scale == 0
+	}
 	switch t.Kind {
 	case "integer", "bigint", "boolean", "text", "real", "blob", "any", "sqliteNumeric":
 		return t.Length == 0 && t.Precision == 0 && t.Scale == 0
@@ -63,12 +68,14 @@ func (t DataType) Valid() bool {
 	return false
 }
 
-// ValidForEngine retains existing engines' authoring bound; MariaDB has a
-// distinct native DECIMAL scale limit even though the portable shape is shared.
+// MariaDB and DuckDB apply their own native DECIMAL limits to the portable shape.
 func (t DataType) ValidForEngine(engine string) bool {
-	return t.Valid() && (engine == "mariadb" || t.Kind != "numeric" || t.Scale <= 30)
+	return (engine == "duckdb" || duckscalar.NativeType(t.Kind) == "") && t.Valid() && (engine == "mariadb" || engine == "duckdb" || t.Kind != "numeric" || t.Scale <= 30)
 }
 func (d Draft) ValidateForEngine(engine string) error {
+	if (d.DuckDBSequence != nil || d.DuckDBEnum != nil) && engine != "duckdb" {
+		return ErrUnsupported
+	}
 	if (d.MariaDBCreateEngine != "" || d.MariaDBTimestampHistory || d.MariaDBTimestampHistoryAppend || d.MariaDBStoredAppend || d.MariaDBVarcharWiden || d.MariaDBVarcharNarrowing || d.MariaDBDecimalNarrowing || d.MariaDBMixedRebuild) && engine != "mariadb" {
 		return ErrUnsupported
 	}
@@ -120,7 +127,9 @@ func (c Column) Valid() bool {
 }
 
 type Draft struct {
-	MariaDBTimestampHistoryAppend bool `json:"mariaDBTimestampHistoryAppend,omitempty"`
+	DuckDBEnum                    *DuckDBEnum     `json:"duckDBEnum,omitempty"`
+	DuckDBSequence                *DuckDBSequence `json:"duckDBSequence,omitempty"`
+	MariaDBTimestampHistoryAppend bool            `json:"mariaDBTimestampHistoryAppend,omitempty"`
 
 	MariaDBDecimalNarrowing bool           `json:"mariaDBDecimalNarrowing,omitempty"`
 	MariaDBVarcharNarrowing bool           `json:"mariaDBVarcharNarrowing,omitempty"`
@@ -145,6 +154,8 @@ type Draft struct {
 func (d Draft) Valid() bool { return d.Validate() == nil }
 
 type ObservedColumn struct {
+	DuckDBGeneratedExpression *string `json:"duckDBGeneratedExpression,omitempty"`
+
 	CandidateMariaDBDecimalNarrowing bool `json:"-"`
 	MariaDBDecimalNarrowingAvailable bool `json:"mariaDBDecimalNarrowingAvailable,omitempty"`
 	CandidateMariaDBVarcharNarrowing bool `json:"-"`
@@ -179,16 +190,25 @@ type ObservedColumn struct {
 	DefaultExpression                     *string        `json:"defaultExpression,omitempty"`
 }
 type Baseline struct {
-	DuckDBARTIndexDrop              bool   `json:"-"`
-	DuckDBPayloadWiden              bool   `json:"-"`
-	DuckDBColumnAppend              bool   `json:"-"`
-	DuckDBColumnAppendTableIdentity string `json:"duckDBColumnAppendTableIdentity,omitempty"`
-	DuckDBPayloadWidenTableIdentity string `json:"duckDBPayloadWidenTableIdentity,omitempty"`
-	DuckDBARTIndexCreate            bool   `json:"-"`
-	DuckDBARTIndexTableIdentity     string `json:"duckDBARTIndexTableIdentity,omitempty"`
-	DuckDBCatalog                   string `json:"duckDBCatalog,omitempty"`
-	CandidateMariaDBMixedRebuild    bool   `json:"-"`
-	MariaDBMixedRebuildAvailable    bool   `json:"mariaDBMixedRebuildAvailable,omitempty"`
+	DuckDBViews                       []DuckDBReconstructionView `json:"duckDBViews,omitempty"`
+	DuckDBEnum                        *DuckDBEnum                `json:"duckDBEnum,omitempty"`
+	DuckDBComments                    *DuckDBComments            `json:"duckDBComments,omitempty"`
+	DuckDBARTIndexDrop                bool                       `json:"-"`
+	DuckDBPayloadWiden                bool                       `json:"-"`
+	DuckDBColumnAppend                bool                       `json:"-"`
+	DuckDBColumnAppendTableIdentity   string                     `json:"duckDBColumnAppendTableIdentity,omitempty"`
+	DuckDBColumnRename                bool                       `json:"-"`
+	DuckDBColumnRenameTableIdentity   string                     `json:"duckDBColumnRenameTableIdentity,omitempty"`
+	DuckDBTableActions                bool                       `json:"-"`
+	DuckDBReconstruction              bool                       `json:"-"`
+	DuckDBReconstructionTableIdentity string                     `json:"duckDBReconstructionTableIdentity,omitempty"`
+	DuckDBPayloadWidenTableIdentity   string                     `json:"duckDBPayloadWidenTableIdentity,omitempty"`
+	DuckDBARTIndexCreate              bool                       `json:"-"`
+	DuckDBARTContentDigest            string                     `json:"duckDBARTContentDigest,omitempty"`
+	DuckDBARTIndexTableIdentity       string                     `json:"duckDBARTIndexTableIdentity,omitempty"`
+	DuckDBCatalog                     string                     `json:"duckDBCatalog,omitempty"`
+	CandidateMariaDBMixedRebuild      bool                       `json:"-"`
+	MariaDBMixedRebuildAvailable      bool                       `json:"mariaDBMixedRebuildAvailable,omitempty"`
 
 	MariaDBTimestampHistoryObserved bool `json:"-"`
 	MariaDBTimestampHistory         bool `json:"mariaDBTimestampHistory,omitempty"`
@@ -269,6 +289,9 @@ func IsDigest(s string) bool {
 }
 
 type Request struct {
+	DuckDBReconstructionChecks           bool `json:"duckDBReconstructionChecks,omitempty"`
+	ObserveDuckDBViews                   bool `json:"observeDuckDBViews,omitempty"`
+	ObserveDuckDBARTContent              bool `json:"observeDuckDBARTContent,omitempty"`
 	ObserveMariaDBTimestampHistoryAppend bool `json:"observeMariaDBTimestampHistoryAppend,omitempty"`
 
 	ObserveMariaDBMixedRebuild bool `json:"observeMariaDBMixedRebuild,omitempty"`
@@ -303,10 +326,17 @@ type Request struct {
 }
 
 func (r Request) ValidDuckDBCreate(command string) bool {
-	return r.validDuckDBStructure(command, true)
+	return r.validDuckDBStructure(command, true) &&
+		(command != "structure.preview" || ValidDuckDBCreateDraft(*r.Draft))
 }
 
 func (r Request) ValidDuckDBARTIndex(command string) bool {
+	if r.ObserveDuckDBARTContent {
+		if command != "structure.load" {
+			return false
+		}
+		r.ObserveDuckDBARTContent = false
+	}
 	return r.validDuckDBStructure(command, false)
 }
 
@@ -318,6 +348,31 @@ func (r Request) ValidDuckDBPayloadWiden(command string) bool {
 func (r Request) ValidDuckDBColumnAppend(command string) bool {
 	return r.validDuckDBStructure(command, false) &&
 		(command != "structure.preview" || ValidDuckDBColumnAppendDraft(*r.Draft))
+}
+
+func (r Request) ValidDuckDBColumnRename(command string) bool {
+	return r.validDuckDBStructure(command, false) &&
+		(command != "structure.preview" || ValidDuckDBColumnRenameDraft(*r.Draft))
+}
+
+func (r Request) ValidDuckDBReconstruction(command string) bool {
+	if r.ObserveDuckDBViews {
+		if command != "structure.load" {
+			return false
+		}
+		r.ObserveDuckDBViews = false
+	}
+	if command == "structure.validate" {
+		return r.Valid(command) && r == (Request{Validation: r.Validation})
+	}
+	if r.DuckDBReconstructionChecks {
+		if command != "structure.preview" {
+			return false
+		}
+		r.DuckDBReconstructionChecks = false
+	}
+	return r.validDuckDBStructure(command, false) &&
+		(command != "structure.preview" || ValidDuckDBReconstructionDraft(*r.Draft))
 }
 
 // The dedicated owner chooses whether to load a new or an existing table.
@@ -338,6 +393,15 @@ func (r Request) validDuckDBStructure(command string, create bool) bool {
 }
 
 func (r Request) Valid(command string) bool {
+	if r.ObserveDuckDBViews {
+		return r.ValidDuckDBReconstruction(command)
+	}
+	if r.DuckDBReconstructionChecks && (command != "structure.preview" || r.Draft == nil || !ValidDuckDBReconstructionDraft(*r.Draft)) {
+		return false
+	}
+	if r.ObserveDuckDBARTContent {
+		return r.ValidDuckDBARTIndex(command)
+	}
 	if r.ReconcileMariaDBTimestampHistory && (command != "structure.load" || r.Target == nil || !r.Target.Create ||
 		!r.Target.Reconcile || r.MariaDBCreateEngine != "") {
 		return false
@@ -473,6 +537,10 @@ func (s *Store) Preview(a Adapter, id string, d Draft) (Reply, error) {
 	return s.PreviewContext(context.Background(), a, id, d)
 }
 func (s *Store) PreviewContext(ctx context.Context, a Adapter, id string, d Draft) (Reply, error) {
+	return s.previewContext(ctx, a, id, d, false)
+}
+
+func (s *Store) previewContext(ctx context.Context, a Adapter, id string, d Draft, checked bool) (Reply, error) {
 	s.plan = nil
 	s.validation = nil
 	if s.baseline == nil || s.baseline.ID != id {
@@ -496,6 +564,9 @@ func (s *Store) PreviewContext(ctx context.Context, a Adapter, id string, d Draf
 	if advanced, ok := a.(AdvancedAdapter); ok {
 		var prepared Prepared
 		prepared, err = advanced.StructurePrepare(ctx, *s.baseline, d)
+		if err == nil && s.baseline.DuckDBReconstruction && !validDuckDBReconstructionPreview(*s.baseline, d, prepared) {
+			return Reply{}, ErrUnsupported
+		}
 		sql, risks, references, conditions = prepared.SQL, prepared.Risks, prepared.References, prepared.Conditions
 		types, resultTarget = prepared.Types, prepared.ResultTarget
 		indexGuards = prepared.IndexGuards
@@ -538,10 +609,19 @@ func (s *Store) PreviewContext(ctx context.Context, a Adapter, id string, d Draf
 	if referenceBytes > 8<<20 {
 		return Reply{}, ErrUnsupported
 	}
+	if checked {
+		if _, ok := a.(ValidationAdapter); !ok || !s.baseline.DuckDBReconstruction || reconstruction == nil || reconstruction.Method != "duckdbReconstruction" {
+			return Reply{}, ErrUnsupported
+		}
+		validationChecks = DuckDBReconstructionChecks(*s.baseline, d)
+		if len(validationChecks) == 0 {
+			return Reply{}, ErrUnsupported
+		}
+	}
 	if !validReview(consequences, validationChecks) || droppedTarget != d.DropTable {
 		return Reply{}, ErrInvalid
 	}
-	p := &Plan{MariaDBCreateEngine: d.MariaDBCreateEngine, AdvancedProof: advancedProof, Reconstruction: reconstruction, DroppedTarget: droppedTarget, Consequences: consequences, ValidationChecks: validationChecks, ID: Token(), BaselineID: id, Target: s.baseline.Target, SQL: sql, Risks: risks, References: references, Destructive: d.Destructive() || d.RequiresEffectConfirmation(), ResultTarget: resultTarget, Types: types, IndexGuards: indexGuards, Conditions: conditions, Created: time.Now()}
+	p := &Plan{MariaDBCreateEngine: d.MariaDBCreateEngine, AdvancedProof: advancedProof, Reconstruction: reconstruction, DroppedTarget: droppedTarget, Consequences: consequences, ValidationChecks: validationChecks, ID: Token(), BaselineID: id, Target: s.baseline.Target, SQL: sql, Risks: risks, References: references, Destructive: d.Destructive() || d.RequiresEffectConfirmation() || s.baseline.DuckDBReconstruction || s.baseline.DuckDBTableActions, ResultTarget: resultTarget, Types: types, IndexGuards: indexGuards, Conditions: conditions, Created: time.Now()}
 	identities := []string{}
 	for _, b := range references {
 		identities = append(identities, b.Fingerprint)
@@ -659,16 +739,16 @@ func (s *Store) Apply(ctx context.Context, a Adapter, r Apply) (Reply, error) {
 	s.plan = nil
 	s.baseline = nil
 	if b.Engine == "duckdb" {
+		if b.DuckDBTableActions {
+			return s.recordDuckDBTableAction(b, *p, executions)
+		}
 		observedTarget := b.Target
 		observedTarget.Create = false
 		if s.outcome.State == "applied" && len(executions) == 1 && executions[0].Observation != nil {
 			fresh := *executions[0].Observation
-			indexCreate := b.DuckDBARTIndexCreate && fresh.DuckDBARTIndexCreate && b.NativeTargetID != "" &&
-				fresh.NativeTargetID == b.NativeTargetID && len(b.Indexes) == 0 && len(fresh.Indexes) == 1
-			indexDrop := b.DuckDBARTIndexDrop && fresh.DuckDBARTIndexDrop && b.NativeTargetID != "" &&
-				fresh.NativeTargetID == b.NativeTargetID && len(b.Indexes) == 1 && len(fresh.Indexes) == 0 &&
-				len(p.Conditions) == 1 && p.Conditions[0].Operation.Kind == "dropIndex"
-			if (b.Target.Create || indexCreate || indexDrop || duckDBPayloadWidenObserved(b, fresh) || duckDBColumnAppendObserved(b, fresh, *p)) && fresh.Engine == b.Engine && fresh.Target == observedTarget && fresh.Scope == b.Scope && ValidBaseline(fresh) {
+			if (duckDBCreateObserved(b, fresh, *p) || duckDBARTIndexObserved(b, fresh, *p) || duckDBPayloadWidenObserved(b, fresh) ||
+				duckDBColumnAppendObserved(b, fresh, *p) || duckDBColumnRenameObserved(b, fresh, *p) || duckDBReconstructionObserved(b, fresh, *p)) &&
+				fresh.Engine == b.Engine && fresh.Target == observedTarget && fresh.Scope == b.Scope && ValidBaseline(fresh) {
 				fresh.ID = Token()
 				s.outcome.Observed = &fresh
 			}

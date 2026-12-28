@@ -90,7 +90,7 @@ func definitionRoot(c Capture, ref Ref) (Capture, Ref, bool) {
 		ref = Ref{Kind: "table", Schema: ref.Schema, Name: ref.Table}
 	}
 	switch ref.Kind {
-	case "table":
+	case "table", "view":
 		for _, t := range c.Tables {
 			if t.Ref == ref {
 				selected.Tables = []Table{t}
@@ -224,7 +224,12 @@ func (r *Result) TextDiff(ctx context.Context, index int64, render DefinitionRen
 		if !found {
 			return missing(), nil
 		}
-		if source {
+		if c.IncludesDuckDBObjects() && len(r.mappings.Schemas) == 1 && r.mappings.Schemas[0] == (NamePair{Source: "main", Target: "main"}) &&
+			len(r.mappings.Types)+len(r.mappings.Tables) == 0 {
+			// A DuckDB definition may need the source of a view, a referenced
+			// key or a sequence for a default. This scope has no remapping.
+			selected = c
+		} else if source {
 			selected = copyDefinition(reflect.ValueOf(selected)).Interface().(Capture)
 			remap(reflect.ValueOf(&selected).Elem(), r.mappings)
 			root = r.mappings.mapRef(root)

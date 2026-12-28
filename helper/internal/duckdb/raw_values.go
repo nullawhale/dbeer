@@ -23,16 +23,21 @@ const rawMaxStringBytes = 512 << 10
 const rawMaxBigNumBytes = 2048
 const rawMaxTypeBytes = 65536
 
+// The pinned bindings expose a VARIANT logical ID, but no length-aware
+// accessor for its per-value type tag and payload. Never flatten it to JSON.
+var errRawVariant = fmt.Errorf("%w The bundled driver cannot preserve VARIANT tags and values. Select a field of a known type or cast it explicitly.", errRawShape)
+
 type rawShape struct {
-	kind, physical db.Type
-	name           string
-	width, scale   uint8
-	key, child     *rawShape
-	count          uint64
-	fields         []rawField
-	fixedNodes     int
-	enumLabels     []string
-	typeIdentity   string
+	kind, physical   db.Type
+	name             string
+	width, scale     uint8
+	key, child       *rawShape
+	count            uint64
+	fields           []rawField
+	fixedNodes       int
+	enumLabels       []string
+	typeIdentity     string
+	retainScalarType bool
 }
 
 type rawField struct {
@@ -53,10 +58,25 @@ var rawScalarNames = map[db.Type]string{
 }
 
 func describeRawType(typ db.LogicalType, depth int) (*rawShape, error) {
+	return describeRawSQLType(typ, depth, nil)
+}
+
+func describeRawSQLType(typ db.LogicalType, depth int, reader *rawSQLTypeReader) (*rawShape, error) {
 	if typ.Ptr == nil || depth > 8 {
 		return nil, errRawShape
 	}
 	s := &rawShape{kind: db.GetTypeId(typ), fixedNodes: 1}
+	// Only negotiated SQL reads retain scalar leaf metadata. Repeating a
+	// complete container declaration for each child would inflate the wire
+	// budget and is unnecessary for reconstructing nested scalar values.
+	s.retainScalarType = depth > 0 && reader != nil && reader.nestedScalarTypes &&
+		(s.kind == db.TypeDecimal || rawScalarNames[s.kind] != "")
+	if s.kind == db.TypeVariant {
+		return nil, errRawVariant
+	}
+	if s.kind == db.TypeEnum && reader != nil {
+		return reader.describeEnum(typ)
+	}
 	if alias := db.LogicalTypeGetAlias(typ); alias != "" {
 		if alias != "JSON" || s.kind != db.TypeVarchar {
 			return nil, errRawShape
@@ -64,13 +84,16 @@ func describeRawType(typ db.LogicalType, depth int) (*rawShape, error) {
 		s.name = "JSON"
 		return s, nil
 	}
+	if s.kind == db.TypeGeometry && reader != nil {
+		return reader.describeGeometry(typ)
+	}
 	if name, ok := rawScalarNames[s.kind]; ok {
 		s.name = name
 		return s, nil
 	}
 	child := func(typ db.LogicalType) (*rawShape, error) {
 		defer db.DestroyLogicalType(&typ)
-		return describeRawType(typ, depth+1)
+		return describeRawSQLType(typ, depth+1, reader)
 	}
 	var err error
 	switch s.kind {
@@ -114,11 +137,11 @@ func describeRawType(typ db.LogicalType, depth int) (*rawShape, error) {
 			return nil, err
 		}
 		s.name = "MAP(" + s.key.name + ", " + s.child.name + ")"
-	case db.TypeEnum:
-		// Only the separately bounded top-level result codec admits ENUM.
-		return nil, errRawShape
 	default:
 		return nil, errRawShape
+	}
+	if reader != nil {
+		s.sealNestedEnums()
 	}
 	return s, nil
 }
@@ -227,8 +250,10 @@ func decodeRawValue(vec db.Vector, typ *rawShape, index, extent uint64, budget *
 			return protocol.NativeValue{}, err
 		}
 	}
-	if value.Kind == "native" {
-		value.Engine, value.NativeType = "duckdb", typ.name
+	// Child containers retain their ordered dictionary identity even when
+	// empty, NULL, or carrying another member of a tagged UNION.
+	if typ.retainScalarType || value.Kind == "native" || typ.typeIdentity != "" || typ.kind == db.TypeGeometry {
+		value.Engine, value.NativeType, value.TypeIdentity = "duckdb", typ.name, typ.typeIdentity
 	}
 	return value, nil
 }
@@ -243,7 +268,7 @@ func decodeRawNonNull(vec db.Vector, typ *rawShape, index, extent uint64, budget
 		return rawFixedArray(vec, typ, index, extent, budget)
 	case db.TypeStruct, db.TypeUnion:
 		return rawObject(vec, typ, index, extent, budget)
-	case db.TypeVarchar, db.TypeBlob, db.TypeBigNum, db.TypeBit:
+	case db.TypeVarchar, db.TypeBlob, db.TypeGeometry, db.TypeBigNum, db.TypeBit:
 		return rawStringValue(vec, typ, index, extent, budget)
 	case db.TypeDate, db.TypeTime, db.TypeTimeNS, db.TypeTimeTZ, db.TypeTimestamp, db.TypeTimestampS,
 		db.TypeTimestampMS, db.TypeTimestampNS, db.TypeTimestampTZ, db.TypeTimestampTZNS:
@@ -424,7 +449,7 @@ func rawStringValue(vec db.Vector, typ *rawShape, index, extent uint64, budget *
 	if typ.kind == db.TypeBigNum {
 		return rawBigNum(value)
 	}
-	if typ.kind == db.TypeBlob {
+	if typ.kind == db.TypeBlob || typ.kind == db.TypeGeometry {
 		return protocol.NativeBinary([]byte(value)), nil
 	}
 	if typ.kind == db.TypeBit {

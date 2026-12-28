@@ -8,11 +8,17 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"dbeer/helper/internal/duckscalar"
+	"dbeer/helper/internal/tableedit"
 )
 
 const MaxDuckDBChangeRows = 32
+const MaxDuckDBChangeColumns = 16
+const MaxDuckDBChangeValueBytes = 1 << 20
 
 type ChangesRequest struct {
+	DuckDBDefaults       bool             `json:"duckDBDefaults,omitempty"`
 	Schema               string           `json:"schema"`
 	Table                string           `json:"table"`
 	Columns              []SnapshotColumn `json:"columns"`
@@ -78,6 +84,9 @@ func (request ChangesRequest) Valid() bool {
 	if request.Columns[0].Engine == "duckdb" {
 		return request.validDuckDB()
 	}
+	if request.DuckDBDefaults {
+		return false
+	}
 	boundSource := request.SourceServerIdentity != ""
 	if boundSource && !validSourceServerIdentity(request.SourceServerIdentity) {
 		return false
@@ -140,19 +149,95 @@ func (value CellValue) DuckDBBigInt() (number int64, null, ok bool) {
 	return parsed, false, err == nil && strconv.FormatInt(parsed, 10) == *value.Value
 }
 
+func DuckDBReviewedNativeType(nativeType string) bool {
+	return DuckDBChangeNativeType(nativeType) || duckscalar.Extended(nativeType)
+}
+
+// This original subset is also used by legacy logical backup and transfers.
+func DuckDBChangeNativeType(nativeType string) bool {
+	switch nativeType {
+	case "INTEGER", "BIGINT", "BOOLEAN", "VARCHAR", "BLOB":
+		return true
+	default:
+		precision, _ := duckDBChangeDecimalType(nativeType)
+		return precision != 0
+	}
+}
+
+func duckDBChangeDecimalType(nativeType string) (precision, scale int) {
+	inner, prefix := strings.CutPrefix(nativeType, "DECIMAL(")
+	inner, suffix := strings.CutSuffix(inner, ")")
+	width, fraction, found := strings.Cut(inner, ",")
+	precision, widthErr := strconv.Atoi(width)
+	scale, scaleErr := strconv.Atoi(fraction)
+	if !prefix || !suffix || !found || widthErr != nil || scaleErr != nil || precision < 1 || precision > 38 ||
+		scale < 0 || scale > precision || strconv.Itoa(precision) != width || strconv.Itoa(scale) != fraction {
+		return 0, 0
+	}
+	return precision, scale
+}
+
+func (value CellValue) validDuckDBChangeValue(nativeType string) bool {
+	if value.Kind == "null" {
+		return value.Value == nil
+	}
+	if value.Value == nil {
+		return false
+	}
+	text := *value.Value
+	if nativeType == "BLOB" {
+		if value.Kind != "binary" {
+			return false
+		}
+		bytes, err := base64.StdEncoding.Strict().DecodeString(text)
+		return err == nil && base64.StdEncoding.EncodeToString(bytes) == text
+	}
+	if value.Kind != "text" {
+		return false
+	}
+	if duckscalar.Extended(nativeType) {
+		canonical, ok := duckscalar.Canonical(nativeType, text)
+		return ok && canonical == text
+	}
+	switch nativeType {
+	case "INTEGER", "BIGINT":
+		bits := 64
+		if nativeType == "INTEGER" {
+			bits = 32
+		}
+		number, err := strconv.ParseInt(text, 10, bits)
+		return err == nil && strconv.FormatInt(number, 10) == text
+	case "BOOLEAN":
+		return text == "true" || text == "false"
+	case "VARCHAR":
+		return utf8.ValidString(text)
+	default:
+		precision, scale := duckDBChangeDecimalType(nativeType)
+		return tableedit.ValidDuckDBDecimalValue(text, precision, scale)
+	}
+}
+
 func (request ChangesRequest) validDuckDB() bool {
-	if len(request.Schema) > 256 || len(request.Table) > 256 || len(request.Columns) != 2 ||
+	if len(request.Schema) > 256 || len(request.Table) > 256 ||
+		len(request.Columns) > MaxDuckDBChangeColumns ||
 		len(request.Changes) > MaxDuckDBChangeRows || !validSourceServerIdentity(request.SourceServerIdentity) {
 		return false
 	}
+	columns := make(map[string]string, len(request.Columns))
 	for _, column := range request.Columns {
-		if !changeNameValid(column.Name) || len(column.Name) > 256 || column.Engine != "duckdb" || column.NativeType != "BIGINT" {
+		if !changeNameValid(column.Name) || len(column.Name) > 256 || column.Engine != "duckdb" ||
+			columns[column.Name] != "" || !DuckDBReviewedNativeType(column.NativeType) {
 			return false
 		}
+		columns[column.Name] = column.NativeType
 	}
-	first, second := request.Columns[0].Name, request.Columns[1].Name
-	if first == second {
-		return false
+	hasDefault := false
+	bytes := 0
+	validValue := func(value CellValue, nativeType string) bool {
+		if value.Value != nil {
+			bytes += len(*value.Value)
+		}
+		return bytes <= MaxDuckDBChangeValueBytes && value.validDuckDBChangeValue(nativeType)
 	}
 	for _, change := range request.Changes {
 		if change.StorageToken != "" {
@@ -160,32 +245,37 @@ func (request ChangesRequest) validDuckDB() bool {
 		}
 		switch change.Kind {
 		case "insert":
-			if change.Original != nil || len(change.Values) != 2 || change.Values[0].Column == change.Values[1].Column {
+			if change.Original != nil || len(change.Values) != len(columns) {
 				return false
 			}
 		case "update":
-			if len(change.Original) != 2 || len(change.Values) != 1 {
+			if len(change.Original) != len(columns) || len(change.Values) == 0 || len(change.Values) >= len(columns) {
 				return false
 			}
 		case "delete":
-			if len(change.Original) != 2 || change.Values != nil {
+			if len(change.Original) != len(columns) || change.Values != nil {
 				return false
 			}
 		default:
 			return false
 		}
-		for _, value := range change.Original {
-			if _, _, ok := value.DuckDBBigInt(); !ok {
+		for i, value := range change.Original {
+			if !validValue(value, request.Columns[i].NativeType) {
 				return false
 			}
 		}
+		assigned := make(map[string]bool, len(change.Values))
 		for _, assignment := range change.Values {
-			if _, _, ok := assignment.Value.DuckDBBigInt(); !ok || assignment.Column != first && assignment.Column != second {
+			nativeType := columns[assignment.Column]
+			isDefault := assignment.Value.Kind == "default" && assignment.Value.Value == nil && request.DuckDBDefaults
+			hasDefault = hasDefault || isDefault
+			if nativeType == "" || assigned[assignment.Column] || !isDefault && !validValue(assignment.Value, nativeType) {
 				return false
 			}
+			assigned[assignment.Column] = true
 		}
 	}
-	return true
+	return request.DuckDBDefaults == hasDefault
 }
 
 func parseChanges(raw json.RawMessage) (ChangesRequest, bool) {
@@ -226,8 +316,11 @@ func changesObject(raw json.RawMessage, allowed string, requiredNames ...string)
 }
 
 func exactChangesKeys(raw json.RawMessage) bool {
-	root, ok := changesObject(raw, "schema|table|columns|changes|sourceServerIdentity", "schema", "table", "columns", "changes")
+	root, ok := changesObject(raw, "schema|table|columns|changes|sourceServerIdentity|duckDBDefaults", "schema", "table", "columns", "changes")
 	if !ok {
+		return false
+	}
+	if raw, exists := root["duckDBDefaults"]; exists && string(raw) != "true" {
 		return false
 	}
 	if raw, exists := root["sourceServerIdentity"]; exists {

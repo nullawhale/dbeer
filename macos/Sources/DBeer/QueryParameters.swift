@@ -1,7 +1,21 @@
 import Foundation
 
 enum QueryParameterType: String, CaseIterable, Codable, Hashable, Sendable {
-    case text, integer, decimal, boolean, date, timestamp
+    case text, integer, decimal, boolean, date, timestamp, uuid, binary
+    case utinyint, usmallint, uinteger, ubigint, hugeint, uhugeint
+    case time, timeNS = "time_ns", timestampS = "timestamp_s", timestampMS = "timestamp_ms", timestampNS = "timestamp_ns"
+    case duckDBTinyInt = "duckdbTinyInt", duckDBSmallInt = "duckdbSmallInt", duckDBInt32 = "duckdbInt32"
+    case duckDBTimeTZ = "duckdbTimeTZ", duckDBTimestampTZ = "duckdbTimestampTZ", duckDBInterval = "duckdbInterval"
+
+    var duckDBExtendedType: String? {
+        switch self {
+        case .utinyint, .usmallint, .uinteger, .ubigint, .hugeint, .uhugeint, .time, .timeNS, .timestampS, .timestampMS, .timestampNS:
+            rawValue.uppercased()
+        default: duckDBScalarType
+        }
+    }
+
+    var requiresDuckDB: Bool { self == .uuid || self == .binary || duckDBExtendedType != nil }
 
     var label: String {
         switch self {
@@ -11,6 +25,9 @@ enum QueryParameterType: String, CaseIterable, Codable, Hashable, Sendable {
         case .boolean: "Boolean"
         case .date: "Date"
         case .timestamp: "Timestamp"
+        case .uuid: "UUID (DuckDB)"
+        case .binary: "BLOB (DuckDB)"
+        default: "\(duckDBExtendedType ?? rawValue.uppercased()) (DuckDB)"
         }
     }
 
@@ -22,6 +39,25 @@ enum QueryParameterType: String, CaseIterable, Codable, Hashable, Sendable {
         case .boolean: "true or false"
         case .date: "YYYY-MM-DD"
         case .timestamp: "YYYY-MM-DD HH:mm:ss[.ffffff]"
+        case .uuid: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+        case .binary: "Base64, including an empty value"
+        case .utinyint: "0 to 255"
+        case .usmallint: "0 to 65535"
+        case .uinteger: "0 to 4294967295"
+        case .ubigint: "Unsigned 64-bit integer"
+        case .hugeint: "Signed 128-bit integer"
+        case .uhugeint: "Unsigned 128-bit integer"
+        case .time: "HH:mm:ss[.ffffff]"
+        case .timeNS: "HH:mm:ss[.fffffffff]"
+        case .timestampS: "YYYY-MM-DD HH:mm:ss"
+        case .timestampMS: "YYYY-MM-DD HH:mm:ss[.fff]"
+        case .timestampNS: "YYYY-MM-DD HH:mm:ss[.fffffffff]"
+        case .duckDBTinyInt: "-128 to 127"
+        case .duckDBSmallInt: "-32768 to 32767"
+        case .duckDBInt32: "-2147483648 to 2147483647"
+        case .duckDBTimeTZ: "HH:mm:ss[.ffffff]+05:30"
+        case .duckDBTimestampTZ: "YYYY-MM-DD HH:mm:ss[.ffffff]+05:30"
+        case .duckDBInterval: "2 months -3 days 4 microseconds"
         }
     }
 
@@ -30,10 +66,17 @@ enum QueryParameterType: String, CaseIterable, Codable, Hashable, Sendable {
         case .text: return true
         case .integer:
             return value.range(of: #"\A[+-]?[0-9]+\z"#, options: .regularExpression) != nil && Int64(value) != nil
+        case .duckDBTinyInt, .duckDBSmallInt, .duckDBInt32, .duckDBTimeTZ, .duckDBTimestampTZ, .duckDBInterval:
+            return acceptsDuckDBScalar(value)
         case .decimal:
             return value.range(of: #"\A[+-]?[0-9]+(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil
         case .boolean: return value == "true" || value == "false"
         case .date: return validQueryParameterDate(value)
+        case .uuid:
+            return value.range(of: #"\A[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\z"#,
+                options: .regularExpression) != nil
+        case .binary:
+            return Data(base64Encoded: value)?.base64EncodedString() == value
         case .timestamp:
             let bytes = Array(value.utf8)
             guard bytes.count >= 19, bytes.count <= 26, bytes[10] == 32,
@@ -44,6 +87,9 @@ enum QueryParameterType: String, CaseIterable, Codable, Hashable, Sendable {
                   let second = queryParameterNumber(bytes[17..<19]), second <= 59 else { return false }
             return bytes.count == 19 || (bytes.count >= 21 && bytes[19] == 46 &&
                 bytes[20...].allSatisfy { (48...57).contains($0) })
+        default:
+            guard let type = duckDBExtendedType else { return false }
+            return DuckDBSearchPredicates.canonical(value, as: type) != nil
         }
     }
 }
@@ -164,6 +210,18 @@ enum QueryParameterError: LocalizedError {
             case .boolean: "Enter true or false in lowercase, or select NULL."
             case .date: "Enter a valid date as YYYY-MM-DD with a year from 0001 to 9999, or select NULL."
             case .timestamp: "Enter a valid timestamp as YYYY-MM-DD HH:mm:ss with up to six fractional second digits and no time zone, or select NULL."
+            case .uuid: "Enter a UUID with 32 hexadecimal digits in 8-4-4-4-12 groups separated by hyphens, or select NULL."
+            case .binary: "Enter canonical Base64 for a BLOB, leave it empty for a zero-length BLOB, or select NULL."
+            case .utinyint, .usmallint, .uinteger, .ubigint, .hugeint, .uhugeint:
+                "Enter a \(type.rawValue.uppercased()) within range without a plus sign or leading zeros, or select NULL."
+            case .time, .timeNS, .timestampS, .timestampMS, .timestampNS:
+                "Enter a valid \(type.rawValue.uppercased()) as \(type.placeholder) without a time zone, or select NULL."
+            case .duckDBTinyInt, .duckDBSmallInt, .duckDBInt32:
+                "Enter a signed integer from \(type.placeholder) without a plus sign or leading zeros, or select NULL."
+            case .duckDBTimeTZ, .duckDBTimestampTZ:
+                "Use \(type.placeholder) with an explicit UTC offset or Z and up to six fractional digits, or select NULL."
+            case .duckDBInterval:
+                "Enter signed whole months, days and microseconds in this form, \(type.placeholder), or select NULL."
             }
         case .valuesTooLarge: "Parameter values must total no more than 1 MiB."
         case .invalidText: "Parameter values cannot contain a NUL character."

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -94,9 +95,62 @@ const (
 )
 
 type reviewedStatement struct {
-	sql  string
-	kind db.StatementType
-	args []reviewedNullableInt
+	sql          string
+	kind         db.StatementType
+	args         []reviewedArgument
+	expectedRows *uint64
+}
+
+type reviewedArgument struct {
+	nativeType string
+	text       string
+	null       bool
+}
+
+func (arg reviewedArgument) bind(statement db.PreparedStatement, index db.IdxT) db.State {
+	if arg.null {
+		return db.BindNull(statement, index)
+	}
+	switch arg.nativeType {
+	case "INTEGER", "BIGINT":
+		number, err := strconv.ParseInt(arg.text, 10, 64)
+		if err != nil {
+			return db.StateError
+		}
+		return db.BindInt64(statement, index, number)
+	case "BOOLEAN":
+		return db.BindBoolean(statement, index, arg.text == "true")
+	default:
+		return db.BindVarcharLength(statement, index, arg.text, db.IdxT(len(arg.text)))
+	}
+}
+
+func reviewedBigIntArgument(value reviewedNullableInt) reviewedArgument {
+	return reviewedArgument{nativeType: "BIGINT", text: strconv.FormatInt(value.Value, 10), null: value.Null}
+}
+
+// Wait without holding the instance registry lock. The caller must release the
+// permit only after COMMIT, rollback, or retirement of an uncertain native owner.
+func (s *Session) reserveManagedWriter(ctx context.Context) (func(), error) {
+	permit := s.managedWriter
+	if !s.SupportsReviewedChanges() || permit == nil {
+		return nil, errReviewedWriteOwner
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case permit <- struct{}{}:
+	}
+	release := func() { <-permit }
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	if !s.sameFile() {
+		release()
+		return nil, errReviewedChangeSource
+	}
+	return release, nil
 }
 
 // The lifecycle layer reserves this exclusive idle native owner and supplies
@@ -133,20 +187,21 @@ func newReviewedTransaction(owner db.Connection, target reviewedWriteTarget, wri
 		if write.Before.Null && write.Before.Value != 0 || write.After.Null && write.After.Value != 0 {
 			return nil, errReviewedWriteInvalid
 		}
-		keyValue := reviewedNullableInt{Value: write.Key}
+		keyValue := reviewedBigIntArgument(reviewedNullableInt{Value: write.Key})
+		before, after := reviewedBigIntArgument(write.Before), reviewedBigIntArgument(write.After)
 		switch write.Kind {
 		case reviewedInsert:
 			if write.Before != (reviewedNullableInt{}) {
 				return nil, errReviewedWriteInvalid
 			}
-			plan[i] = reviewedStatement{"INSERT INTO " + name + " (" + key + ", " + value + ") VALUES (?, ?)", db.StatementTypeInsert, []reviewedNullableInt{keyValue, write.After}}
+			plan[i] = reviewedStatement{sql: "INSERT INTO " + name + " (" + key + ", " + value + ") VALUES (?, ?)", kind: db.StatementTypeInsert, args: []reviewedArgument{keyValue, after}}
 		case reviewedUpdate:
-			plan[i] = reviewedStatement{"UPDATE " + name + " SET " + value + " = ?" + filter, db.StatementTypeUpdate, []reviewedNullableInt{write.After, keyValue, write.Before}}
+			plan[i] = reviewedStatement{sql: "UPDATE " + name + " SET " + value + " = ?" + filter, kind: db.StatementTypeUpdate, args: []reviewedArgument{after, keyValue, before}}
 		case reviewedDelete:
 			if write.After != (reviewedNullableInt{}) {
 				return nil, errReviewedWriteInvalid
 			}
-			plan[i] = reviewedStatement{"DELETE FROM " + name + filter, db.StatementTypeDelete, []reviewedNullableInt{keyValue, write.Before}}
+			plan[i] = reviewedStatement{sql: "DELETE FROM " + name + filter, kind: db.StatementTypeDelete, args: []reviewedArgument{keyValue, before}}
 		default:
 			return nil, errReviewedWriteInvalid
 		}
@@ -190,8 +245,13 @@ func (tx *reviewedTransaction) ApplyNext(ctx context.Context) error {
 		tx.finishFailure(step, reviewedTxRollbackOnly, false)
 		return err
 	}
-	kind := tx.plan[index].kind
-	if kind != db.StatementTypeCreate && kind != db.StatementTypeDrop && kind != db.StatementTypeAlter && (!step.CountKnown || step.Affected != 1) {
+	statement := tx.plan[index]
+	count := uint64(1)
+	if statement.expectedRows != nil {
+		count = *statement.expectedRows
+	}
+	if statement.kind != db.StatementTypeCreate && statement.kind != db.StatementTypeDrop && statement.kind != db.StatementTypeAlter &&
+		(!step.CountKnown || step.Affected != count) {
 		tx.receipt.State = reviewedTxRollbackOnly
 		return errReviewedWriteCount
 	}
@@ -317,13 +377,7 @@ func (tx *reviewedTransaction) run(ctx context.Context, command reviewedTxComman
 		return step, errReviewedWritePrepare
 	}
 	for i, arg := range statement.args {
-		var state db.State
-		if arg.Null {
-			state = db.BindNull(prepared, db.IdxT(i+1))
-		} else {
-			state = db.BindInt64(prepared, db.IdxT(i+1), arg.Value)
-		}
-		if state != db.StateSuccess {
+		if arg.bind(prepared, db.IdxT(i+1)) != db.StateSuccess {
 			return step, errReviewedWritePrepare
 		}
 	}

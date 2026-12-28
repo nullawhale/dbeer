@@ -1,0 +1,195 @@
+{
+  "version": 6,
+  "capability": "duckdbScalarParametersV1",
+  "connect": {
+    "type": "connect",
+    "requestId": "owner",
+    "connection": {
+      "engine": "duckdb",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "user": "",
+      "password": "",
+      "sslMode": "disable",
+      "policy": {
+        "environment": "unspecified",
+        "readOnly": true
+      },
+      "duckdb": {
+        "path": "/tmp/parameter-fixture.duckdb"
+      },
+      "duckdbScalarParameters": true
+    }
+  },
+  "execute": {
+    "type": "execute",
+    "requestId": "read",
+    "sessionId": "original",
+    "queryId": "selected",
+    "resultValues": "nativeV1",
+    "sql": "SELECT :tiny AS c1, :small AS c2, :number AS c3, :legacy AS c4, :fraction AS c5, :last AS c6, :clock AS c7, :instant AS c8, :utc AS c9, :span AS c10, :missing AS c11, :absent AS c12, :blank AS c13, :nilnum AS c14, :amount AS c15, :fraction AS repeated",
+    "parameters": [
+      {
+        "name": "tiny",
+        "type": "duckdbTinyInt",
+        "value": "-128"
+      },
+      {
+        "name": "small",
+        "type": "duckdbSmallInt",
+        "value": "32767"
+      },
+      {
+        "name": "number",
+        "type": "duckdbInt32",
+        "value": "-2147483648"
+      },
+      {
+        "name": "legacy",
+        "type": "integer",
+        "value": "7"
+      },
+      {
+        "name": "fraction",
+        "type": "decimal",
+        "value": "0.12345678901234567890123456789012345678"
+      },
+      {
+        "name": "last",
+        "type": "decimal",
+        "value": "-000.00000000000000000000000000000000000001"
+      },
+      {
+        "name": "clock",
+        "type": "duckdbTimeTZ",
+        "value": "23:59:59.000001-05:30:45"
+      },
+      {
+        "name": "instant",
+        "type": "duckdbTimestampTZ",
+        "value": "1970-01-01 05:29:59.999999+05:30"
+      },
+      {
+        "name": "utc",
+        "type": "duckdbTimestampTZ",
+        "value": "2024-02-29 12:00:00Z"
+      },
+      {
+        "name": "span",
+        "type": "duckdbInterval",
+        "value": "-2147483648 months 2147483647 days -9223372036854775808 microseconds"
+      },
+      {
+        "name": "missing",
+        "type": "duckdbTimestampTZ",
+        "value": null
+      },
+      {
+        "name": "absent",
+        "type": "duckdbTimeTZ",
+        "value": null
+      },
+      {
+        "name": "blank",
+        "type": "duckdbInterval",
+        "value": null
+      },
+      {
+        "name": "nilnum",
+        "type": "duckdbInt32",
+        "value": null
+      },
+      {
+        "name": "amount",
+        "type": "decimal",
+        "value": null
+      }
+    ]
+  },
+  "preparedSQL": "SELECT CAST($1 AS TINYINT) AS c1, CAST($2 AS SMALLINT) AS c2, CAST($3 AS INTEGER) AS c3, CAST($4 AS BIGINT) AS c4, CAST($5 AS DECIMAL(38,38)) AS c5, CAST($6 AS DECIMAL(38,38)) AS c6, CAST($7 AS TIME WITH TIME ZONE) AS c7, CAST($8 AS TIMESTAMP WITH TIME ZONE) AS c8, CAST($9 AS TIMESTAMP WITH TIME ZONE) AS c9, CAST($10 AS INTERVAL) AS c10, CAST($11 AS TIMESTAMP WITH TIME ZONE) AS c11, CAST($12 AS TIME WITH TIME ZONE) AS c12, CAST($13 AS INTERVAL) AS c13, CAST($14 AS INTEGER) AS c14, CAST($15 AS DECIMAL(38,0)) AS c15, CAST($5 AS DECIMAL(38,38)) AS repeated",
+  "nativeTypes": [
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "DECIMAL(38,38)",
+    "DECIMAL(38,38)",
+    "TIME WITH TIME ZONE",
+    "TIMESTAMP WITH TIME ZONE",
+    "TIMESTAMP WITH TIME ZONE",
+    "INTERVAL",
+    "TIMESTAMP WITH TIME ZONE",
+    "TIME WITH TIME ZONE",
+    "INTERVAL",
+    "INTEGER",
+    "DECIMAL(38,0)",
+    "DECIMAL(38,38)"
+  ],
+  "values": [
+    "-128",
+    "32767",
+    "-2147483648",
+    "7",
+    "0.12345678901234567890123456789012345678",
+    "-0.00000000000000000000000000000000000001",
+    "23:59:59.000001-05:30:45",
+    "1969-12-31 23:59:59.999999+00",
+    "2024-02-29 12:00:00+00",
+    "-2147483648 months 2147483647 days -9223372036854775808 microseconds",
+    null,
+    null,
+    null,
+    null,
+    null,
+    "0.12345678901234567890123456789012345678"
+  ],
+  "nestedSQL": "SELECT struct_pack(price := :fraction, moment := :instant, empty_span := :blank) AS evidence, map([:tiny], [:last]) AS rates, union_value(span := :span) AS duration, [:instant, :missing]::TIMESTAMPTZ[2] AS events, [:clock, :absent] AS clocks",
+  "invalidValues": {
+    "duckdbTinyInt": [
+      "-129",
+      "128",
+      "-0",
+      "01",
+      "+1"
+    ],
+    "duckdbSmallInt": [
+      "-32769",
+      "32768",
+      "1.0"
+    ],
+    "duckdbInt32": [
+      "2147483648",
+      "-2147483649",
+      "٠",
+      " 1"
+    ],
+    "duckdbTimeTZ": [
+      "12:34:56",
+      "24:00:00+00",
+      "12:34:56.1234567+01",
+      "12:34:56+16:00",
+      "12:34:56-00:60",
+      "12:34:56+01:30:60",
+      "12:34:56+01:30:59:00",
+      "12:34:56+01:30\n"
+    ],
+    "duckdbTimestampTZ": [
+      "2024-02-30 01:02:03+00",
+      "0001-01-01 00:00:00+01",
+      "9999-12-31 23:59:59-01",
+      "2024-02-29 12:34:56",
+      "2024-02-29 12:34:56 Europe/London",
+      "2024-02-29 12:34:56.0000001Z",
+      "2024-02-29 12:34:56-16:00"
+    ],
+    "duckdbInterval": [
+      "1 year",
+      "0 months 1 days 0.1 microseconds",
+      "2147483648 months 0 days 0 microseconds",
+      "0 months -2147483649 days 1 microseconds",
+      "0 months 1 days 9223372036854775808 microseconds",
+      "0 months 1 days -0 microseconds"
+    ]
+  }
+}

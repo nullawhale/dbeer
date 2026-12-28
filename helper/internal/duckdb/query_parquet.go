@@ -28,7 +28,7 @@ const (
 )
 
 var (
-	errParquetRunShape = errors.New("Parquet Run to File requires 1–64 distinct named BIGINT, DECIMAL, BLOB or VARCHAR columns.")
+	errParquetRunShape = errors.New("Parquet Run to File requires 1–64 distinctly named scalar columns with an exact native round trip.")
 	errParquetRunLimit = errors.New("The complete result exceeds the Parquet Run to File limit of 100,000 rows or 64 MiB of typed values.")
 	errParquetRunWrite = errors.New("The complete typed Parquet file could not be verified.")
 )
@@ -191,7 +191,7 @@ func (s *parquetRunStage) begin(ctx context.Context, columns []protocol.Column) 
 	seen := make(map[string]bool, len(columns))
 	for i, c := range columns {
 		name := foldCatalogIdentifier(c.Name)
-		if c.Index != i || c.Engine != "duckdb" || !validTransferName(c.Name) || seen[name] || !logicalScalar(c.NativeType) {
+		if c.Index != i || c.Engine != "duckdb" || !validTransferName(c.Name) || seen[name] || c.NativeType == "ENUM" || !logicalColumnType(c.NativeType) {
 			return errParquetRunShape
 		}
 		seen[name] = true

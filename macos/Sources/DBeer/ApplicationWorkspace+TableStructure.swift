@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 private final class TableStructureSessionLease {
     var client: BackendClient?
+    var supportsTypedDuckDBCreate = false
     var supportsMariaDBDropTable = false
     var supportsMariaDBAutoIncrementRemoval = false
     var supportsMariaDBAutoIncrementEnable = false
@@ -57,6 +58,47 @@ extension ApplicationWorkspace {
             canStartDuckDBStructure(node, scope: .columnAppend)
     }
 
+    func canRenameDuckDBColumn(_ node: CatalogNode) -> Bool {
+        node.kind == .object && node.objectKind == "table" && StructureTarget.identifier(node.name) &&
+            canStartDuckDBStructure(node, scope: .columnRename)
+    }
+
+    func canChangeDuckDBTable(_ node: CatalogNode) -> Bool {
+        node.kind == .object && node.objectKind == "table" && StructureTarget.identifier(node.name) &&
+            canStartDuckDBStructure(node, scope: .tableActions)
+    }
+
+    func canCreateDuckDBSequenceTable(_ node: CatalogNode) -> Bool {
+        canCreateTableStructure(node) && canStartDuckDBStructure(node, scope: .sequenceCreate)
+    }
+
+    func canCreateDuckDBEnumTable(_ node: CatalogNode) -> Bool {
+        canCreateTableStructure(node) && canStartDuckDBStructure(node, scope: .enumCreate)
+    }
+
+    func comparedDuckDBTable(for node: CatalogNode) -> DuckDBComparedTable? {
+        guard schemaComparison == nil, let pendingDuckDBTable, node.schema == "main", canCreateTableStructure(node),
+              let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
+              pendingDuckDBTable.matchesManagedTarget(profile) else { return nil }
+        return pendingDuckDBTable
+    }
+
+    func reviewComparedDuckDBTable(_ node: CatalogNode, expectedID: UUID) async {
+        guard let compared = comparedDuckDBTable(for: node), compared.id == expectedID else { return }
+        await openTableStructure(node, create: true)
+        guard let editor = structureEditor, editor.profile.id == node.profileID, pendingDuckDBTable?.id == expectedID else { return }
+        pendingDuckDBTable = nil
+        let profiles = [compared.source, compared.target.id == node.profileID ? nil : compared.target].compactMap { $0 }
+        await editor.loadComparedTable(compared, profilesCurrent: { [weak self] in
+            self?.schemaComparisonBindingsAreCurrent(profiles) == true
+        })
+    }
+
+    func canReconstructDuckDBTable(_ node: CatalogNode) -> Bool {
+        node.kind == .object && node.objectKind == "table" && StructureTarget.identifier(node.name) &&
+            canStartDuckDBStructure(node, scope: .reconstruction)
+    }
+
     private func canStartDuckDBStructure(_ node: CatalogNode, scope: DuckDBStructureScope) -> Bool {
         guard let service = services[node.profileID], service.engine == .duckdb else { return false }
         return canManageWorkspace && structureEditor == nil && tableImporter == nil && migrationComposer == nil &&
@@ -73,10 +115,15 @@ extension ApplicationWorkspace {
         case .artIndexDrop: admitted = !create && canRemoveDuckDBARTIndex(node)
         case .payloadWiden: admitted = !create && canWidenDuckDBPayload(node)
         case .columnAppend: admitted = !create && canAppendDuckDBColumn(node)
+        case .columnRename: admitted = !create && canRenameDuckDBColumn(node)
+        case .tableActions: admitted = !create && canChangeDuckDBTable(node)
+        case .sequenceCreate: admitted = create && canCreateDuckDBSequenceTable(node)
+        case .enumCreate: admitted = create && canCreateDuckDBEnumTable(node)
+        case .reconstruction: admitted = !create && canReconstructDuckDBTable(node)
         case .table: admitted = false
         case nil: admitted = create ? canCreateTableStructure(node) : canEditTableStructure(node)
         }
-        guard structureEditor == nil, admitted, duckDBEdit == nil || initialDraft == nil,
+        guard structureEditor == nil, admitted, duckDBEdit == nil || duckDBEdit == .reconstruction || initialDraft == nil,
               let profile = library.savedConnections.first(where: { $0.id == node.profileID }),
               let service = services[profile.id], let originSession = service.sessionId else { return }
         let duckDBScope: DuckDBStructureScope? = profile.engine == .duckdb ? (duckDBEdit ?? .table) : nil
@@ -104,6 +151,19 @@ extension ApplicationWorkspace {
         let lease = TableStructureSessionLease()
         let targetName = create ? "" : node.name
         let model = TableStructureEditorModel(profile: profile, schema: node.schema, table: targetName, create: create, duckDBScope: duckDBScope,
+            supportsTypedDuckDBCreate: { [weak service] in
+                lease.supportsTypedDuckDBCreate && service?.capabilities.contains(DuckDBStructureCreateAdmission.typedCapability) == true
+            },
+            supportsDuckDBColumnDefinitions: { [weak service] in
+                service?.capabilities.contains(DuckDBColumnDefinition.capability) == true
+            }, supportsDuckDBRebuildMetadata: { [weak service] in
+                service?.capabilities.contains(DuckDBReconstructionAdmission.metadataCapability) == true
+            }, supportsDuckDBRebuildChecks: { [weak service] in
+                service?.capabilities.contains(DuckDBReconstructionAdmission.checksCapability) == true
+            },
+            supportsDuckDBARTExpressions: { [weak service] in
+                service?.capabilities.contains(DuckDBARTIndexAdmission.expressionCapability) == true
+            },
             historyReviews: structureOutcomeReports.filter { $0.profileID == profile.id && $0.matchesTable(schema: node.schema, table: targetName) }.map(\.review),
             connect: { [weak self] in
                 guard let self, current(), let password = await self.library.passwordForConnection(profile.id), current() else {
@@ -128,6 +188,8 @@ extension ApplicationWorkspace {
                         _ = try? await client.request(.disconnect(sessionId: session))
                         throw ExecutionPolicyError(message: "The helper cannot open the selected reviewed DuckDB structure operation.")
                     }
+                    lease.supportsTypedDuckDBCreate = duckDBScope == .sequenceCreate || duckDBScope == .enumCreate || duckDBScope == .table &&
+                        response.capabilities?.contains(DuckDBStructureCreateAdmission.typedCapability) == true
                     lease.client = client
                     return session
                 }
@@ -255,11 +317,23 @@ extension ApplicationWorkspace {
                 return await client.hasExited()
             }, changed: { [weak self] review in
                 guard let self else { return }
+                let removedTable = duckDBScope == .tableActions && review.outcome.droppedTarget &&
+                    review.outcome.refreshError == nil && review.plan.droppedTarget
                 let observedDuckDB = review.outcome.state == "applied" && current() &&
-                    review.outcome.observed.map { duckDBScope?.observes($0, target: review.plan.target, draft: review.draft) == true } == true
+                    (removedTable || review.outcome.observed.map { duckDBScope?.observes($0, target: review.plan.target, draft: review.draft) == true } == true)
                 let refresh = duckDBScope == nil || observedDuckDB
                 if refresh {
                     for document in self.documents where document.profileID == profile.id { document.markQueryResultStale() }
+                } else if duckDBScope == .reconstruction || duckDBScope == .tableActions, current(),
+                          ["applying", "applied", "outcomeUnknown"].contains(review.outcome.state) {
+                    let target = review.plan.target
+                    for document in self.documents where document.profileID == profile.id {
+                        guard let table = document.table, table.kind == "table",
+                              StructureTarget.sameIdentifier(table.schema, target.schema),
+                              StructureTarget.sameIdentifier(table.name, target.table) ||
+                                review.plan.resultTarget.map({ StructureTarget.sameIdentifier(table.name, $0.table) }) == true else { continue }
+                        document.markQueryResultStale()
+                    }
                 }
                 self.recordStructureOutcome(profile.id, schema: review.plan.target.schema, table: review.plan.target.table,
                     review: review, refreshMetadata: refresh, preserveSchemaObservation: observedDuckDB)

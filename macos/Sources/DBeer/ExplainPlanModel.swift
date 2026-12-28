@@ -118,6 +118,17 @@ struct ExplainRanking {
     init(_ result: ExplainResult) {
         let roots = Set(result.roots)
         let candidates = result.nodes.filter { !roots.contains($0.id) }
+        if result.support.engine == .duckdb {
+            let operators = candidates.compactMap { node -> Entry? in
+                guard result.mode == .analyze, node.execution == "executed",
+                      let time = ExplainFlameBasis.operatorTime.metric(node)?.decimal, time > 0 else { return nil }
+                return Entry(id: node.id, operation: node.operation, score: time)
+            }.sorted { $0.score == $1.score ? $0.id < $1.id : $0.score > $1.score }
+            entries = Array(operators.prefix(3))
+            basis = entries.isEmpty ? "No measured operator times below the root" :
+                "Highest reported operator times below the root (ms across threads)"
+            return
+        }
         func scores(measured: Bool) -> [Entry] {
             candidates.compactMap { node in
                 let score: Decimal?

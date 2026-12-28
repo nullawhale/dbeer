@@ -72,6 +72,8 @@ func renderSchemaDefinition(ctx context.Context, capture schemacompare.Capture, 
 
 func renderSynchronizationSchema(ctx context.Context, report schemacompare.Report) (syncplan.Plan, error) {
 	switch report.Summary.Engine {
+	case "duckdb":
+		return duckdb.RenderSynchronizationSchema(ctx, report)
 	case "sqlite":
 		return syncplan.Schema(ctx, report, sqlitedb.RenderSynchronizationSchema)
 	case "postgresql":
@@ -254,21 +256,53 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBReadOnlyCapability,
 						protocol.DuckDBCatalogCapability, protocol.DuckDBBrowseCapability, protocol.DuckDBCreateCapability,
 						protocol.DuckDBAgentFileIdentityCapability, protocol.DuckDBPhysicalBackupCapability, protocol.DuckDBLogicalBackupCapability,
-						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, protocol.DuckDBStructureCreateCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBPayloadWidenCapability, protocol.DuckDBAtomicCreateMigrationCapability, protocol.DuckDBColumnAppendCapability,
-						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBSchemaBundleCapability,
+						protocol.DuckDBReviewedWriteCapability, protocol.DuckDBReviewedRowsCapability, protocol.DuckDBStructureCreateCapability, protocol.DuckDBTypedStructureCreateCapability, protocol.DuckDBColumnDefinitionsCapability, protocol.DuckDBARTIndexCreateCapability, protocol.DuckDBARTIndexDropCapability, protocol.DuckDBARTExpressionCapability, protocol.DuckDBPayloadWidenCapability, protocol.DuckDBAtomicCreateMigrationCapability, protocol.DuckDBAtomicCreateGroupCapability, protocol.DuckDBColumnAppendCapability, protocol.DuckDBColumnRenameCapability,
+						protocol.DuckDBAtomicMigrationAfterCapability,
+						protocol.DuckDBStructureInspectionCapability,
+						protocol.DuckDBRunToFileCapability, protocol.DuckDBSchemaComparisonCapability, protocol.DuckDBSchemaBundleCapability, syncplan.DuckDBSchemaCreateCapability,
+						protocol.DuckDBSchemaObjectsCapability,
+						protocol.DuckDBSchemaEditedBundleCapability,
 						protocol.DuckDBParquetPreviewCapability, protocol.DuckDBTransferSourceCapability, protocol.DuckDBTransferTargetCapability,
+						protocol.DuckDBTransferBooleanTargetCapability, protocol.DuckDBTransferAppendCapability,
+						protocol.DuckDBTransferParquetCapability,
+						protocol.DuckDBTransferScalarsCapability,
+						protocol.DuckDBTransferFilePairCapability,
 						protocol.DuckDBBrowseFiltersCapability, protocol.DuckDBBrowseSortCapability,
-						protocol.DuckDBDataComparisonCapability, protocol.DuckDBValueSearchCapability, protocol.DuckDBSearchMatchOpenCapability,
+						protocol.DuckDBExactBrowseCapability, protocol.DuckDBBrowseCursorCapability,
+						protocol.DuckDBDataComparisonCapability, protocol.DuckDBDataComparisonScalarKeysCapability, protocol.DuckDBDataComparisonExtendedCapability,
+						protocol.DuckDBValueSearchCapability, protocol.DuckDBSearchMatchOpenCapability, protocol.DuckDBSearchScalarMatchesCapability, protocol.DuckDBSearchPredicatesCapability,
+						protocol.DuckDBSearchRelationsCapability, protocol.DuckDBSearchPreviewCapability, protocol.DuckDBViewFiltersCapability,
 						protocol.DuckDBCatalogMetadataCapability, protocol.DuckDBIndexCatalogCapability, protocol.DuckDBSchemaWatchCapability,
-						protocol.DuckDBFreshSampleCapability, protocol.DuckDBIncomingRelationsCapability, protocol.DuckDBStorageInfoCapability)
+						protocol.DuckDBLocalMonitorCapability, protocol.DuckDBLogicalLinkCapability,
+						protocol.DuckDBExactParametersCapability, protocol.DuckDBScalarParametersCapability, protocol.DuckDBOperationSupportCapability,
+						protocol.DuckDBJoinCompletionCapability, protocol.DuckDBERDiscoveryCapability,
+						protocol.DuckDBReadOnlySchemaWatchCapability, protocol.DuckDBKeyMetadataCapability, protocol.DuckDBRelationMetadataCapability,
+						protocol.DuckDBFreshSampleCapability, protocol.DuckDBProfileRepresentationsCapability, protocol.DuckDBIncomingRelationsCapability, protocol.DuckDBExactIncomingCapability,
+						protocol.DuckDBStorageInfoCapability, protocol.DuckDBManagedStorageInfoCapability,
+						protocol.DuckDBCheckpointCapability)
 				}
 				if duckdb.ParquetRunToFileAvailable() {
 					response.Capabilities = append(response.Capabilities, protocol.DuckDBParquetRunToFileCapability)
 				}
+				if duckdb.ReviewedForeignKeyAvailable() {
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedForeignKeyCapability)
+				}
+				if duckdb.AtomicCreateAppendAvailable() {
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBAtomicCreateAppendCapability,
+						protocol.DuckDBAtomicCreateAppendGroupCapability, protocol.DuckDBAtomicMigrationColumnsCapability)
+				}
+				if duckdb.TypedReviewedRowsAvailable() {
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBReviewedTypedRowsCapability, protocol.DuckDBReviewedScalarRowsCapability, protocol.DuckDBReviewedTableRowsCapability, protocol.DuckDBForeignKeyLabelsCapability)
+				}
+				if duckdb.ReconstructionAvailable() {
+					response.Capabilities = append(response.Capabilities, protocol.DuckDBReconstructionCapability, protocol.DuckDBReconstructionMetadataCapability, protocol.DuckDBReconstructionChecksCapability, protocol.DuckDBReconstructionViewsCapability, protocol.DuckDBStructureInspectionViewsCapability, protocol.DuckDBTableActionsCapability, protocol.DuckDBSequenceCreateCapability, protocol.DuckDBEnumCreateCapability)
+				}
 				if duckdb.ExplainAvailable() {
 					response.Capabilities = append(response.Capabilities,
-						protocol.DuckDBExplainCapability, protocol.DuckDBRawExplainFormatsCapability, protocol.DuckDBWorkingCopyExplainCapability,
-						protocol.DuckDBWorkingCopyExplainCTECapability, protocol.DuckDBTuningInspectCapability)
+						protocol.DuckDBExplainCapability, protocol.DuckDBRawExplainFormatsCapability, protocol.DuckDBAdditionalRawExplainFormatsCapability,
+						protocol.DuckDBWorkingCopyExplainCapability,
+						protocol.DuckDBWorkingCopyDMLCapability,
+						protocol.DuckDBWorkingCopyExplainCTECapability, protocol.DuckDBTuningInspectCapability, protocol.DuckDBTuningTrialCapability)
 				}
 			}
 			if !emit(response) {
@@ -336,7 +370,7 @@ func readCommands(input io.Reader, manager *session.Manager, local chan<- protoc
 			continue
 		}
 		if strings.HasPrefix(command.Type, "data.") {
-			if command.Type != "data.page" && command.Type != "data.value" && command.Type != "data.diff" && command.Type != "data.plan" {
+			if command.Type != "data.page" && command.Type != "data.value" && command.Type != "data.diff" && command.Type != "data.plan" && command.Type != "data.duckdbPreview" && command.Type != "data.duckdbApply" {
 				if !emit(dataComparisons.Handle(command)) {
 					return
 				}
@@ -662,11 +696,14 @@ func runWithManagers(input io.Reader, output io.Writer, opener adapter.OpenFunc,
 // refuse here and can never fall through into an ordinary helper process.
 func runCommand(args []string, input io.Reader, output io.Writer, rawIdentity, version, build string) error {
 	if hasParquetWorkerMode(args) {
-		if len(args) != 1 || args[0] != parquetWorkerFlag {
-			return errors.New("Use --duckdb-parquet-preview-worker without additional arguments.")
+		if len(args) != 1 || args[0] != parquetWorkerFlag && args[0] != parquetImportWorkerFlag {
+			return errors.New("Use a single DuckDB Parquet worker flag without additional arguments.")
 		}
 		if _, err := productidentity.OptionalCompiled(rawIdentity, version, build); err != nil {
 			return productidentity.ErrInvalid
+		}
+		if args[0] == parquetImportWorkerFlag {
+			return runParquetImportWorkerCLI(input, output)
 		}
 		return runParquetWorkerCLI(input, output)
 	}
@@ -725,7 +762,7 @@ func hasLogicalRestoreWorkerMode(args []string) bool {
 func main() {
 	args := os.Args[1:]
 	if hasParquetWorkerMode(args) {
-		if len(args) == 1 && args[0] == parquetWorkerFlag {
+		if len(args) == 1 && (args[0] == parquetWorkerFlag || args[0] == parquetImportWorkerFlag) {
 			watchdog := time.AfterFunc(parquetWorkerTimeout+parquetWorkerHardGrace, func() { os.Exit(124) })
 			defer watchdog.Stop()
 		}

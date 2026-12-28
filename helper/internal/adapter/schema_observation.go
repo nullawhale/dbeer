@@ -12,7 +12,7 @@ type SchemaObserver interface {
 }
 
 // A DuckDB schema observer attaches read-only catalog transactions to an
-// already-open managed database instance and never owns a write route.
+// already-open local database instance and never owns a write route.
 type DuckDBSchemaObserver interface {
 	SchemaObserver
 	SupportsDuckDBSchemaWatch() bool

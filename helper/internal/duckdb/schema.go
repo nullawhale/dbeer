@@ -5,6 +5,7 @@ package duckdb
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	sc "dbeer/helper/internal/schemacompare"
@@ -14,7 +15,8 @@ import (
 // ReadSchema belongs to a dedicated, ordinary read-only comparison owner.
 func (s *Session) ReadSchema(ctx context.Context, spec sc.CaptureSpec, sink sc.Sink) (err error) {
 	if s.conn.Ptr == nil || s.managedWrites || s.AgentFileIdentityVerified() || s.valueSearch || s.schemaWatch != nil || !s.sameFile() ||
-		len(spec.Schemas) == 0 || len(spec.Schemas) > 32 || spec.MariaDBDatabaseOptions {
+		len(spec.Schemas) == 0 || len(spec.Schemas) > 32 || spec.MariaDBDatabaseOptions ||
+		spec.DuckDBObjects && (len(spec.Schemas) != 1 || spec.Schemas[0] != "main") {
 		return sc.ErrInvalid
 	}
 	if !runReadTransactionCommand(ctx, s.conn, "BEGIN TRANSACTION READ ONLY") {
@@ -64,8 +66,24 @@ func (s *Session) captureSchema(ctx context.Context, spec sc.CaptureSpec, sink s
 		return sc.ErrInvalid
 	}
 	plainScalars := externalDefinitions[0][0] == false && externalDefinitions[0][2] == ""
+	var extended *schemaObjects
+	if spec.DuckDBObjects {
+		extended = &schemaObjects{}
+		if err := extended.read(ctx, s); err != nil {
+			if !errors.Is(err, errLogicalScope) {
+				return err
+			}
+			extended.invalid = true
+			if err := sink.Issue(sc.Issue{Property: "catalogDefinitions", Code: "duckdbObjectScope",
+				Message: "This file includes unsupported sequence, type or view definitions.", BlocksEquality: true, Planning: "manual"}); err != nil {
+				return err
+			}
+		} else {
+			plainScalars = externalDefinitions[0][2] == ""
+		}
+	}
 	for i, code := range []string{"duckdbNamedTypeScope", "duckdbSequenceScope"} {
-		if externalDefinitions[0][i] == true {
+		if externalDefinitions[0][i] == true && extended == nil {
 			if err := sink.Issue(sc.Issue{Property: "catalogDefinitions", Code: code,
 				Message:        "This file contains native type or sequence definitions outside the normalized table capture scope.",
 				BlocksEquality: true, Planning: "manual"}); err != nil {
@@ -79,14 +97,14 @@ func (s *Session) captureSchema(ctx context.Context, spec sc.CaptureSpec, sink s
 			return sc.ErrInvalid
 		}
 		seen[schema] = true
-		if err := s.captureSchemaInventory(ctx, schema, plainScalars, sink); err != nil {
+		if err := s.captureSchemaInventory(ctx, schema, plainScalars, extended, sink); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Session) captureSchemaInventory(ctx context.Context, schema string, plainScalars bool, sink sc.Sink) error {
+func (s *Session) captureSchemaInventory(ctx context.Context, schema string, plainScalars bool, extended *schemaObjects, sink sc.Sink) error {
 	_, schemas, err := s.catalogQuery(ctx, visibleCatalogSchemas+` SELECT v.oid,
 		EXISTS(SELECT 1 FROM system.main.duckdb_types() t WHERE t.database_oid = v.database_oid AND t.schema_oid = v.oid AND NOT t.internal)
 		FROM visible_schemas v WHERE v.schema_name = ?`, schema)
@@ -101,7 +119,7 @@ func (s *Session) captureSchemaInventory(ctx context.Context, schema string, pla
 		return sc.ErrInvalid
 	}
 	inv.Existence = "present"
-	if schemas[0][1] == true {
+	if schemas[0][1] == true && (extended == nil || extended.invalid) {
 		inv.Types.Complete, inv.Types.State, inv.Types.Code = false, "unsupported", "duckdbNamedTypeScope"
 	}
 	_, tables, err := s.catalogQuery(ctx, `SELECT database_name, schema_oid, table_oid, table_name, comment, sql,
@@ -118,18 +136,24 @@ func (s *Session) captureSchemaInventory(ctx context.Context, schema string, pla
 		}
 		inv.Tables.Items = append(inv.Tables.Items, sc.Ref{Kind: "table", Schema: schema, Name: name})
 	}
+	if extended != nil {
+		extended.inventory(&inv)
+	}
 	if err := sink.Inventory(inv); err != nil {
 		return err
 	}
 	for i, row := range tables {
-		if err := s.captureSchemaTable(ctx, inv.Tables.Items[i], row, plainScalars, sink); err != nil {
+		if err := s.captureSchemaTable(ctx, inv.Tables.Items[i], row, plainScalars, extended, sink); err != nil {
 			return err
 		}
+	}
+	if extended != nil {
+		return extended.publish(sink)
 	}
 	return nil
 }
 
-func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any, plainScalars bool, sink sc.Sink) error {
+func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any, plainScalars bool, extended *schemaObjects, sink sc.Sink) error {
 	t := sc.Table{Ref: ref, Kind: sc.Known("table"), Storage: sc.Known("permanent"), Charset: sc.Absent[string](),
 		Collation: sc.Absent[sc.Ref](), Options: sc.Complete[sc.Option](nil), Columns: sc.Complete[sc.Column](nil),
 		Constraints: sc.Complete[sc.Constraint](nil), Indexes: sc.Complete[sc.Index](nil), Dependencies: sc.Complete[sc.Dependency](nil)}
@@ -141,7 +165,7 @@ func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any,
 		t.Options.Items = append(t.Options.Items, sc.Option{Name: "comment", Value: comment})
 	}
 	args := row[:3]
-	_, columns, err := s.catalogQuery(ctx, `SELECT column_name, column_index::BIGINT, data_type, is_nullable, comment, column_default, is_generated
+	_, columns, err := s.catalogQuery(ctx, `SELECT column_name, column_index::BIGINT, data_type, is_nullable, comment, column_default, is_generated, generation_expression
 		FROM system.main.duckdb_columns() WHERE database_name = ? AND schema_oid = ? AND table_oid = ? AND NOT internal
 		ORDER BY column_index LIMIT 1001`, args...)
 	if err != nil {
@@ -156,7 +180,8 @@ func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any,
 		name, ok := column[0].(string)
 		typ, typed := column[2].(string)
 		nullable, witnessed := column[3].(bool)
-		if !ok || !sc.ValidName(name) || !typed || !sc.ValidName(typ) || !witnessed || column[1] != int64(i+1) {
+		if !ok || !sc.ValidName(name) || !typed || !witnessed || column[1] != int64(i+1) ||
+			!sc.ValidName(typ) && (extended == nil || parseLogicalLabels(typ) == nil) {
 			return sc.ErrInvalid
 		}
 		c := sc.Column{Ref: sc.Ref{Kind: "column", Schema: ref.Schema, Table: ref.Name, Name: name}, Ordinal: sc.Known(i),
@@ -167,6 +192,10 @@ func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any,
 			Visible: sc.Known(true), Comment: sc.Absent[string](), OnUpdate: sc.Absent[sc.Expression]()}
 		if comment, ok := column[4].(string); ok {
 			c.Comment = sc.Known(comment)
+		}
+		if extended != nil && !extended.invalid && plainScalars && extended.column(&c, column) {
+			t.Columns.Items = append(t.Columns.Items, c)
+			continue
 		}
 		if !normalizedSchemaType(typ) || plainSchemaScalar(typ) && !plainScalars {
 			c.Type, c.Collation = sc.Unknown[sc.TypeUse]("duckdbTypeScope"), sc.Unknown[sc.Ref]("duckdbCollationScope")
@@ -180,16 +209,17 @@ func (s *Session) captureSchemaTable(ctx context.Context, ref sc.Ref, row []any,
 		}
 		t.Columns.Items = append(t.Columns.Items, c)
 	}
+	if extended != nil {
+		extended.tables = append(extended.tables, t)
+		if !extended.invalid && !unsupported && !extended.validExpressions(t) {
+			unsupported = true
+		}
+	}
 	if err := s.captureSchemaKeys(ctx, args, &t); err != nil {
 		return err
 	}
-	_, indexes, err := s.catalogQuery(ctx, `SELECT EXISTS(SELECT 1 FROM system.main.duckdb_indexes()
-		WHERE database_name = ? AND schema_oid = ? AND table_oid = ?)`, args...)
-	if err != nil {
+	if err := s.captureSchemaIndexes(ctx, args, &t, extended != nil && !extended.invalid); err != nil {
 		return err
-	}
-	if indexes[0][0] == true {
-		t.Indexes = sc.Collection[sc.Index]{Items: []sc.Index{}, State: "unsupported", Code: "duckdbIndexScope"}
 	}
 	if unsupported || !t.Constraints.Complete || !t.Indexes.Complete {
 		t.Dependencies.Complete, t.Dependencies.State, t.Dependencies.Code = false, "unsupported", "duckdbDependencyScope"
@@ -215,9 +245,11 @@ func (s *Session) captureSchemaKeys(ctx context.Context, args []any, table *sc.T
 		return err
 	}
 	seen := map[string]bool{}
+	foreign := map[string][]sc.Ref{}
+	ambiguousForeign := false
 	for _, row := range keys {
 		kind, name := row[1], row[0]
-		if kind != "PRIMARY KEY" && kind != "UNIQUE" {
+		if kind != "PRIMARY KEY" && kind != "UNIQUE" && kind != "FOREIGN KEY" {
 			table.Constraints.Complete, table.Constraints.State, table.Constraints.Code = false, "unsupported", "duckdbConstraintScope"
 			continue
 		}
@@ -226,6 +258,13 @@ func (s *Session) captureSchemaKeys(ctx context.Context, args []any, table *sc.T
 		ordinal, addressed := row[3].(int64)
 		if !ok || !sc.ValidName(keyName) || !ordered || !addressed || ordinal < 0 || ordinal >= int64(len(table.Columns.Items)) {
 			return sc.ErrInvalid
+		}
+		if kind == "FOREIGN KEY" {
+			if position != int64(len(foreign[keyName])+1) {
+				ambiguousForeign = true
+			}
+			foreign[keyName] = append(foreign[keyName], table.Columns.Items[ordinal].Ref)
+			continue
 		}
 		if position == 1 {
 			if seen[keyName] {
@@ -247,5 +286,62 @@ func (s *Session) captureSchemaKeys(ctx context.Context, args []any, table *sc.T
 		}
 		key.Columns.Items = append(key.Columns.Items, table.Columns.Items[ordinal].Ref)
 	}
+	if ambiguousForeign {
+		// Native synthetic names can collide, even for two equal definitions.
+		table.Constraints.Complete, table.Constraints.State, table.Constraints.Code = false, "unsupported", "duckdbConstraintScope"
+		return nil
+	}
+	if len(foreign) > 0 {
+		return s.captureSchemaForeignKeys(ctx, args, table, foreign)
+	}
+	return nil
+}
+
+func (s *Session) captureSchemaForeignKeys(ctx context.Context, args []any, table *sc.Table, sources map[string][]sc.Ref) error {
+	_, rows, err := s.catalogQuery(ctx, catalogForeignKeys, args...)
+	if err != nil {
+		return err
+	}
+	keys := make([]sc.Constraint, 0, len(sources))
+	for _, row := range rows {
+		name, named := row[0].(string)
+		schema, schemaName := row[1].(string)
+		target, tableName := row[2].(string)
+		sourceColumn, sourceName := row[3].(string)
+		targetColumn, columnName := row[4].(string)
+		position, _ := row[5].(string)
+		ordinal, parseErr := strconv.Atoi(position)
+		source := sources[name]
+		if !named || !schemaName || schema != table.Ref.Schema || !tableName || !sc.ValidName(target) ||
+			!sourceName || !columnName || !sc.ValidName(targetColumn) || parseErr != nil ||
+			ordinal < 1 || ordinal > len(source) || source[ordinal-1].Name != sourceColumn {
+			return sc.ErrInvalid
+		}
+		ref := sc.Ref{Kind: "table", Schema: schema, Name: target}
+		if ordinal == 1 {
+			key := sc.NewConstraint(sc.Ref{Kind: "constraint", Schema: table.Ref.Schema, Table: table.Ref.Name, Name: name}, "f")
+			key.Target = sc.Known(ref)
+			key.Columns = sc.Complete(source)
+			keys = append(keys, key)
+		}
+		if len(keys) == 0 {
+			return sc.ErrInvalid
+		}
+		key := &keys[len(keys)-1]
+		if key.Ref.Name != name || *key.Target.Value != ref || ordinal != len(key.ForeignKeys.Items)+1 {
+			return sc.ErrInvalid
+		}
+		destination := sc.Ref{Kind: "column", Schema: schema, Table: target, Name: targetColumn}
+		key.ForeignKeys.Items = append(key.ForeignKeys.Items, sc.ColumnPair{Source: source[ordinal-1], Target: destination})
+	}
+	if len(keys) != len(sources) {
+		return sc.ErrInvalid
+	}
+	for _, key := range keys {
+		if len(key.Columns.Items) != len(key.ForeignKeys.Items) {
+			return sc.ErrInvalid
+		}
+	}
+	table.Constraints.Items = append(table.Constraints.Items, keys...)
 	return nil
 }

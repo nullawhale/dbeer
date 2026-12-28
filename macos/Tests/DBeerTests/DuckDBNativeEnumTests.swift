@@ -52,6 +52,15 @@ struct DuckDBNativeEnumTests {
             #expect(values.map { $0.first?.value.map { Data($0.utf8) } } == expected.map { $0.map { Data($0.utf8) } })
             #expect(values.map { $0.first?.kind } == ["null", "native", "native", "native", "native"])
             #expect(values.allSatisfy { $0.first?.typeIdentity == columns[0].typeIdentity })
+            let nested = "SELECT struct_pack(labels := [label, NULL]) AS wrapper FROM items WHERE id = 4"
+            tab.text = nested
+            await workspace.run(tab, sql: nested)
+            let nestedResult = try #require(runtime.result, Comment(rawValue: tab.localError ?? runtime.errorMessage ?? "Nested enum read failed."))
+            #expect(nestedResult.columns?.first?.typeIdentity?.hasPrefix("duckdb:enum-tree:") == true)
+            let items = try #require(nestedResult.nativeValues?.first?.first?.entries?.first?.value.items)
+            try #require(items.count == 2)
+            #expect(items[0].kind == "native" && items[0].value.map { Data($0.utf8) } == Data("a\0b".utf8))
+            #expect(items[1].kind == "null" && items[1].value == nil && items[1].typeIdentity == items[0].typeIdentity)
             let exact = "SELECT 42 AS alive"
             tab.text = exact
             await workspace.run(tab, sql: exact)

@@ -175,6 +175,90 @@ func (p artIndexReceiptProbe) StructureApplySteps(ctx context.Context, base tabl
 	return []tableedit.Execution{p.applyDuckDBARTIndex(ctx, base, plan, p.afterNative)}
 }
 
+func TestDuckDBReviewedARTIndexUniqueBindsDistinctValuesAndReceipt(t *testing.T) {
+	for _, scenario := range []string{"applied", "reversed key", "duplicate before preview", "duplicate before apply", "lost commit", "replaced after commit"} {
+		t.Run(scenario, func(t *testing.T) {
+			actor, peer, target := artIndexFixture(t)
+			ctx := t.Context()
+			if scenario == "reversed key" {
+				artFixtureSQL(t, peer, "CREATE TABLE reversed(payload BIGINT NOT NULL, id BIGINT PRIMARY KEY)")
+				artFixtureSQL(t, peer, "INSERT INTO reversed VALUES(-9223372036854775808,1),(9223372036854775807,2),(7,3)")
+				target.Table = "reversed"
+			} else {
+				artFixtureSQL(t, peer, "UPDATE witness SET payload=8 WHERE id=2")
+			}
+			owner := artIndexReceiptProbe{duckDBARTIndexOwner{actor}, func(command reviewedTxCommand) bool {
+				if scenario == "replaced after commit" && command == reviewedCommitCommand {
+					artFixtureSQL(t, peer, "DROP INDEX selected_index")
+					artFixtureSQL(t, peer, "CREATE INDEX selected_index ON witness(payload)")
+				}
+				return scenario == "lost commit" && command == reviewedCommitCommand
+			}}
+			var store tableedit.Store
+			load, err := store.Load(ctx, owner, target)
+			if err != nil || load.Baseline == nil || !reflect.DeepEqual(load.Baseline.Limitations, []string{duckDBARTIndexUniqueAvailable}) {
+				t.Fatal("distinct BIGINT values did not admit optional UNIQUE", err)
+			}
+			draft := tableedit.Draft{Indexes: []tableedit.IndexEdit{{Action: "add", Name: "selected_index", Columns: []string{"payload"}, Unique: true}}}
+			if scenario == "duplicate before preview" {
+				artFixtureSQL(t, peer, "UPDATE witness SET payload=7 WHERE id=2")
+				if _, err := store.PreviewContext(ctx, owner, load.Baseline.ID, draft); !errors.Is(err, tableedit.ErrStale) {
+					t.Fatal("stale distinctness reached preview", err)
+				}
+				return
+			}
+			preview, err := store.PreviewContext(ctx, owner, load.Baseline.ID, draft)
+			want := `CREATE UNIQUE INDEX "selected_index" ON "reviewed structure"."main"."` + target.Table + `" USING ART ("payload");`
+			if err != nil || preview.Plan == nil || preview.Plan.Destructive || !reflect.DeepEqual(preview.Plan.SQL, []string{want}) ||
+				!reflect.DeepEqual(preview.Plan.Risks, []string{duckDBARTIndexUniqueRisk}) {
+				t.Fatal("the selected uniqueness was missing from preview or risk", err)
+			}
+			if scenario == "duplicate before apply" {
+				artFixtureSQL(t, peer, "UPDATE witness SET payload=7 WHERE id=2")
+			}
+			apply := tableedit.Apply{PlanID: preview.Plan.ID, Digest: preview.Plan.Digest, ExecutionID: "unique-art"}
+			reply, err := store.Apply(ctx, owner, apply)
+			outcome := reply.Outcome
+			if err != nil || outcome == nil || len(outcome.Steps) != 1 {
+				t.Fatal("missing UNIQUE receipt", err)
+			}
+			_, rows, err := peer.catalogQuery(ctx, "SELECT is_unique FROM system.main.duckdb_indexes() WHERE index_name='selected_index'")
+			if err != nil {
+				t.Fatal("could not read independent catalog", err)
+			}
+			switch scenario {
+			case "duplicate before apply":
+				if len(rows) != 0 || outcome.State != "failed" || outcome.Steps[0].State != "notStarted" || outcome.Observed != nil {
+					t.Fatal("creation reached dispatch after the values changed")
+				}
+			case "lost commit":
+				if !reflect.DeepEqual(rows, [][]any{{true}}) || outcome.State != "outcomeUnknown" || outcome.Steps[0].State != "unknown" ||
+					actor.TransactionStatus() != "unknown" || outcome.Observed != nil || outcome.RefreshError == "" {
+					t.Fatal("lost UNIQUE acknowledgement became a known outcome")
+				}
+			case "replaced after commit":
+				if !reflect.DeepEqual(rows, [][]any{{false}}) || outcome.State != "applied" || outcome.Observed != nil || outcome.RefreshError == "" {
+					t.Fatal("a replacement nonunique index gained the original observation")
+				}
+			default:
+				index := tableedit.Index{Name: "selected_index", Columns: []string{"payload"}, Unique: true}
+				if !reflect.DeepEqual(rows, [][]any{{true}}) || outcome.State != "applied" || outcome.Observed == nil ||
+					outcome.Observed.NativeTargetID != load.Baseline.NativeTargetID || !reflect.DeepEqual(outcome.Observed.Indexes, []tableedit.Index{index}) {
+					t.Fatal("the exact UNIQUE observation did not survive")
+				}
+				var result db.Result
+				defer db.DestroyResult(&result)
+				if db.Query(peer.conn, "INSERT INTO "+target.Table+" (id,payload) VALUES(88,7)", &result) != db.StateError {
+					t.Fatal("native UNIQUE did not reject a duplicate")
+				}
+			}
+			if _, err := store.Apply(ctx, owner, apply); !errors.Is(err, tableedit.ErrStale) || !reflect.DeepEqual(store.Status().Outcome, outcome) {
+				t.Fatal("UNIQUE creation receipt changed or replayed", err)
+			}
+		})
+	}
+}
+
 func TestDuckDBReviewedARTIndexRetainsUnknownOrLateDriftWithoutObservation(t *testing.T) {
 	for _, scenario := range []string{"lost commit", "late row change", "late separate index", "selected path moved"} {
 		t.Run(scenario, func(t *testing.T) {
